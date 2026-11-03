@@ -14,7 +14,10 @@ from PyQt5.QtCore import Qt, QTimer, QPoint, QRectF, pyqtSignal
 from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient
 from PyQt5.QtWidgets import QWidget, QMenu, QAction
 
-from .bubble import BubbleWindow
+try:
+    from .bubble import BubbleWindow
+except ImportError:  # 被当成普通脚本/单独拷出来运行时
+    from bubble import BubbleWindow
 
 PET_SIZE = 180          # 窗口边长（像素，逻辑像素）
 FPS = 30                # 自绘动画帧率
