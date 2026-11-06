@@ -120,3 +120,30 @@ clamp_requested.emit() # 请把自己拉回屏幕内
 **最大的时间开销从来不是这些代码，而是美术**：一套 idle/walk/drag/fall 动作
 大约 14 帧，如果每个动作还要 4 个方向，就是 56 张手绘图，占总工作量的六成以上。
 先用占位色块把行为调舒服，是省时间的正路。
+
+## Canvas 接口层（`nailongpet/canvas/`）
+
+桌宠的数据来源：把 Canvas LMS 的课程、作业、日程、课程文件拉下来，规整成固定字段。
+纯标准库实现，与 GUI 无关，界面层只调它。
+
+```bash
+python -m nailongpet.canvas.demo_canvas     # 不需要账号，先看效果
+python -m nailongpet.canvas.setup_token     # 填 Canvas 地址 + token
+python -m nailongpet.canvas.peek            # 命令行看数据
+python -m nailongpet.canvas.viewer          # 图形界面的数据查看器
+```
+
+```python
+from nailongpet.canvas import group_assignments, snapshot
+
+data = snapshot()                           # courses / assignments / upcoming / materials / errors
+groups, stats = group_assignments(data["assignments"])
+# 三块：To hand in / Handed in / No submission needed
+```
+
+三条硬规则（细节见 `nailongpet/canvas/README.md`）：
+
+1. `api.*` **不抛异常**，失败进 `data["errors"]`；一门课 403 不会让界面白屏。
+2. 要不要交由 `submission_types` 决定：`["none"]`（点名、课堂参与）和 `excused`
+   都不算欠交，**不标红**。红牌只留给"要交 + 没交 + 过期"。
+3. `snapshot()` 发十几次请求，**必须放 QThread 里**，不要在 UI 线程调用。
