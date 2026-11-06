@@ -1,0 +1,9 @@
+# Materials panel dependencies
+# PyQt5 5.15.14 is listed in interfaces.md, but it is not published for
+# Python 3.12/3.13 on PyPI; 5.15.11 is the available compatible wheel.
+PyQt5==5.15.11
+
+# Optional document extractors used by materials/extract.py
+pypdf>=6.0
+python-docx>=1.2
+python-pptx>=1.0

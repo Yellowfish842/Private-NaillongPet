@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+
+# Local data bus: recreate with materials.seed_demo() / the panel on first run.
+data/nailongpet.db
+data/nailongpet.db-*
+data/materials/
+data/materials_text/
+data/demo_sources/
+data/materials_panel_selftest.png
+data/course_dialog_selftest.png
+
+# Temporary OCR/verification files used during development.
+_panel_*.txt
+_add_test.txt
+_gui_check.py
