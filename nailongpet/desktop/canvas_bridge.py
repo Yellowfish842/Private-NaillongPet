@@ -16,7 +16,8 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices
 
 try:                                        # 作为包运行时
     from ..canvas import api, token_store
@@ -29,7 +30,9 @@ VIEWER_MODULE = "nailongpet.canvas.viewer"
 
 CACHE_SECONDS = 60          # 60 秒内重复点菜单，不再请求网络
 STARTUP_DELAY_MS = 1500     # 启动后多久静默检查一次
-BUBBLE_MS = 7000            # 数据类气泡停留时间
+BUBBLE_MS = 7000            # 纯文本气泡停留时间
+LINES_BUBBLE_MS = 12000     # 可点的作业列表停留久一点，方便去点
+MAX_BUBBLE_ITEMS = 4        # 气泡里最多列几条作业
 
 
 def _short(text, limit=14):
@@ -82,6 +85,9 @@ class CanvasBridge(QObject):
         # PetWindow 的 v1 扩展点：返回 True 表示"这个菜单项我处理了"，
         # 窗口就不会再冒"（待接入）"的占位气泡。
         pet.menu_handler = self._on_menu
+
+        # 气泡里点作业名 → 打开那条作业的 Canvas 页面
+        pet.sig_bubble_link.connect(self._on_link_clicked)
 
         if auto:
             QTimer.singleShot(STARTUP_DELAY_MS, self.auto_check)
@@ -172,14 +178,17 @@ class CanvasBridge(QObject):
             self._auto_report(data)
             return
 
+        errors = data.get("errors") or []
+
+        if kind == "assignments":
+            self._show_assignments(data, errors)
+            return
+
         if kind == "schedule":
             text = self._schedule_text(data)
-        elif kind == "materials":
-            text = self._materials_text(data)
         else:
-            text = self._assignments_text(data)
+            text = self._materials_text(data)
 
-        errors = data.get("errors") or []
         if errors:
             text = text + "\n（{0} 处错误，数据可能不全）".format(len(errors))
         self._say(text, BUBBLE_MS)
@@ -210,29 +219,48 @@ class CanvasBridge(QObject):
         rows.sort(key=lambda pair: (pair[1].get("due_iso") or "9999"))
         return rows, overdue
 
-    def _assignments_text(self, data):
+    def _show_assignments(self, data, errors=None):
+        """作业列表气泡：作业名在前、不显示时间，点名字能打开 Canvas 页面。
+
+        和纯文本气泡的区别是走 show_bubble_lines：
+        每一行绑着那条作业的字典，点中后由 _on_link_clicked 处理。
+        """
         rows, overdue = self._to_hand_in(data)
         if not rows:
             total = len(data.get("assignments") or [])
-            return "没有要交的作业 🎉（共 {0} 份）".format(total)
+            self._say("没有要交的作业 🎉（共 {0} 份）".format(total))
+            return
 
         head = "{0} 份待交".format(len(rows))
         if overdue:
-            head = head + "，其中 {0} 份已过期".format(overdue)
+            head = head + "（{0} 份已过期）".format(overdue)
+        if errors:
+            head = head + " · {0} 处错误".format(len(errors))
 
-        lines = [head + "："]
-        shown = 0
-        for course, a in rows:
-            if shown >= 3:
-                break
-            mark = "（过期）" if a.get("_overdue") else ""
-            due = a.get("due") or ""
-            lines.append("· {0} {1}{2}".format(_short(a.get("title"), 12), due, mark))
-            shown = shown + 1
+        items = []
+        for _course, a in rows[:MAX_BUBBLE_ITEMS]:
+            label = "· " + (a.get("title") or "未命名")
+            if a.get("_overdue"):
+                label = label + "（过期）"
+            items.append((label, a))
 
-        if len(rows) > shown:
-            lines.append("… 还有 {0} 份".format(len(rows) - shown))
-        return "\n".join(lines)
+        hidden = len(rows) - len(items)
+        if hidden > 0:
+            items.append(("… 还有 {0} 份".format(hidden), None))
+
+        self.pet.show_bubble_lines(head, items, LINES_BUBBLE_MS)
+
+    def _on_link_clicked(self, payload):
+        """点气泡里的作业名：用默认浏览器打开那条作业的 Canvas 页面。"""
+        if not isinstance(payload, dict):
+            return
+        title = _short(payload.get("title"), 16)
+        url = payload.get("url") or ""
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+            self._say("已打开 · " + title, 2600)
+        else:
+            self._say(title + "\n（这条作业没有链接）", 3000)
 
     def _schedule_text(self, data):
         items = data.get("upcoming") or []

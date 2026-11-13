@@ -1,7 +1,7 @@
 """PetWindow —— 桌面宠物主窗口（骨架 v0）。
 
 你负责的 desktop base 的核心。其他三个模块只通过
-    - 五个信号 (sig_open_schedule / ... / sig_open_details )
+    - 六个信号 (sig_open_schedule / ... / sig_bubble_link )
     - show_bubble(text)
 来跟它打交道，不许直接 import 它。
 
@@ -31,6 +31,7 @@ class PetWindow(QWidget):
     sig_open_materials = pyqtSignal()
     sig_open_chat = pyqtSignal()
     sig_open_details = pyqtSignal()   # 查看完整详情（CanvasBridge 接）
+    sig_bubble_link = pyqtSignal(object)   # 气泡里某一行（作业名）被点中
     sig_quit = pyqtSignal()
 
     def __init__(self):
@@ -56,6 +57,9 @@ class PetWindow(QWidget):
         # 设成 callable(text) -> bool；返回 True 表示"这个动作我处理了"。
         self.menu_handler = None
 
+        # 气泡里可点的行（作业名）被点中时，转发成信号给外部
+        self.bubble.line_clicked.connect(self.sig_bubble_link)
+
         # 帧循环：QTimer 定时刷新重绘，这就是"动画"
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -70,8 +74,13 @@ class PetWindow(QWidget):
         self.bubble.show_text(text, msec)
         self.bubble.follow(self.frameGeometry())
 
+    def show_bubble_lines(self, header, items, msec=12000):
+        """带可点行的气泡。items 是 [(文字, 数据), ...]，数据为 None 的行不可点。"""
+        self.bubble.show_lines(header, items, msec)
+        self.bubble.follow(self.frameGeometry())
+
     def open_menu(self):
-        """弹出四个入口菜单（右键 / 双击都能调）。"""
+        """弹出功能菜单（右键 / 双击都能调）。"""
         menu = QMenu(self)
         menu.setStyleSheet(
             "QMenu{background:#fffdf5;border:1px solid #e8c96a;border-radius:8px;padding:4px;}"
