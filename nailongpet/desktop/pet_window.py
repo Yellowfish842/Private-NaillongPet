@@ -1,7 +1,7 @@
 """PetWindow —— 桌面宠物主窗口（骨架 v0）。
 
 你负责的 desktop base 的核心。其他三个模块只通过
-    - 四个信号 (sig_open_schedule / ... )
+    - 五个信号 (sig_open_schedule / ... / sig_open_details )
     - show_bubble(text)
 来跟它打交道，不许直接 import 它。
 
@@ -30,6 +30,7 @@ class PetWindow(QWidget):
     sig_open_assignments = pyqtSignal()
     sig_open_materials = pyqtSignal()
     sig_open_chat = pyqtSignal()
+    sig_open_details = pyqtSignal()   # 查看完整详情（CanvasBridge 接）
     sig_quit = pyqtSignal()
 
     def __init__(self):
@@ -82,6 +83,7 @@ class PetWindow(QWidget):
             ("📝  作业", self.sig_open_assignments),
             ("📚  资料", self.sig_open_materials),
             ("💬  对话", self.sig_open_chat),
+            ("🔍  查看详情", self.sig_open_details),
         ]
         for text, sig in acts:
             act = QAction(text, menu)

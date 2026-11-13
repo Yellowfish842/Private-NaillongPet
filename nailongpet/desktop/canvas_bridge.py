@@ -10,7 +10,11 @@
 
 网络请求放在 QThread 里跑：UI 线程一旦卡住，奶龙就不动了。
 """
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
 
@@ -18,6 +22,10 @@ try:                                        # 作为包运行时
     from ..canvas import api, token_store
 except (ImportError, ValueError):           # 直接跑 main.py / 单独拷出来时
     from nailongpet.canvas import api, token_store
+
+# 仓库根（.../Private-NaillongPet）：canvas_bridge.py 在 nailongpet/desktop/ 下
+ROOT = Path(__file__).resolve().parents[2]
+VIEWER_MODULE = "nailongpet.canvas.viewer"
 
 CACHE_SECONDS = 60          # 60 秒内重复点菜单，不再请求网络
 STARTUP_DELAY_MS = 1500     # 启动后多久静默检查一次
@@ -30,6 +38,15 @@ def _short(text, limit=14):
     if len(text) <= limit:
         return text
     return text[:limit - 1] + "…"
+
+
+def _pythonw():
+    """优先用 pythonw.exe 启动子进程，省得弹一个黑控制台窗口。"""
+    exe = Path(sys.executable)
+    quiet = exe.with_name("pythonw.exe")
+    if quiet.exists():
+        return str(quiet)
+    return str(exe)
 
 
 class CanvasLoader(QThread):
@@ -80,6 +97,9 @@ class CanvasBridge(QObject):
         if "资料" in text:
             self.refresh("materials")
             return True
+        if "详情" in text:
+            self.open_viewer()
+            return True
         return False        # 对话等还没做的，交回窗口走占位
 
     # ================= 取数 =================
@@ -108,6 +128,25 @@ class CanvasBridge(QObject):
             return
         self._kind = "auto"
         self._start_loader()
+
+    # ================= 详情窗口 =================
+    def open_viewer(self):
+        """开一个独立进程跑 nailongpet.canvas.viewer（详情窗口）。
+
+        为什么用子进程而不是在主进程里 new 一个窗口：
+          - 拉数据/渲染出错也砸不到桌宠本身；
+          - 关掉详情窗口不影响奶龙继续待着。
+        子进程不知道我们的 sys.path，所以显式给 PYTHONPATH 和 cwd。
+        """
+        cmd = [_pythonw(), "-m", VIEWER_MODULE]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+        try:
+            subprocess.Popen(cmd, cwd=str(ROOT), env=env, close_fds=True)
+        except Exception as exc:        # 解释器被删、路径不对等
+            self._say("打不开详情窗口：{0}".format(str(exc)[:60]), 5000)
+            return
+        self._say("正在打开详情窗口…", 1500)
 
     def _start_loader(self):
         self._loader = CanvasLoader(offline=self.offline)
