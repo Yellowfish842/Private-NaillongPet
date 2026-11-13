@@ -5,7 +5,8 @@
     - show_bubble(text)
 来跟它打交道，不许直接 import 它。
 
-v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单。
+v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单；
+菜单动作可被外部模块接管（menu_handler）。
 v1 要做的：把占位圆形换成奶龙的帧动画（QMovie 或自绘帧表）。
 """
 import math
@@ -49,6 +50,10 @@ class PetWindow(QWidget):
         self._blink_left = 0        # 剩余眨眼帧数
 
         self.bubble = BubbleWindow()
+
+        # v1 扩展点：其他模块（如 CanvasBridge）可以接管菜单动作。
+        # 设成 callable(text) -> bool；返回 True 表示"这个动作我处理了"。
+        self.menu_handler = None
 
         # 帧循环：QTimer 定时刷新重绘，这就是"动画"
         self._timer = QTimer(self)
@@ -98,8 +103,12 @@ class PetWindow(QWidget):
 
     # ================= 内部 =================
     def _on_menu(self, text, sig):
-        # v0：只发信号 + 冒泡提示；等别人的页面做好后，在这里连上去
+        # 先发信号（外部 connect 这个就行），再看有没有模块接管这个动作
         sig.emit()
+        handler = self.menu_handler
+        if handler is not None and handler(text):
+            return
+        # 没人接管才冒占位提示
         self.show_bubble("（待接入）" + text.strip("📅📝📚💬 "), 1800)
 
     def _tick(self):

@@ -61,6 +61,14 @@ def main():
 
     pet = PetWindow()
 
+    # Canvas 接口层：把右键菜单的"作业 / 课表 / 资料"接到真实数据。
+    # 没装、没配 token 都不影响启动；点菜单会提示去跑 setup_token。
+    try:
+        from .canvas_bridge import CanvasBridge
+    except ImportError:              # 直接跑 main.py（不是包）时的情形
+        from canvas_bridge import CanvasBridge
+    pet.canvas_bridge = CanvasBridge(pet)
+
     # 放到主屏右下角（桌面宠物的默认位置）
     screen = app.primaryScreen().availableGeometry()
     pet.move(screen.right() - pet.width() - 60, screen.bottom() - pet.height() - 60)
