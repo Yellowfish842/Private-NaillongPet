@@ -48,12 +48,14 @@ class Loader(QThread):
 
 
 class Viewer(QWidget):
-    def __init__(self, offline=False):
+    def __init__(self, offline=False, focus=None):
         QWidget.__init__(self)
         self.setWindowTitle("NailongPet API Viewer")
         self.resize(920, 560)
         self._loader = None
         self._data = None
+        self._focus = focus        # text to select on the Assignments tab
+        self._focus_done = False
 
         root = QVBoxLayout(self)
 
@@ -303,6 +305,41 @@ class Viewer(QWidget):
         self.tabs.setTabText(2, "Upcoming ({0})".format(self.t_upcoming.rowCount()))
         self.tabs.setTabText(3, "Files ({0})".format(mat_stats["total"]))
 
+        # Data is in place: jump to the requested assignment, if any.
+        self._focus_done = False
+        if self._focus:
+            self._focus_done = self._select_assignment(self._focus)
+
+
+    def _select_assignment(self, needle):
+        """Open the Assignments tab and select the first title containing needle.
+
+        Returns True when a row was found. The tree layout is
+        section -> course -> assignment, so we walk it depth-first and
+        expand the ancestors of the match before selecting the leaf.
+        """
+        want = (needle or "").strip().lower()
+        if not want:
+            return False
+
+        tree = self.tree_assign
+        for i in range(tree.topLevelItemCount()):
+            section = tree.topLevelItem(i)
+            for j in range(section.childCount()):
+                course = section.child(j)
+                for k in range(course.childCount()):
+                    leaf = course.child(k)
+                    title = (leaf.text(0) or "").lower()
+                    if want in title:
+                        section.setExpanded(True)
+                        course.setExpanded(True)
+                        tree.setCurrentItem(leaf)
+                        leaf.setSelected(True)
+                        tree.scrollToItem(leaf)
+                        self.tabs.setCurrentIndex(1)
+                        return True
+        return False
+
 
     def _fill_assign_tree(self, items, courses):
         name_of = {}
@@ -497,9 +534,9 @@ class Viewer(QWidget):
         return stats
 
 
-def run_shot(outdir, offline):
+def run_shot(outdir, offline, focus=None):
     app = QApplication(sys.argv)
-    w = Viewer(offline=offline)
+    w = Viewer(offline=offline, focus=focus)
     w.show()
 
 
@@ -536,13 +573,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true", help="start in offline mode (cache only)")
     ap.add_argument("--shot", metavar="DIR", help="save a screenshot of every tab into DIR and then exit")
+    ap.add_argument("--focus", metavar="TEXT",
+                    help="open on the Assignments tab and select the first title containing TEXT")
     args = ap.parse_args()
 
     if args.shot:
-        return run_shot(args.shot, args.offline)
+        return run_shot(args.shot, args.offline, args.focus)
 
     app = QApplication(sys.argv)
-    w = Viewer(offline=args.offline)
+    w = Viewer(offline=args.offline, focus=args.focus)
     w.show()
     return app.exec_()
 

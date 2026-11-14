@@ -20,7 +20,8 @@ python -m nailongpet.canvas.peek             # 命令行看课程 / 作业 / 文
 
 # 3) 图形界面的数据查看器（PyQt5）
 python -m nailongpet.canvas.viewer
-python -m nailongpet.canvas.viewer --offline # 只读本地缓存
+python -m nailongpet.canvas.viewer --offline              # 只读本地缓存
+python -m nailongpet.canvas.viewer --focus "作业标题"      # 打开就定位到这条作业
 ```
 
 token 存在 `~/.nailongpet/config.json`；也可以用环境变量 `NAILONGPET_CONFIG`
