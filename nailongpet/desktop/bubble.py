@@ -16,15 +16,16 @@ PAD_X = 16          # 文字左右留白
 PAD_Y = 10          # 文字上下留白
 TAIL_H = 10         # 小尖角高度
 RADIUS = 12
-MAX_W = 420         # 气泡最大宽度（作业名较长，给足空间）
+MAX_W = 560         # 气泡最大宽度（作业名较长，给足空间）
 LINE_GAP = 2        # 行间距
 UNDERLINE_GAP = 3   # 下划线离字底的距离
 
-# 屏幕 1920 宽、125% 缩放下实测：
+# 屏幕 1920 宽、125% 缩放下实测字宽：
 #   SimSun 13pt（系统默认）"Lab 9 - Classes and OOP (conti.)（过期）" 要 385px，
-#   Microsoft YaHei UI 10pt 只要 337px，且中文也覆盖，所以用后者。
+#   Microsoft YaHei UI 9pt 只要 296px，最长那条作业名也才 468px，
+#   所以 560 宽的气泡（可用 528）能把完整名字放下，中文也覆盖。
 FONT_FAMILY = "Microsoft YaHei UI"
-FONT_POINT = 10
+FONT_POINT = 9
 
 BG_COLOR = QColor(255, 255, 255, 240)
 BORDER_COLOR = QColor(230, 180, 40)

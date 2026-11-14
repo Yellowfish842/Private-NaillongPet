@@ -16,8 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QObject, QThread, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 try:                                        # 作为包运行时
     from ..canvas import api, token_store
@@ -32,11 +31,11 @@ CACHE_SECONDS = 60          # 60 秒内重复点菜单，不再请求网络
 STARTUP_DELAY_MS = 1500     # 启动后多久静默检查一次
 BUBBLE_MS = 7000            # 纯文本气泡停留时间
 LINES_BUBBLE_MS = 12000     # 可点的作业列表停留久一点，方便去点
-MAX_BUBBLE_ITEMS = 4        # 气泡里最多列几条作业
+MAX_BUBBLE_ITEMS = 5        # 气泡里最多列几条作业
 
 
 def _short(text, limit=14):
-    """把过长的标题截断，气泡宽度有限（MAX_W=260）。"""
+    """把过长的标题截断（气泡很宽了，只在提示语里用）。"""
     text = (text or "").strip()
     if len(text) <= limit:
         return text
@@ -136,8 +135,8 @@ class CanvasBridge(QObject):
         self._start_loader()
 
     # ================= 详情窗口 =================
-    def open_viewer(self):
-        """开一个独立进程跑 nailongpet.canvas.viewer（详情窗口）。
+    def open_viewer(self, note="正在打开详情窗口…"):
+        """开一个独立进程跑 nailongpet.canvas.viewer（我们自己的详情窗口）。
 
         为什么用子进程而不是在主进程里 new 一个窗口：
           - 拉数据/渲染出错也砸不到桌宠本身；
@@ -151,8 +150,10 @@ class CanvasBridge(QObject):
             subprocess.Popen(cmd, cwd=str(ROOT), env=env, close_fds=True)
         except Exception as exc:        # 解释器被删、路径不对等
             self._say("打不开详情窗口：{0}".format(str(exc)[:60]), 5000)
-            return
-        self._say("正在打开详情窗口…", 1500)
+            return False
+        if note:
+            self._say(note, 3000)
+        return True
 
     def _start_loader(self):
         self._loader = CanvasLoader(offline=self.offline)
@@ -251,16 +252,11 @@ class CanvasBridge(QObject):
         self.pet.show_bubble_lines(head, items, LINES_BUBBLE_MS)
 
     def _on_link_clicked(self, payload):
-        """点气泡里的作业名：用默认浏览器打开那条作业的 Canvas 页面。"""
+        """点气泡里的作业名：打开我们自己的详情窗口（不是浏览器）。"""
         if not isinstance(payload, dict):
             return
-        title = _short(payload.get("title"), 16)
-        url = payload.get("url") or ""
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
-            self._say("已打开 · " + title, 2600)
-        else:
-            self._say(title + "\n（这条作业没有链接）", 3000)
+        title = _short(payload.get("title"), 18)
+        self.open_viewer("已打开详情窗口 · " + title)
 
     def _schedule_text(self, data):
         items = data.get("upcoming") or []
