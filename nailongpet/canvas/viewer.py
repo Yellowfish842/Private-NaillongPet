@@ -8,11 +8,11 @@ from datetime import datetime
 try:
     from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
     from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont
-    from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QHBoxLayout,
-                                 QHeaderView, QLabel, QMenu, QPlainTextEdit,
-                                 QPushButton, QTableWidget, QTableWidgetItem,
-                                 QTabWidget, QTreeWidget, QTreeWidgetItem,
-                                 QVBoxLayout, QWidget)
+    from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QFrame,
+                                 QHBoxLayout, QHeaderView, QLabel, QMenu,
+                                 QPlainTextEdit, QPushButton, QTableWidget,
+                                 QTableWidgetItem, QTabWidget, QTreeWidget,
+                                 QTreeWidgetItem, QVBoxLayout, QWidget)
 except ImportError:
     print("PyQt5 is missing. Install it first: pip install PyQt5")
     sys.exit(1)
@@ -20,6 +20,34 @@ except ImportError:
 from . import api
 from . import token_store
 from .api import group_assignments, group_materials
+
+# 全局样式：暖色卡片 + 药丸标签 + 无边框列表。
+# 只改外观，不影响任何控件名和数据填充逻辑。
+STYLE = """
+QWidget#root { background: #f5f2ea; }
+QFrame#head { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 14px; }
+QLabel#title { font-size: 15pt; font-weight: 600; color: #3c321e; }
+QLabel#sub, QLabel#hint, QLabel#status { color: #8c8371; font-size: 9pt; }
+QLabel#err { color: #a33a2a; background: #fdeeea; border: 1px solid #f3cfc6; border-radius: 8px; padding: 6px 10px; font-size: 9pt; }
+QPushButton { background: #ffe08a; color: #3c321e; border: none; border-radius: 9px; padding: 7px 18px; font-weight: 600; font-size: 9pt; }
+QPushButton:hover { background: #ffd45e; }
+QPushButton:pressed { background: #f3c440; }
+QCheckBox { color: #6f6655; font-size: 9pt; spacing: 7px; }
+QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #d6cbb2; background: #fffdf7; }
+QCheckBox::indicator:checked { background: #ffc94a; border-color: #e0ad2b; }
+QTabBar::tab { background: transparent; color: #7a7160; padding: 8px 15px; margin-right: 4px; border-radius: 10px; font-size: 9pt; }
+QTabBar::tab:hover { background: #efe9db; color: #3c321e; }
+QTabBar::tab:selected { background: #fffdf7; color: #3c321e; font-weight: 600; border: 1px solid #e7dfcd; }
+QTabWidget::pane { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 12px; top: -1px; }
+QTreeView, QTableWidget, QPlainTextEdit#raw { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: #ffe9a8; selection-color: #3c321e; font-size: 9pt; }
+QTreeView::item { padding: 4px 2px; border: none; }
+QTreeView::item:hover { background: #f7efdc; }
+QTreeView::item:selected { background: #ffe9a8; color: #3c321e; }
+QHeaderView::section { background: transparent; border: none; border-bottom: 1px solid #e7dfcd; padding: 7px 8px; color: #857c69; font-weight: 600; font-size: 9pt; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #ded5c2; border-radius: 5px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+"""
 
 
 class Loader(QThread):
@@ -50,37 +78,45 @@ class Loader(QThread):
 class Viewer(QWidget):
     def __init__(self, offline=False, focus=None):
         QWidget.__init__(self)
-        self.setWindowTitle("NailongPet API Viewer")
-        self.resize(920, 560)
+        self.setWindowTitle("NailongPet · Canvas")
+        self.resize(1000, 620)
+        self.setMinimumSize(760, 480)
+        self.setObjectName("root")
+        self.setStyleSheet(STYLE)
         self._loader = None
         self._data = None
         self._focus = focus        # text to select on the Assignments tab
         self._focus_done = False
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 12)
+        root.setSpacing(10)
 
+        # 顶部卡片：左边标题，右边刷新 + 离线开关
+        head = QFrame()
+        head.setObjectName("head")
+        head_box = QHBoxLayout(head)
+        head_box.setContentsMargins(16, 12, 16, 12)
 
-        bar = QHBoxLayout()
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        for text, name in (("Canvas data", "title"),
+                           ("Assignments, schedule and files - double-click a row to open it", "sub")):
+            lbl = QLabel(text)
+            lbl.setObjectName(name)
+            titles.addWidget(lbl)
+        head_box.addLayout(titles, 1)
 
         self.btn = QPushButton("Refresh")
+        self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self.reload)
-        bar.addWidget(self.btn)
+        head_box.addWidget(self.btn)
 
         self.chk_offline = QCheckBox("Offline (cache only)")
         self.chk_offline.setChecked(offline)
         self.chk_offline.stateChanged.connect(self._on_offline_changed)
-        bar.addWidget(self.chk_offline)
-
-        self.lbl_status = QLabel("Ready.")
-        self.lbl_status.setStyleSheet("color:#555;")
-        bar.addSpacing(12)
-
-        hint = QLabel("Double-click a row to open it in the browser")
-        hint.setStyleSheet("color:#888;")
-        bar.addWidget(hint)
-        bar.addSpacing(12)
-        bar.addWidget(self.lbl_status, 1)
-        root.addLayout(bar)
+        head_box.addWidget(self.chk_offline)
+        root.addWidget(head)
 
 
         self.tabs = QTabWidget()
@@ -96,6 +132,7 @@ class Viewer(QWidget):
 
         self.raw = QPlainTextEdit()
         self.raw.setReadOnly(True)
+        self.raw.setObjectName("raw")
         self.raw.setFont(QFont("Consolas", 9))
         self.tabs.addTab(self.raw, "Raw JSON")
 
@@ -104,12 +141,17 @@ class Viewer(QWidget):
 
 
         self.lbl_err = QLabel("")
+        self.lbl_err.setObjectName("err")
         self.lbl_err.setWordWrap(True)
-        self.lbl_err.setStyleSheet(
-            "color:#a00; background:#fff3f3; border:1px solid #f0c0c0;"
-            "border-radius:3px; padding:4px;")
         self.lbl_err.hide()
         root.addWidget(self.lbl_err)
+
+        # 底部：左边操作提示，右边数据来源与时间
+        foot = QHBoxLayout()
+        self.lbl_status = QLabel("Ready.")
+        self.lbl_status.setObjectName("status")
+        foot.addWidget(self.lbl_status, 1)
+        root.addLayout(foot)
 
         self.reload()
 
@@ -121,8 +163,12 @@ class Viewer(QWidget):
         t.setEditTriggers(QTableWidget.NoEditTriggers)
         t.setAlternatingRowColors(True)
         t.setSelectionBehavior(QTableWidget.SelectRows)
+        t.setShowGrid(False)
+        t.verticalHeader().setDefaultSectionSize(30)
 
         h = t.horizontalHeader()
+        h.setHighlightSections(False)
+        h.setMinimumHeight(34)
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         h.setStretchLastSection(True)
         return t
@@ -133,8 +179,11 @@ class Viewer(QWidget):
         t.setAlternatingRowColors(True)
         t.setUniformRowHeights(True)
         t.setEditTriggers(QTreeWidget.NoEditTriggers)
+        t.setIndentation(14)
 
         h = t.header()
+        h.setHighlightSections(False)
+        h.setMinimumHeight(34)
         h.setSectionResizeMode(0, QHeaderView.Stretch)
         h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
@@ -536,6 +585,7 @@ class Viewer(QWidget):
 
 def run_shot(outdir, offline, focus=None):
     app = QApplication(sys.argv)
+    app.setFont(QFont("Microsoft YaHei UI", 9))
     w = Viewer(offline=offline, focus=focus)
     w.show()
 
@@ -581,6 +631,7 @@ def main():
         return run_shot(args.shot, args.offline, args.focus)
 
     app = QApplication(sys.argv)
+    app.setFont(QFont("Microsoft YaHei UI", 9))
     w = Viewer(offline=args.offline, focus=args.focus)
     w.show()
     return app.exec_()
