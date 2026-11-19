@@ -10,10 +10,13 @@ v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / �
 v1 要做的：把占位圆形换成奶龙的帧动画（QMovie 或自绘帧表）。
 """
 import math
+import json
+from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, QPoint, QRectF, pyqtSignal
-from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient
-from PyQt5.QtWidgets import QWidget, QMenu, QAction
+from PyQt5.QtCore import QRect
+from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient, QPixmap
+from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 try:
     from .bubble import BubbleWindow
@@ -22,6 +25,7 @@ except ImportError:  # 被当成普通脚本/单独拷出来运行时
 
 PET_SIZE = 180          # 窗口边长（像素，逻辑像素）
 FPS = 30                # 自绘动画帧率
+ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "nailong"
 
 
 class PetWindow(QWidget):
@@ -48,8 +52,31 @@ class PetWindow(QWidget):
         self.setFixedSize(PET_SIZE, PET_SIZE)
 
         self._drag_offset = None    # 拖动起点
+        self._press_pos = None
+        self._drag_moved = False
         self._t = 0.0               # 动画时间（秒）
         self._blink_left = 0        # 剩余眨眼帧数
+        self._sheets = {}
+        self._state = "idle"
+        self._state_t = 0.0
+        self._state_oneshot = False
+        self._state_end = 0.0
+        self._walk_left = 0.0
+        self._walk_dir = 1
+
+        # 加载 idle / walk / greet；缺素材时自动回退到矢量占位绘制。
+        for name in ("idle", "walk", "greet"):
+            try:
+                meta = json.loads(
+                    (ASSET_DIR / f"{name}_sheet.json").read_text(encoding="utf-8")
+                )
+                sheet = QPixmap(str(ASSET_DIR / f"{name}_sheet.png"))
+                if not sheet.isNull() and int(meta.get("frames", 0)) > 0:
+                    self._sheets[name] = (sheet, meta)
+            except Exception:  # noqa: BLE001 - one broken state must not block the rest
+                pass
+        if "idle" not in self._sheets and self._sheets:
+            self._sheets["idle"] = next(iter(self._sheets.values()))
 
         self.bubble = BubbleWindow()
 
@@ -98,6 +125,14 @@ class PetWindow(QWidget):
             act = QAction(text, menu)
             act.triggered.connect(lambda _c=False, s=sig, t=text: self._on_menu(t, s))
             menu.addAction(act)
+
+        menu.addSeparator()
+        act = QAction("👋  打招呼", menu)
+        act.triggered.connect(self.greet)
+        menu.addAction(act)
+        act = QAction("🐾  走两步", menu)
+        act.triggered.connect(self.walk)
+        menu.addAction(act)
         menu.addSeparator()
         act = QAction("✖  退出", menu)
         act.triggered.connect(self.quit_app)
@@ -112,6 +147,42 @@ class PetWindow(QWidget):
     def move_by(self, dx, dy):
         self.move(self.x() + dx, self.y() + dy)
 
+    def set_state(self, name, one_shot=False, seconds=None):
+        """切换动画状态；缺这个状态时回到 idle。"""
+        if name not in self._sheets:
+            name = "idle" if "idle" in self._sheets else None
+        if name is None:
+            return
+        self._state = name
+        self._state_t = 0.0
+        self._state_oneshot = one_shot
+        if name != "walk":
+            self._walk_left = 0.0
+        meta = self._sheets[name][1]
+        if seconds is None:
+            seconds = float(meta.get("frames", 1)) / float(meta.get("fps", 10) or 10)
+        self._state_end = float(seconds)
+
+    def greet(self):
+        """单击奶龙或菜单里触发挥手。"""
+        if "greet" not in self._sheets:
+            self.show_bubble("你好呀～", 1500)
+            return
+        self.set_state("greet", one_shot=True, seconds=4.2)
+        self.show_bubble("你好呀～", 1400)
+
+    def walk(self, seconds=4.0):
+        """播放走路动画并让窗口横向移动一小段。"""
+        if "walk" not in self._sheets:
+            self.show_bubble("我还没学会走路…", 1500)
+            return
+        self.set_state("walk")
+        self._walk_left = float(seconds)
+        screen = self.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        self._walk_dir = 1 if self.x() < area.center().x() else -1
+        self.show_bubble("走两步～", 1200)
+
     # ================= 内部 =================
     def _on_menu(self, text, sig):
         # 先发信号（外部 connect 这个就行），再看有没有模块接管这个动作
@@ -123,7 +194,27 @@ class PetWindow(QWidget):
         self.show_bubble("（待接入）" + text.strip("📅📝📚💬 "), 1800)
 
     def _tick(self):
-        self._t += 1.0 / FPS
+        dt = 1.0 / FPS
+        self._t += dt
+        self._state_t += dt
+        if self._state_oneshot and self._state_t >= self._state_end:
+            self.set_state("idle")
+
+        if self._state == "walk" and self._walk_left > 0.0:
+            self._walk_left -= dt
+            screen = self.screen() or QApplication.primaryScreen()
+            area = screen.availableGeometry()
+            nx = self.x() + self._walk_dir * 1.8
+            if nx <= area.left():
+                nx = area.left()
+                self._walk_dir = 1
+            elif nx + self.width() >= area.right():
+                nx = area.right() - self.width()
+                self._walk_dir = -1
+            self.move(round(nx), self.y())
+            if self._walk_left <= 0.0:
+                self.set_state("idle")
+
         if self._blink_left > 0:
             self._blink_left -= 1
         elif int(self._t * FPS) % 90 == 0:   # 大约每 3 秒眨一次
@@ -137,6 +228,30 @@ class PetWindow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        if self._sheets:
+            state = self._state if self._state in self._sheets else "idle"
+            sheet, meta = self._sheets[state]
+            frames = max(1, int(meta.get("frames", 1)))
+            fps = float(meta.get("fps", 15))
+            cols = max(1, int(meta.get("cols", 1)))
+            fw = int(meta.get("frame_w", 256))
+            fh = int(meta.get("frame_h", 256))
+            frame = int(self._state_t * fps)
+            if self._state_oneshot:
+                frame = min(frame, frames - 1)
+            else:
+                frame %= frames
+            src = QRect((frame % cols) * fw, (frame // cols) * fh, fw, fh)
+            if state == "walk" and self._walk_dir < 0:
+                p.save()
+                p.translate(self.width(), 0)
+                p.scale(-1, 1)
+                p.drawPixmap(0, 0, self.width(), self.height(), sheet, src)
+                p.restore()
+            else:
+                p.drawPixmap(self.rect(), sheet, src)
+            return
 
         bob = math.sin(self._t * 2.4) * 3.0      # 上下浮动 3px
         cx, cy = PET_SIZE / 2, PET_SIZE / 2 + 8 + bob
@@ -179,17 +294,25 @@ class PetWindow(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._drag_offset = e.globalPos() - self.frameGeometry().topLeft()
+            self._press_pos = e.globalPos()
+            self._drag_moved = False
             e.accept()
 
     def mouseMoveEvent(self, e):
         if self._drag_offset is not None and e.buttons() & Qt.LeftButton:
+            if self._press_pos is not None and (e.globalPos() - self._press_pos).manhattanLength() > 4:
+                self._drag_moved = True
             self.move(e.globalPos() - self._drag_offset)
             if self.bubble.isVisible():
                 self.bubble.follow(self.frameGeometry())
             e.accept()
 
     def mouseReleaseEvent(self, e):
+        was_click = self._drag_offset is not None and not self._drag_moved
         self._drag_offset = None
+        self._press_pos = None
+        if was_click:
+            self.greet()
 
     def mouseDoubleClickEvent(self, e):
         self.open_menu()

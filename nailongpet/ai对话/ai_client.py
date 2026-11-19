@@ -176,9 +176,16 @@ class ChatClient(QThread):
     sig_done = pyqtSignal(str)      # 完整回复
     sig_failed = pyqtSignal(str)    # 错误信息（人话）
 
-    def __init__(self, config, history, user_text, parent=None):
+    def __init__(self, config, history, user_text, context=None, parent=None):
         super().__init__(parent)
-        messages = list(history) + [{"role": "user", "content": user_text}]
+        messages = []
+        system_prompt = str(config.get("system_prompt") or "").strip()
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        if context:
+            messages.append({"role": "system", "content": context})
+        messages.extend(history)
+        messages.append({"role": "user", "content": user_text})
         self._payload = {"config": dict(config), "messages": messages}
         self._stop = threading.Event()
 

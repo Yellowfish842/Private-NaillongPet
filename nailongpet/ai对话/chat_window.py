@@ -64,9 +64,10 @@ def _history_clear():
 
 
 class ChatWindow(QWidget):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, context_provider=None):
         super().__init__(parent)
         apply_nailong_style(self)
+        self._context_provider = context_provider
         self.setWindowTitle("和奶龙聊天")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setMinimumSize(430, 520)
@@ -139,10 +140,10 @@ class ChatWindow(QWidget):
         btn_clear.clicked.connect(self._clear_history)
         tools.addWidget(btn_clear)
         tools.addStretch(1)
+        body_lay.addLayout(tools)
         self._lbl_status = QLabel("")
         self._lbl_status.setProperty("role", "hint")
-        tools.addWidget(self._lbl_status)
-        body_lay.addLayout(tools)
+        body_lay.addWidget(self._lbl_status)
 
     # ================= 打开 =================
     def show_chat(self):
@@ -188,7 +189,13 @@ class ChatWindow(QWidget):
         # 最后一条就是刚加的 user 消息，ChatClient 会自己带上
         history = history[:-1] if history and history[-1] is self._history[-1] else history
         self._cleanup_client()          # 收尾上一轮的线程
-        self._client = ChatClient(self._cfg, history, text)
+        context = ""
+        if self._context_provider is not None:
+            try:
+                context = self._context_provider(text) or ""
+            except Exception:  # noqa: BLE001 - context is optional
+                context = ""
+        self._client = ChatClient(self._cfg, history, text, context=context)
         self._client.sig_delta.connect(self._on_delta)
         self._client.sig_done.connect(self._on_done)
         self._client.sig_failed.connect(self._on_failed)

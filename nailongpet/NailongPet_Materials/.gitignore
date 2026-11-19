@@ -9,6 +9,7 @@ data/materials_text/
 data/demo_sources/
 data/materials_panel_selftest.png
 data/course_dialog_selftest.png
+data/unified_*_selftest.png
 
 # Temporary OCR/verification files used during development.
 _panel_*.txt

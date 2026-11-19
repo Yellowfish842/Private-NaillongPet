@@ -372,6 +372,9 @@ class MaterialsPanel(QWidget):
             QDialog {
                 background: #fffdf5;
             }
+            QLabel {
+                color: #3f3427;
+            }
             QLabel#DialogTitle {
                 font-size: 15px;
                 font-weight: 700;
@@ -387,6 +390,7 @@ class MaterialsPanel(QWidget):
             }
             QComboBox, QLineEdit {
                 background: #ffffff;
+                color: #3f3427;
                 border: 1px solid #e8c96a;
                 border-radius: 8px;
                 padding: 6px 10px;
@@ -400,12 +404,14 @@ class MaterialsPanel(QWidget):
             }
             QComboBox QAbstractItemView {
                 background: #fffdf5;
+                color: #3f3427;
                 border: 1px solid #e8c96a;
                 selection-background-color: #ffe9a8;
                 selection-color: #3f3427;
             }
             QPushButton {
                 background: #fffdf5;
+                color: #3f3427;
                 border: 1px solid #e8c96a;
                 border-radius: 8px;
                 padding: 6px 14px;
@@ -445,6 +451,7 @@ class MaterialsPanel(QWidget):
             }
             QTableWidget {
                 background: #ffffff;
+                color: #3f3427;
                 border: 1px solid #eadfbf;
                 border-radius: 10px;
                 gridline-color: #f2e8cc;
@@ -453,6 +460,7 @@ class MaterialsPanel(QWidget):
                 selection-color: #3f3427;
             }
             QTableWidget::item {
+                color: #3f3427;
                 padding: 6px 10px;
                 border-bottom: 1px solid #f6eed8;
             }

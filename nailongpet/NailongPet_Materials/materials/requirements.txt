@@ -7,3 +7,6 @@ PyQt5==5.15.11
 pypdf>=6.0
 python-docx>=1.2
 python-pptx>=1.0
+
+# AI chat streaming (ai对话/chat_window.py)
+requests>=2.31

@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.venv/
+.previews/
 
 # ---- 运行产物（随时可重建，不进版本库）----
 canvas_cache.db
