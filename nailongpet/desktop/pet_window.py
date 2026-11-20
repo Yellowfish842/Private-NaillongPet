@@ -65,7 +65,7 @@ class PetWindow(QWidget):
         self._walk_dir = 1
 
         # 加载 idle / walk / greet；缺素材时自动回退到矢量占位绘制。
-        for name in ("idle", "walk", "greet"):
+        for name in ("idle", "walk", "greet", "eat", "cheer"):
             try:
                 meta = json.loads(
                     (ASSET_DIR / f"{name}_sheet.json").read_text(encoding="utf-8")
@@ -128,10 +128,16 @@ class PetWindow(QWidget):
 
         menu.addSeparator()
         act = QAction("👋  打招呼", menu)
-        act.triggered.connect(self.greet)
+        act.triggered.connect(lambda _checked=False: self.greet())
+        menu.addAction(act)
+        act = QAction("🍪  吃东西", menu)
+        act.triggered.connect(lambda _checked=False: self.eat())
+        menu.addAction(act)
+        act = QAction("🎉  欢呼", menu)
+        act.triggered.connect(lambda _checked=False: self.cheer())
         menu.addAction(act)
         act = QAction("🐾  走两步", menu)
-        act.triggered.connect(self.walk)
+        act.triggered.connect(lambda _checked=False: self.walk())
         menu.addAction(act)
         menu.addSeparator()
         act = QAction("✖  退出", menu)
@@ -171,13 +177,35 @@ class PetWindow(QWidget):
         self.set_state("greet", one_shot=True, seconds=4.2)
         self.show_bubble("你好呀～", 1400)
 
+    def eat(self):
+        """播放吃东西的一次性动画。"""
+        if "eat" not in self._sheets:
+            self.show_bubble("还没准备好零食…", 1500)
+            return
+        self.set_state("eat", one_shot=True, seconds=3.2)
+        self.show_bubble("好吃！", 1400)
+
+    def cheer(self):
+        """播放欢呼跳跃的一次性动画。"""
+        if "cheer" not in self._sheets:
+            self.show_bubble("耶！", 1000)
+            return
+        self.set_state("cheer", one_shot=True, seconds=3.0)
+        self.show_bubble("耶！", 1200)
+
     def walk(self, seconds=4.0):
         """播放走路动画并让窗口横向移动一小段。"""
         if "walk" not in self._sheets:
             self.show_bubble("我还没学会走路…", 1500)
             return
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            seconds = 4.0
+        if seconds <= 0:
+            seconds = 4.0
         self.set_state("walk")
-        self._walk_left = float(seconds)
+        self._walk_left = seconds
         screen = self.screen() or QApplication.primaryScreen()
         area = screen.availableGeometry()
         self._walk_dir = 1 if self.x() < area.center().x() else -1
@@ -214,6 +242,9 @@ class PetWindow(QWidget):
             self.move(round(nx), self.y())
             if self._walk_left <= 0.0:
                 self.set_state("idle")
+        elif self._state == "walk":
+            # 菜单/外部调用若没给出有效时长，避免卡在走路状态。
+            self.set_state("idle")
 
         if self._blink_left > 0:
             self._blink_left -= 1
@@ -247,7 +278,7 @@ class PetWindow(QWidget):
                 p.save()
                 p.translate(self.width(), 0)
                 p.scale(-1, 1)
-                p.drawPixmap(0, 0, self.width(), self.height(), sheet, src)
+                p.drawPixmap(QRect(0, 0, self.width(), self.height()), sheet, src)
                 p.restore()
             else:
                 p.drawPixmap(self.rect(), sheet, src)
