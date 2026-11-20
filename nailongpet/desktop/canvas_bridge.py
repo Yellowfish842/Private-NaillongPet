@@ -62,7 +62,7 @@ class CanvasBridge(QObject):
     def refresh(self, kind="assignments"):
         self._kind = kind
         if not token_store.get_token():
-            self._say("还没配 Canvas token\n运行：python -m nailongpet.canvas.setup_token", 8000)
+            self._say("还没配 Canvas token\n详情窗口里点 Settings 填一下", 8000)
             return
         if self._data and time.time() - self._at < CACHE_SECONDS:
             self._report(self._data)

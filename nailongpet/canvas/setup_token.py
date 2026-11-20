@@ -117,9 +117,7 @@ def main():
         base = args.base
         print("[Step 1] Base URL (from the command line): {0}".format(base))
     else:
-        print("[Step 1] Canvas base URL")
-        print("  Format: https://your-school.instructure.com")
-        print("  (the URL you normally log in with; no /courses or similar tail)")
+        print("[Step 1] Canvas base URL\n  Format: https://your-school.instructure.com\n  (the URL you normally log in with; no /courses or similar tail)")
         base = ask("Base URL", saved_base)
         if base == saved_base and saved_base:
             print("  (keeping the existing base URL: {0})".format(saved_base))
@@ -134,10 +132,7 @@ def main():
         print("\n[Step 2] Token (from the command line)")
         print("  (received, length {0})".format(len(token.strip())))
     else:
-        print("\n[Step 2] Enter the token")
-        print("Generate a token in Canvas:")
-        print("  avatar (top right) -> Account -> Settings -> Approved Integrations (bottom)")
-        print("  -> + New Access Token -> any Purpose -> Generate -> copy it right away")
+        print("\n[Step 2] Enter the token\nGenerate a token in Canvas:\n  avatar (top right) -> Account -> Settings -> Approved Integrations (bottom)\n  -> + New Access Token -> any Purpose -> Generate -> copy it right away")
         print()
 
         hint = "Paste the token (not echoed while typing; press Enter when done"
@@ -181,9 +176,7 @@ def main():
     print("[Step 4] Saved: {0}".format(path))
     print("  token : {0}".format(token_store.mask(token)))
     print("  base  : {0}".format(base.rstrip("/")))
-    print("\nFrom now on use it like this; no token argument needed:")
-    print("  from canvas_client import CanvasClient")
-    print("  client = CanvasClient()")
+    print("\nFrom now on use it like this; no token argument needed:\n  from canvas_client import CanvasClient\n  client = CanvasClient()")
     return 0
 
 

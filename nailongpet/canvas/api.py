@@ -211,242 +211,219 @@ def _when_key(row):
     return value
 
 
-def assignments(offline=False):
-    result = {"items": [], "errors": [], "from_cache": False}
-
+def _open(offline):
+    """开一个 client；开不了就返回 (None, 原因)。"""
     try:
-        client = _client(offline)
+        return _client(offline), ""
     except CanvasError as e:
-        result["errors"].append(str(e))
-        return result
-
-    try:
-        try:
-            courses, meta = client.courses()
-        except CanvasError as e:
-            result["errors"].append("Course list failed: {0}".format(e))
-            return result
-
-        result["from_cache"] = meta.get("from_cache", False)
-        cmap = _course_map(courses)
-
-        for cid, info in cmap.items():
-            try:
-                items, meta = client.assignments(cid)
-            except CanvasError as e:
-                code = info["code"] or info["name"]
-                result["errors"].append(_course_error(code, "Assignments", e))
-                continue
-
-            result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
-
-            rules = token_store.get_ignore_rules()
-            for a in items:
-                dt = parse_due(a.get("due_at"))
-                need, kind, types = _submit_info(a)
-
-                unlock = parse_due(a.get("unlock_at"))
-                if unlock is not None and unlock > datetime.now(timezone.utc):
-                    need, kind = False, "Opens later"
-                elif _ignored(info["code"] or info["name"], a.get("name") or "", rules):
-                    need, kind = False, "Ignored by rule"
-
-                result["items"].append({
-                    "id": a.get("id"),
-                    "course_id": cid,
-                    "course": info["code"] or info["name"],
-                    "title": a.get("name") or "",
-                    "due": human_due(a.get("due_at")),
-                    "due_iso": _iso(dt),
-                    "state": _submission_state(a),
-                    "points": a.get("points_possible"),
-                    "url": _absolute(client.base_url, a.get("html_url") or ""),
-
-                    "submit_types": types,
-                    "submit_kind": kind,
-                    "need_submit": need,
-                })
+        return None, str(e)
 
 
-        result["items"].sort(key=_due_key)
-    finally:
-        client.close()
-
+def _empty(with_window=False):
+    result = {"items": [], "errors": [], "from_cache": False}
+    if with_window:
+        result["window"] = ""
     return result
 
 
-def upcoming(days_ahead=14, offline=False):
-    result = {"items": [], "errors": [], "from_cache": False, "window": ""}
+def _fetch_courses(client):
+    """课程列表只拉一次，assignments / materials 共用同一份。"""
+    raw, meta = client.courses()
+    return list(_course_map(raw).values()), meta.get("from_cache", False)
 
+
+def _assignment_row(client, info, a, rules):
+    dt = parse_due(a.get("due_at"))
+    need, kind, types = _submit_info(a)
+    unlock = parse_due(a.get("unlock_at"))
+    if unlock is not None and unlock > datetime.now(timezone.utc):
+        need, kind = False, "Opens later"
+    elif _ignored(info["code"] or info["name"], a.get("name") or "", rules):
+        need, kind = False, "Ignored by rule"
+    return {
+        "id": a.get("id"),
+        "course_id": info["id"],
+        "course": info["code"] or info["name"],
+        "title": a.get("name") or "",
+        "due": human_due(a.get("due_at")),
+        "due_iso": _iso(dt),
+        "state": _submission_state(a),
+        "points": a.get("points_possible"),
+        "url": _absolute(client.base_url, a.get("html_url") or ""),
+        "submit_types": types,
+        "submit_kind": kind,
+        "need_submit": need,
+    }
+
+
+def _collect_assignments(client, courses, result):
+    rules = token_store.get_ignore_rules()
+    for info in courses:
+        try:
+            items, meta = client.assignments(info["id"])
+        except CanvasError as e:
+            result["errors"].append(_course_error(info["code"] or info["name"], "Assignments", e))
+            continue
+        result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
+        for a in items:
+            result["items"].append(_assignment_row(client, info, a, rules))
+    result["items"].sort(key=_due_key)
+
+
+def _collect_upcoming(client, result, days_ahead):
     today = date.today()
     start = (today - timedelta(days=1)).isoformat()
     end = (today + timedelta(days=days_ahead)).isoformat()
     result["window"] = start + " ~ " + end
 
-    try:
-        client = _client(offline)
-    except CanvasError as e:
-        result["errors"].append(str(e))
+    items, meta = client.planner_items(start, end)
+    result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
+
+    names = {
+        "assignment": "Assignments",
+        "quiz": "Quiz",
+        "calendar_event": "Event",
+        "discussion_topic": "Discussion",
+    }
+    for it in items:
+        p = it.get("plannable") or {}
+        raw_type = it.get("plannable_type") or ""
+        kind = names.get(raw_type, raw_type)
+        when = p.get("due_at") or p.get("start_at")
+        result["items"].append({
+            "type": kind,
+            "title": p.get("title") or "",
+            "when": human_due(when),
+            "when_iso": _iso(parse_due(when)),
+            "course": p.get("context_code") or "",
+            "url": _planner_url(client.base_url, it, p),
+        })
+    result["items"].sort(key=_when_key)
+
+
+def _material_row(client, info, f, index):
+    updated_raw = f.get("updated_at") or f.get("created_at")
+    updated_dt = parse_due(updated_raw)
+    path = _file_path(f.get("folder_id"), index)
+    return {
+        "course_id": info["id"],
+        "course": info["code"] or info["name"],
+        "name": f.get("display_name") or f.get("filename") or "",
+        "size_kb": round((f.get("size") or 0) / 1024.0, 1),
+        "url": _absolute(client.base_url, f.get("url") or ""),
+        "folder_id": f.get("folder_id"),
+        "folder": path[-1],
+        "folder_path": path,
+        "updated": human_due(updated_raw) if updated_dt else "",
+        "updated_iso": updated_dt.isoformat() if updated_dt else None,
+    }
+
+
+def _collect_materials(client, courses, result):
+    for info in courses:
+        try:
+            files, meta = client.files(info["id"])
+        except CanvasError as e:
+            result["errors"].append(_course_error(info["code"] or info["name"], "Files", e))
+            continue
+        result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
+        try:
+            folders, _meta = client.folders(info["id"])
+            index = _folder_index(folders)
+        except CanvasError:
+            index = {}
+        for f in files:
+            result["items"].append(_material_row(client, info, f, index))
+
+
+def assignments(offline=False):
+    result = _empty()
+    client, err = _open(offline)
+    if client is None:
+        result["errors"].append(err)
         return result
-
     try:
-        items, meta = client.planner_items(start, end)
-        result["from_cache"] = meta.get("from_cache", False)
+        courses, cached = _fetch_courses(client)
+        result["from_cache"] = cached
+        _collect_assignments(client, courses, result)
+    except CanvasError as e:
+        result["errors"].append("Course list failed: {0}".format(e))
+    finally:
+        client.close()
+    return result
 
-        names = {
-            "assignment": "Assignments",
-            "quiz": "Quiz",
-            "calendar_event": "Event",
-            "discussion_topic": "Discussion",
-        }
 
-        for it in items:
-            p = it.get("plannable") or {}
-            raw_type = it.get("plannable_type") or ""
-
-            if raw_type in names:
-                kind = names[raw_type]
-            else:
-                kind = raw_type
-
-            when = p.get("due_at") or p.get("start_at")
-            dt = parse_due(when)
-            course = p.get("context_code") or ""
-
-            result["items"].append({
-                "type": kind,
-                "title": p.get("title") or "",
-                "when": human_due(when),
-                "when_iso": _iso(dt),
-                "course": course,
-
-                "url": _planner_url(client.base_url, it, p),
-            })
-
-        result["items"].sort(key=_when_key)
+def upcoming(days_ahead=14, offline=False):
+    result = _empty(True)
+    client, err = _open(offline)
+    if client is None:
+        result["errors"].append(err)
+        return result
+    try:
+        _collect_upcoming(client, result, days_ahead)
     except CanvasError as e:
         result["errors"].append(str(e))
     finally:
         client.close()
-
     return result
 
 
 def materials(offline=False):
-    result = {"items": [], "errors": [], "from_cache": False}
-
-    try:
-        client = _client(offline)
-    except CanvasError as e:
-        result["errors"].append(str(e))
+    result = _empty()
+    client, err = _open(offline)
+    if client is None:
+        result["errors"].append(err)
         return result
-
     try:
-        try:
-            courses, meta = client.courses()
-        except CanvasError as e:
-            result["errors"].append("Course list failed: {0}".format(e))
-            return result
-
-        result["from_cache"] = meta.get("from_cache", False)
-        cmap = _course_map(courses)
-
-        for cid, info in cmap.items():
-            try:
-                files, meta = client.files(cid)
-            except CanvasError as e:
-                code = info["code"] or info["name"]
-                result["errors"].append(_course_error(code, "Files", e))
-                continue
-
-            result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
-
-
-            try:
-                folders, _meta = client.folders(cid)
-                index = _folder_index(folders)
-            except CanvasError:
-                index = {}
-
-            for f in files:
-                updated_raw = f.get("updated_at") or f.get("created_at")
-                updated_dt = parse_due(updated_raw)
-                path = _file_path(f.get("folder_id"), index)
-
-                name = f.get("display_name") or f.get("filename") or ""
-                size = f.get("size") or 0
-
-                if updated_dt:
-                    updated = human_due(updated_raw)
-                    updated_iso = updated_dt.isoformat()
-                else:
-                    updated = ""
-                    updated_iso = None
-
-                result["items"].append({
-                    "course_id": cid,
-                    "course": info["code"] or info["name"],
-                    "name": name,
-                    "size_kb": round(size / 1024.0, 1),
-                    "url": _absolute(client.base_url, f.get("url") or ""),
-
-                    "folder_id": f.get("folder_id"),
-                    "folder": path[-1],
-                    "folder_path": path,
-                    "updated": updated,
-                    "updated_iso": updated_iso,
-                })
+        courses, cached = _fetch_courses(client)
+        result["from_cache"] = cached
+        _collect_materials(client, courses, result)
+    except CanvasError as e:
+        result["errors"].append("Course list failed: {0}".format(e))
     finally:
         client.close()
-
     return result
 
 
-def snapshot(days_ahead=14, offline=False):
-    errors = []
-    courses = []
-    base_url = ""
+def _unique(items):
+    return list(dict.fromkeys(items))          # 保序去重
 
+
+def snapshot(days_ahead=14, offline=False):
+    generated = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    data = {"generated_at": generated, "offline": offline, "base_url": "", "courses": [],
+            "assignments": [], "upcoming": [], "materials": [], "window": "", "errors": []}
+
+    client, err = _open(offline)
+    if client is None:
+        data["errors"].append("Course list failed: " + err)
+        return data
+
+    errors = []
+    a = _empty()
+    u = _empty(True)
+    m = _empty()
     try:
-        client = _client(offline)
-        try:
-            base_url = client.base_url
-            raw, _meta = client.courses()
-            cmap = _course_map(raw)
-            courses = list(cmap.values())
-        finally:
-            client.close()
+        data["base_url"] = client.base_url
+        courses, cached = _fetch_courses(client)
+        data["courses"] = courses
+        a["from_cache"] = u["from_cache"] = m["from_cache"] = cached
+        _collect_assignments(client, courses, a)
+        _collect_materials(client, courses, m)
     except CanvasError as e:
         errors.append("Course list failed: {0}".format(e))
+    try:
+        _collect_upcoming(client, u, days_ahead)
+    except CanvasError as e:
+        u["errors"].append("Calendar failed: {0}".format(e))
+    finally:
+        client.close()
 
-    a = assignments(offline)
-    u = upcoming(days_ahead, offline)
-    m = materials(offline)
-
-    errors = errors + a.pop("errors", []) + u.pop("errors", [])
-    errors = errors + m.pop("errors", [])
-
-
-    seen = set()
-    uniq = []
-    for e in errors:
-        if e not in seen:
-            seen.add(e)
-            uniq.append(e)
-
-    generated = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    window = u.pop("window", "")
-
-    data = {}
-    data["generated_at"] = generated
-    data["offline"] = offline
-    data["base_url"] = base_url
-    data["courses"] = courses
     data["assignments"] = a["items"]
     data["upcoming"] = u["items"]
+    data["window"] = u["window"]
     data["materials"] = m["items"]
-    data["window"] = window
-    data["errors"] = uniq
+    data["errors"] = _unique(errors + a["errors"] + u["errors"] + m["errors"])
     return data
 
 
@@ -502,9 +479,7 @@ def group_assignments(items, now=None):
         by_course = {}
         for a in buckets[section]:
             code = a.get("course") or "(Unknown course)"
-            if code not in by_course:
-                by_course[code] = []
-            by_course[code].append(a)
+            by_course.setdefault(code, []).append(a)
 
         rows_of_course = []
         for code in sorted(by_course):
@@ -577,5 +552,4 @@ if __name__ == "__main__":
     import sys
 
     is_offline = "--offline" in sys.argv
-    data = snapshot(offline=is_offline)
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    print(json.dumps(snapshot(offline=is_offline), ensure_ascii=False, indent=2))

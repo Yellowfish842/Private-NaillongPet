@@ -48,8 +48,7 @@ def main():
         print("  {0}  (id={1}, login={2})".format(
             me.get("name", "?"), me.get("id"), me.get("login_id")))
     except CanvasAuthError:
-        print("  401: invalid token. It may be revoked, or it belongs to another Canvas.")
-        print("  Regenerate: Canvas -> Account -> Settings -> New Access Token")
+        print("  401: invalid token. It may be revoked, or it belongs to another Canvas.\n  Regenerate: Canvas -> Account -> Settings -> New Access Token")
         return 1
     except CanvasError as e:
         print("  Cannot connect: {0}".format(e))
@@ -135,18 +134,10 @@ def main():
 
 
     section("5. Fetch statistics")
-    print("  Where the data came from and how many pages were read is in meta:")
-    print("    meta['pages']      pages read this time")
-    print("    meta['from_cache'] whether the local cache was used")
-    print("\n  Cache file: canvas_cache.db (delete it to refetch)")
+    print("  Where the data came from and how many pages were read is in meta:\n    meta['pages']      pages read this time\n    meta['from_cache'] whether the local cache was used\n\n  Cache file: canvas_cache.db (delete it to refetch)")
 
     section("Next steps")
-    print("  Data flows, so you can wire it into the UI:")
-    print("    assignment UI  <- client.assignments(course_id)")
-    print("    reminders      <- client.planner_items(start, end)")
-    print("    files UI       <- client.files(course_id)")
-    print("    chat           <- feed the three sets above as context to the model")
-    print("\n  With no network set client.offline = True to read the cache instead of failing.")
+    print("  Data flows, so you can wire it into the UI:\n    assignment UI  <- client.assignments(course_id)\n    reminders      <- client.planner_items(start, end)\n    files UI       <- client.files(course_id)\n    chat           <- feed the three sets above as context to the model\n\n  With no network set client.offline = True to read the cache instead of failing.")
     return 0
 
 

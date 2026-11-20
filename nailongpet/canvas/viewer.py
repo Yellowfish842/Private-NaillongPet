@@ -7,17 +7,19 @@ from datetime import datetime
 try:
     from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
     from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont
-    from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QFrame,
-                                 QHBoxLayout, QHeaderView, QLabel, QMenu,
-                                 QPushButton, QTableWidget,
-                                 QTableWidgetItem, QTabWidget, QTreeWidget,
-                                 QTreeWidgetItem, QVBoxLayout, QWidget)
+    from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QDialog,
+                                 QFormLayout, QFrame, QHBoxLayout, QHeaderView,
+                                 QLabel, QLineEdit, QMenu, QPushButton,
+                                 QTableWidget, QTableWidgetItem, QTabWidget,
+                                 QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                                 QWidget)
 except ImportError:
     print("PyQt5 is missing. Install it first: pip install PyQt5")
     sys.exit(1)
 
 from . import api
 from . import token_store
+from .canvas_client import CanvasClient, CanvasError
 from .api import group_assignments, group_materials
 
 # 全局样式：暖色卡片 + 药丸标签 + 无边框列表。
@@ -46,6 +48,9 @@ QHeaderView::section { background: transparent; border: none; border-bottom: 1px
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: #ded5c2; border-radius: 5px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QDialog { background: #f5f2ea; }
+QLineEdit { background: #fffdf7; border: 1px solid #d7cdb8; border-radius: 8px; padding: 6px 8px; font-size: 9pt; }
+QLineEdit:focus { border-color: #e0ad2b; }
 """
 
 
@@ -72,6 +77,42 @@ class Loader(QThread):
                 "generated_at": datetime.now().isoformat(timespec="seconds"),
             }
         self.done.emit(data)
+
+
+class SettingsDialog(QDialog):
+    """填 Canvas 地址和 token；可以先 Test 再 Save。"""
+
+    def __init__(self, parent):
+        QDialog.__init__(self, parent)
+        self.setWindowTitle("Canvas settings")
+        self.setMinimumWidth(520)
+        self.viewer = parent
+        box = QVBoxLayout(self)
+        form = QFormLayout()
+        self.ed_base = QLineEdit(token_store.get_base())
+        self.ed_token = QLineEdit(token_store.get_token())
+        self.ed_token.setEchoMode(QLineEdit.Password)
+        form.addRow("Base URL", self.ed_base)
+        form.addRow("Token", self.ed_token)
+        box.addLayout(form)
+        self.msg = QLabel("Paste a new token from Canvas -> Account -> Settings")
+        self.msg.setObjectName("hint")
+        box.addWidget(self.msg)
+        row = QHBoxLayout()
+        for text, slot in (("Test", self._on_test), ("Cancel", self.reject), ("Save", self._on_save)):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            row.addWidget(btn)
+        box.addLayout(row)
+
+    def _on_test(self):
+        self.msg.setText(self.viewer.test_settings(self.ed_base.text(), self.ed_token.text())[1])
+
+    def _on_save(self):
+        ok, msg = self.viewer.save_settings(self.ed_base.text(), self.ed_token.text())
+        self.msg.setText(msg)
+        if ok:
+            self.accept()
 
 
 class Viewer(QWidget):
@@ -110,6 +151,11 @@ class Viewer(QWidget):
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self.reload)
         head_box.addWidget(self.btn)
+
+        self.btn_settings = QPushButton("Settings")
+        self.btn_settings.setCursor(Qt.PointingHandCursor)
+        self.btn_settings.clicked.connect(self.open_settings)
+        head_box.addWidget(self.btn_settings)
 
         self.chk_offline = QCheckBox("Offline (cache only)")
         self.chk_offline.setChecked(offline)
@@ -182,6 +228,49 @@ class Viewer(QWidget):
         h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         return t
 
+
+    def open_settings(self):
+        """弹窗填 Canvas 地址和 token。"""
+        SettingsDialog(self).exec_()
+
+    def test_settings(self, base, token):
+        """试连一次：能读到课程列表就算 token 有效。"""
+        try:
+            client = CanvasClient((base or "").strip().rstrip("/"), (token or "").strip(),
+                                  cache_path=None, timeout=8.0)
+            courses, _meta = client.courses()
+            client.close()
+            return True, "OK - can read {0} course(s)".format(len(courses))
+        except CanvasError as e:
+            return False, str(e)[:120]
+
+    def save_settings(self, base, token):
+        """写进 config.json（保留 ignore 等其它键），然后重新拉一次数据。"""
+        token = (token or "").strip()
+        base = (base or "").strip().rstrip("/")
+        if not token:
+            return False, "token is empty"
+        token_store.save(base_url=base, token=token)
+        self.reload()
+        return True, "saved to " + str(token_store.config_path())
+
+    def _course_names(self, courses):
+        """课程码 -> 课程全名，两个树共用。"""
+        names = {}
+        for c in courses or []:
+            names[c.get("code")] = c.get("name", "")
+        return names
+
+    def _style_item(self, item, color=None, bold=False, columns=2):
+        """给树节点上色/加粗；两个填充函数里原本各写三行，这里合成一处。"""
+        for col in range(columns):
+            if color:
+                item.setForeground(col, QBrush(QColor(color)))
+            if bold:
+                font = item.font(col)
+                font.setBold(True)
+                item.setFont(col, font)
+        return item
 
     def _on_offline_changed(self, state):
         self.reload()
@@ -380,9 +469,7 @@ class Viewer(QWidget):
 
 
     def _fill_assign_tree(self, items, courses):
-        name_of = {}
-        for c in courses or []:
-            name_of[c.get("code")] = c.get("name", "")
+        name_of = self._course_names(courses)
 
         groups, stats = group_assignments(items)
         counts = {
@@ -401,27 +488,14 @@ class Viewer(QWidget):
 
             title = "{0} ({1})".format(section, counts[section])
             sec_item = QTreeWidgetItem([title, "", ""])
-            font = sec_item.font(0)
-            font.setBold(True)
-            sec_item.setFont(0, font)
-            if section == "No submission needed":
-                sec_item.setForeground(0, QBrush(QColor("#888")))
-            tree.addTopLevelItem(sec_item)
+            grey = "#888" if section == "No submission needed" else None
+            tree.addTopLevelItem(self._style_item(sec_item, grey, True, 1))
 
             for course_code, rows in courses_list:
                 full = name_of.get(course_code, "")
-                if full:
-                    label = course_code + "  " + full
-                else:
-                    label = course_code
-
-
-                text = "{0} ({1})".format(label, len(rows))
-                c_item = QTreeWidgetItem([text, "", ""])
-                if full:
-                    c_item.setToolTip(0, full)
-                else:
-                    c_item.setToolTip(0, course_code)
+                label = course_code + "  " + full if full else course_code
+                c_item = QTreeWidgetItem(["{0} ({1})".format(label, len(rows)), "", ""])
+                c_item.setToolTip(0, full or course_code)
                 sec_item.addChild(c_item)
 
                 for a in rows:
@@ -434,25 +508,17 @@ class Viewer(QWidget):
                         name = name + "  (" + kind + ")"
 
                     points = a.get("points")
-                    if points is None:
-                        points_text = ""
-                    else:
-                        points_text = str(points)
+                    points_text = "" if points is None else str(points)
 
                     leaf = QTreeWidgetItem([name, a.get("due", ""), points_text])
                     url = a.get("url") or ""
                     leaf.setData(0, Qt.UserRole, url)
 
                     if overdue:
-                        leaf.setForeground(0, QBrush(QColor("#c00")))
-                        leaf.setForeground(1, QBrush(QColor("#c00")))
+                        self._style_item(leaf, "#c00", True)
                         leaf.setText(1, (a.get("due") or "") + "  (overdue)")
-                        font2 = leaf.font(0)
-                        font2.setBold(True)
-                        leaf.setFont(0, font2)
                     elif not need:
-                        leaf.setForeground(0, QBrush(QColor("#888")))
-                        leaf.setForeground(1, QBrush(QColor("#888")))
+                        self._style_item(leaf, "#888")
 
                     tip = "{0}  [{1} · {2}]\nDouble-click to open it in the browser\n{3}".format(
                         a.get("title", ""), a.get("state", ""),
@@ -461,12 +527,10 @@ class Viewer(QWidget):
                     c_item.addChild(leaf)
 
 
-            if section == "To hand in":
-                sec_item.setExpanded(True)
-                for i in range(sec_item.childCount()):
-                    sec_item.child(i).setExpanded(True)
-            else:
-                sec_item.setExpanded(False)
+            open_it = section == "To hand in"
+            sec_item.setExpanded(open_it)
+            for i in range(sec_item.childCount()):
+                sec_item.child(i).setExpanded(open_it)
 
         return stats
 
@@ -490,9 +554,7 @@ class Viewer(QWidget):
 
 
     def _fill_material_tree(self, items, courses):
-        name_of = {}
-        for c in courses or []:
-            name_of[c.get("code")] = c.get("name", "")
+        name_of = self._course_names(courses)
 
         groups, stats = group_materials(items)
 
@@ -501,25 +563,14 @@ class Viewer(QWidget):
 
         for code, folders in groups:
             full = name_of.get(code, "")
-            if full:
-                label = code + "  " + full
-            else:
-                label = code
-
+            label = code + "  " + full if full else code
             total = 0
             for path, rows in folders:
                 total = total + len(rows)
 
-            text = "{0} ({1})".format(label, total)
-            c_item = QTreeWidgetItem([text, "", ""])
-            if full:
-                c_item.setToolTip(0, full)
-            else:
-                c_item.setToolTip(0, code)
-            font = c_item.font(0)
-            font.setBold(True)
-            c_item.setFont(0, font)
-            tree.addTopLevelItem(c_item)
+            c_item = QTreeWidgetItem(["{0} ({1})".format(label, total), "", ""])
+            c_item.setToolTip(0, full or code)
+            tree.addTopLevelItem(self._style_item(c_item, None, True, 1))
 
 
             counts = {}
@@ -527,9 +578,7 @@ class Viewer(QWidget):
                 depth = 1
                 while depth <= len(path):
                     key = path[:depth]
-                    if key not in counts:
-                        counts[key] = 0
-                    counts[key] = counts[key] + len(rows)
+                    counts[key] = counts.get(key, 0) + len(rows)
                     depth = depth + 1
 
             nodes = {}
@@ -541,20 +590,16 @@ class Viewer(QWidget):
                     key = path[:depth]
                     if key not in nodes:
                         count = counts.get(key, 0)
-                        child = QTreeWidgetItem(
-                            ["{0}/  ({1})".format(key[-1], count), "", ""])
+                        child = QTreeWidgetItem(["{0}/  ({1})".format(key[-1], count), "", ""])
                         child.setToolTip(0, "/".join(key))
-                        child.setForeground(0, QBrush(QColor("#444")))
+                        self._style_item(child, "#444", False, 1)
                         nodes[key[:-1]].addChild(child)
                         nodes[key] = child
                     depth = depth + 1
 
                 for m in rows:
                     size = m.get("size_kb")
-                    if size is None:
-                        size_text = ""
-                    else:
-                        size_text = "{0:,.0f}".format(size)
+                    size_text = "" if size is None else "{0:,.0f}".format(size)
 
                     updated = m.get("updated", "") or "—"
                     leaf = QTreeWidgetItem([m.get("name", ""), updated, size_text])

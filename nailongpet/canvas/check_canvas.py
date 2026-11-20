@@ -156,8 +156,7 @@ def main():
     try:
         status, body = fetch(base, token)
     except UnicodeEncodeError:
-        print("  The request header contains non-ASCII characters, so it cannot be sent at all.")
-        print("  -> your token has Chinese or full-width symbols in it; copy it once more.")
+        print("  The request header contains non-ASCII characters, so it cannot be sent at all.\n  -> your token has Chinese or full-width symbols in it; copy it once more.")
         return 2
     except Exception as e:
         print("  Request failed: {0}: {1}".format(type(e).__name__, e))
@@ -200,21 +199,14 @@ def main():
     print("  Server said: " + body[:300])
 
     if status == 401:
-        print("\n  401 = the server does not recognize this token. Usual causes:")
-        print("    1. the token was revoked (deleted in Canvas, or expired)")
-        print("    2. part of it is missing, or extra characters came along")
-        print("    3. BASE points at another school and the token does not belong there")
-        print("    4. you are talking to the local mock but pasted a real Canvas token")
+        print("\n  401 = the server does not recognize this token. Usual causes:\n    1. the token was revoked (deleted in Canvas, or expired)\n    2. part of it is missing, or extra characters came along\n    3. BASE points at another school and the token does not belong there\n    4. you are talking to the local mock but pasted a real Canvas token")
         if is_mock:
             print("       -> this one expects: {0}".format(MOCK_TOKEN))
-        print("\n  How to fix: generate a new token in Canvas (Settings -> New Access Token),")
-        print("  paste it right away; do not forward it through chat apps (invisible characters come along).")
+        print("\n  How to fix: generate a new token in Canvas (Settings -> New Access Token),\n  paste it right away; do not forward it through chat apps (invisible characters come along).")
         return 1
 
     if status == 403:
-        print("\n  403 = the token is valid but not allowed, or you are being rate-limited.")
-        print("    1. check X-Rate-Limit-Remaining in the headers; 0 means rate-limited")
-        print("    2. the token may belong to another account or another school")
+        print("\n  403 = the token is valid but not allowed, or you are being rate-limited.\n    1. check X-Rate-Limit-Remaining in the headers; 0 means rate-limited\n    2. the token may belong to another account or another school")
         return 1
 
     print()
