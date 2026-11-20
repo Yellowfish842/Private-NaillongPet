@@ -1,5 +1,4 @@
 import argparse
-import json
 import os
 import sys
 import time
@@ -10,7 +9,7 @@ try:
     from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont
     from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QFrame,
                                  QHBoxLayout, QHeaderView, QLabel, QMenu,
-                                 QPlainTextEdit, QPushButton, QTableWidget,
+                                 QPushButton, QTableWidget,
                                  QTableWidgetItem, QTabWidget, QTreeWidget,
                                  QTreeWidgetItem, QVBoxLayout, QWidget)
 except ImportError:
@@ -39,7 +38,7 @@ QTabBar::tab { background: transparent; color: #7a7160; padding: 8px 15px; margi
 QTabBar::tab:hover { background: #efe9db; color: #3c321e; }
 QTabBar::tab:selected { background: #fffdf7; color: #3c321e; font-weight: 600; border: 1px solid #e7dfcd; }
 QTabWidget::pane { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 12px; top: -1px; }
-QTreeView, QTableWidget, QPlainTextEdit#raw { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: #ffe9a8; selection-color: #3c321e; font-size: 9pt; }
+QTreeView, QTableWidget { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: #ffe9a8; selection-color: #3c321e; font-size: 9pt; }
 QTreeView::item { padding: 4px 2px; border: none; }
 QTreeView::item:hover { background: #f7efdc; }
 QTreeView::item:selected { background: #ffe9a8; color: #3c321e; }
@@ -129,12 +128,6 @@ class Viewer(QWidget):
         self.tabs.addTab(self.tree_assign, "Assignments")
         self.tabs.addTab(self.t_upcoming, "Upcoming")
         self.tabs.addTab(self.tree_materials, "Files")
-
-        self.raw = QPlainTextEdit()
-        self.raw.setReadOnly(True)
-        self.raw.setObjectName("raw")
-        self.raw.setFont(QFont("Consolas", 9))
-        self.tabs.addTab(self.raw, "Raw JSON")
 
         self._wire_links()
         root.addWidget(self.tabs, 1)
@@ -313,10 +306,6 @@ class Viewer(QWidget):
         self._fill(self.t_upcoming, rows, urls)
 
         mat_stats = self._fill_material_tree(data.get("materials") or [], courses)
-
-        text = json.dumps(data, ensure_ascii=False, indent=2)
-        self.raw.setPlainText(text)
-
 
         if data.get("offline"):
             src = "offline cache"
@@ -600,7 +589,7 @@ def run_shot(outdir, offline, focus=None):
     if not os.path.exists(outdir):
         os.makedirs(outdir)
 
-    names = ["courses", "assignments", "upcoming", "materials", "raw"]
+    names = ["courses", "assignments", "upcoming", "materials"]
     for i in range(len(names)):
         w.tabs.setCurrentIndex(i)
         app.processEvents()
