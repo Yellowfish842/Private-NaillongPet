@@ -1,7 +1,4 @@
-"""气泡窗口：一个圆角 QLabel。列表里的作业名用 HTML 链接，"可点"交给 Qt 自己管。
-
-比手写 paintEvent + 命中测试简单得多：不用算行矩形、不用跟踪鼠标、不用画下划线。
-"""
+"""显示普通文字和可点击列表行的桌宠气泡。"""
 from html import escape
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
@@ -14,33 +11,37 @@ STYLE = ("QLabel{background:#fffff7;border:1px solid #e6b428;border-radius:12px;
 
 
 class BubbleWindow(QWidget):
-    line_clicked = pyqtSignal(object)      # 被点中那一行绑定的数据
+    line_clicked = pyqtSignal(object)
 
     def __init__(self, parent=None):
-        QWidget.__init__(self, parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
         self.label = QLabel(self)
         self.label.setFont(QFont("Microsoft YaHei UI", 9))
         self.label.setStyleSheet(STYLE)
+        self.label.setWordWrap(True)
+        self.label.setMaximumWidth(MAX_W)
         self.label.linkActivated.connect(self._on_link)
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.addWidget(self.label)
 
-        self._text = ""        # 纯文本形式，方便日志和测试
+        self._text = ""
         self._header = ""
-        self._items = []       # [(文字, 数据)]
+        self._items = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
 
     def _on_link(self, href):
         try:
-            self.line_clicked.emit(self._items[int(href)][1])
-        except (ValueError, IndexError):
+            index = int(href)
+            if 0 <= index < len(self._items) and self._items[index][1] is not None:
+                self.line_clicked.emit(self._items[index][1])
+        except ValueError:
             pass
 
     def show_text(self, text, msec=3000):
@@ -51,12 +52,12 @@ class BubbleWindow(QWidget):
         self._show(msec)
 
     def show_lines(self, header, items, msec=12000):
-        """header 是小标题，items 是 [(文字, 数据)]；数据是 None 的行不可点。"""
-        self._header, self._items = header, items
-        self._text = header + "\n" + "\n".join(t for t, _d in items)
+        """显示列表；数据为 None 的行不提供链接。"""
+        self._header, self._items = header, list(items)
+        self._text = header + "\n" + "\n".join(text for text, _data in self._items)
         fm = QFontMetrics(self.label.font())
         rows = []
-        for i, (text, data) in enumerate(items):
+        for i, (text, data) in enumerate(self._items):
             text = escape(fm.elidedText(text, Qt.ElideRight, MAX_W - 30))
             if data is None:
                 rows.append('<span style="color:#8a8a8a">%s</span>' % text)
@@ -64,16 +65,17 @@ class BubbleWindow(QWidget):
                 rows.append('<a href="%d" style="color:#1c58a8">%s</a>' % (i, text))
         self.label.setTextFormat(Qt.RichText)
         self.label.setText("<b>%s</b><br>%s" % (escape(header), "<br>".join(rows)))
-        self._clickable(any(data is not None for _t, data in items))
+        self._clickable(any(data is not None for _text, data in self._items))
         self._show(msec)
 
     def _clickable(self, on):
-        """纯文本气泡穿透鼠标，带链接的气泡才吃鼠标。"""
-        for w in (self, self.label):
-            w.setAttribute(Qt.WA_TransparentForMouseEvents, not on)
+        for widget in (self, self.label):
+            widget.setAttribute(Qt.WA_TransparentForMouseEvents, not on)
+        self.label.setTextInteractionFlags(Qt.LinksAccessibleByMouse if on else Qt.NoTextInteraction)
         self.label.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
 
     def _show(self, msec):
+        self._timer.stop()
         self.adjustSize()
         if msec:
             self._timer.start(msec)
@@ -81,9 +83,12 @@ class BubbleWindow(QWidget):
         self.raise_()
 
     def follow(self, pet_rect):
-        """贴在宠物头顶，并保证不出屏幕（宠物贴边时自动往里收）。"""
-        area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        """贴在宠物头顶，并限制在宠物所在屏幕的可用区域内。"""
+        screen = QApplication.screenAt(pet_rect.center()) or QApplication.primaryScreen()
         x = pet_rect.center().x() - self.width() // 2
         y = pet_rect.top() - self.height() + 6
-        self.move(max(area.left(), min(x, area.right() - self.width() + 1)),
-                  max(area.top(), min(y, area.bottom() - self.height() + 1)))
+        if screen is not None:
+            area = screen.availableGeometry()
+            x = max(area.left(), min(x, area.right() - self.width() + 1))
+            y = max(area.top(), min(y, area.bottom() - self.height() + 1))
+        self.move(x, y)

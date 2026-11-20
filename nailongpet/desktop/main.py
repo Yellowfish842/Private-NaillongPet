@@ -60,19 +60,32 @@ def main():
     app.setQuitOnLastWindowClosed(True)
 
     pet = PetWindow()
+    from nailongpet.desktop.canvas_bridge import CanvasBridge
+    bridge = CanvasBridge(pet)
+    app.aboutToQuit.connect(bridge.shutdown)
+    pet.sig_quit.connect(app.quit)
 
-    # Canvas 接口层：把右键菜单的"作业 / 课表 / 资料"接到真实数据。
-    # 没装、没配 token 都不影响启动；点菜单会提示去跑 setup_token。
+    # 诊断：把本次实际加载的 pet_window 来源写到临时文件（排查"多个副本"问题）
     try:
-        from .canvas_bridge import CanvasBridge
-    except ImportError:              # 直接跑 main.py（不是包）时的情形
-        from canvas_bridge import CanvasBridge
-    pet.canvas_bridge = CanvasBridge(pet)
+        import nailongpet.desktop.pet_window as _pw_mod
+        with open(str(TMP_DIR / "pet_loaded_from.txt"), "w", encoding="utf-8") as f:
+            f.write("%s\nlogged_in=%s\n" % (
+                _pw_mod.__file__,
+                __import__("nailongpet.desktop.pet_window",
+                           fromlist=["ai_config"]).ai_config.is_logged_in()))
+    except Exception as _e:
+        try:
+            with open(str(TMP_DIR / "pet_loaded_from.txt"), "w", encoding="utf-8") as f:
+                f.write("diag error: %r\n" % _e)
+        except OSError:
+            pass
 
     # 放到主屏右下角（桌面宠物的默认位置）
     screen = app.primaryScreen().availableGeometry()
     pet.move(screen.right() - pet.width() - 60, screen.bottom() - pet.height() - 60)
     pet.show()
+    from nailongpet.launch import BackgroundControl
+    control = BackgroundControl(app)
 
     # 调试用：把"窗口真的在屏幕上"这件事落成文件，而不是只看 isVisible()
     if "--debug" in sys.argv or os.environ.get("NAILONGPET_DEBUG"):

@@ -9,6 +9,8 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+import ast
 
 from materials.db import open_db
 from materials.service import MaterialsService
@@ -172,6 +174,74 @@ class MaterialsServiceTest(unittest.TestCase):
         self.assertTrue(self.service.delete(row["id"]))
         self.assertEqual(self.service.stats(), 0)
         self.assertEqual(self.service.search_docs("课程主页"), [])
+
+
+class MaterialsChatIntegrationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        app_path = Path(__file__).resolve().parents[2] / "app.py"
+        tree = ast.parse(app_path.read_text(encoding="utf-8"))
+        app_class = next(node for node in tree.body
+                         if isinstance(node, ast.ClassDef) and node.name == "UnifiedApp")
+        method = next(node for node in app_class.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "attach_materials_to_chat")
+        module = ast.Module(body=[method], type_ignores=[])
+        namespace = {}
+        exec(compile(module, str(app_path), "exec"), namespace)
+        cls.attach = staticmethod(namespace["attach_materials_to_chat"])
+
+    def setUp(self):
+        self.service = MagicMock()
+        self.service.search_hits.return_value = [{"title": "资料"}]
+        self.service.build_context.return_value = "【资料库检索结果】\n测试资料"
+        self.pet = MagicMock()
+        self.chat = self.pet._chat_window = MagicMock()
+        self.chat.isVisible.return_value = True
+        self.chat._input.toPlainText.return_value = "原有草稿"
+        self.ui = MagicMock(service=self.service, pet=self.pet)
+        self.namespace = self.attach.__globals__
+        self.dialog = MagicMock()
+        self.dialog.getText.return_value = (" 关键词 ", True)
+        self.message = MagicMock(Yes=1, No=0)
+        self.message.question.return_value = 0
+        self.patcher = patch.dict(self.namespace, QInputDialog=self.dialog, QMessageBox=self.message)
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def test_default_rejection_does_not_open_or_change_chat(self):
+        self.attach(self.ui)
+        self.service.search_hits.assert_called_once_with("关键词", limit=3)
+        self.assertEqual(self.message.question.call_args.args[-1], self.message.No)
+        self.assertIn("传给配置的 AI 服务", self.message.question.call_args.args[2])
+        self.pet.open_chat.assert_not_called()
+        self.chat._input.setPlainText.assert_not_called()
+
+    def test_confirmation_appends_without_sending(self):
+        self.message.question.return_value = self.message.Yes
+        self.attach(self.ui)
+        self.chat._input.setPlainText.assert_called_once_with(
+            "原有草稿\n\n【资料库检索结果】\n测试资料")
+        self.chat.send.assert_not_called()
+
+    def test_cancel_search_and_empty_results_leave_chat_unchanged(self):
+        self.dialog.getText.return_value = ("关键词", False)
+        self.attach(self.ui)
+        self.service.search_hits.assert_not_called()
+        self.dialog.getText.return_value = ("关键词", True)
+        self.service.search_hits.return_value = []
+        self.attach(self.ui)
+        self.message.question.assert_not_called()
+        self.pet.open_chat.assert_not_called()
+
+    def test_search_error_and_hidden_chat_do_not_change_draft(self):
+        self.service.search_hits.side_effect = RuntimeError("失败")
+        self.attach(self.ui)
+        self.pet.open_chat.assert_not_called()
+        self.service.search_hits.side_effect = None
+        self.message.question.return_value = self.message.Yes
+        self.chat.isVisible.return_value = False
+        self.attach(self.ui)
+        self.chat._input.setPlainText.assert_not_called()
 
 
 if __name__ == "__main__":

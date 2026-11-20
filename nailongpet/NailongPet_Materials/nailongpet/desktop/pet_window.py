@@ -95,9 +95,44 @@ class PetWindow(QWidget):
 
     # ================= 内部 =================
     def _on_menu(self, text, sig):
+        # AI 对话已接入（在仓库根的 nailongpet.dialogue 包里）：
+        # 未接 API 时弹「奶龙的智能大脑」，接了直接开聊天窗口。
+        if "对话" in text or sig is self.sig_open_chat:
+            if self._open_chat_via_main_pkg():
+                return
         # v0：只发信号 + 冒泡提示；等别人的页面做好后，在这里连上去
         sig.emit()
         self.show_bubble("（待接入）" + text.strip("📅📝📚💬 "), 1800)
+
+    def _open_chat_via_main_pkg(self):
+        """尝试把对话转发给仓库根的正式实现；找不到（独立拷贝运行）则 False。
+
+        主包 PetWindow 的对话是一组协作方法（open_chat/_open_brain/
+        _ensure_chat），整体借到本实例上，行为与主包完全一致。
+        """
+        import sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[4]   # .../Private-NaillongPet
+        main_pkg = root / "nailongpet" / "dialogue"
+        if not main_pkg.is_dir():
+            return False
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        try:
+            from nailongpet.desktop.pet_window import PetWindow as Real
+        except Exception:
+            return False
+        # 副本实例没有主包 __init__ 设置的实例属性，先补齐再借方法
+        if not hasattr(self, "_chat_window"):
+            self._chat_window = None
+        for name in ("open_chat", "open_brain", "_open_brain",
+                     "_ensure_chat"):
+            setattr(self, name, getattr(Real, name).__get__(self))
+        try:
+            self.open_chat()
+            return True
+        except Exception:
+            return False
 
     def _tick(self):
         self._t += 1.0 / FPS

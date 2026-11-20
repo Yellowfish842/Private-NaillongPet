@@ -1,403 +1,416 @@
 #!/usr/bin/env python3
-"""NailongPet 跨平台启动器。
-
-Mac（双击）:      launch.command
-Windows（双击）:  launch.bat
-命令行:           python3 launch.py   /   python launch.py
-
-首次运行会在本目录创建 .venv 并安装依赖，之后直接启动。
-默认启动奶龙统一入口（课表 / 作业 / 资料 / 对话）；加 --base 只启动基础桌宠。
-默认脱离终端在后台运行；--foreground 留在前台，--stop 停止后台实例。
-其余参数会原样传给程序，例如 --selftest。
-"""
+"""奶龙启动器：本机安全启动、状态、日志和自愿停止。"""
 from __future__ import annotations
 
+import argparse
+import base64
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+import hashlib
+import json
 import os
-import signal
+import secrets
+import shlex
+import socket
+import stat
 import subprocess
 import sys
 import time
-import venv
 from pathlib import Path
 
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:  # noqa: BLE001 - old or redirected streams
-        pass
-
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent
-VENV_DIR = HERE / ".venv"
-FALLBACK_DEPS = (
-    "PyQt5==5.15.11",
-    "pypdf>=6.0",
-    "python-docx>=1.2",
-    "python-pptx>=1.0",
-    "requests>=2.31",
-)
-
-HELP = """NailongPet 启动器
-
-用法:
-  python3 launch.py             后台启动奶龙（课表 / 作业 / 资料 / 对话）
-  python3 launch.py --base      只启动基础桌宠
-  python3 launch.py --foreground  前台运行（调试时查看输出）
-  python3 launch.py --stop      停止后台运行的奶龙
-  python3 launch.py --selftest  启动并自检后自动退出
-  python3 launch.py --help      显示本帮助
-
-Mac 双击 launch.command，Windows 双击 launch.bat 即可（默认后台运行）。
-首次运行会自动创建 .venv 并安装 PyQt5 等依赖。
-"""
+ROOT = HERE.parent
+REQUIREMENTS = HERE / "NailongPet_Materials" / "requirements.txt"
+STATE_NAME = "nailongpet.instance.json"
+SOCKET_NAME = "nailongpet.control.sock"
+LOCK_NAME = "nailongpet.start.lock"
 
 
-def venv_python() -> Path:
-    if os.name == "nt":
-        return VENV_DIR / "Scripts" / "python.exe"
-    return VENV_DIR / "bin" / "python"
-
-
-def run_quiet(cmd: list[str]) -> bool:
+def dependencies_ok() -> tuple[bool, list[str]]:
+    code = """import importlib
+mods = {'PyQt5.QtWidgets': 'PyQt5', 'PyQt5.QtWebEngineWidgets': 'PyQtWebEngine',
+        'requests': 'requests', 'pypdf': 'pypdf', 'docx': 'python-docx', 'pptx': 'python-pptx'}
+for module, package in mods.items():
     try:
-        return subprocess.run(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode == 0
-    except OSError:
-        return False
+        importlib.import_module(module)
+    except Exception as exc:
+        print(f'{package}: {type(exc).__name__}: {exc}')
+"""
+    result = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=False)
+    problems = result.stdout.splitlines()
+    if result.returncode:
+        problems.append(result.stderr.strip() or "依赖检查进程失败")
+    return not problems, problems
 
 
 def state_dir() -> Path:
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-        path = Path(base) / "NailongPet"
+    override = os.environ.get("NAILONGPET_STATE_DIR", "").strip()
+    if override:
+        path = Path(override).expanduser()
+    elif os.name == "nt":
+        path = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "NailongPet"
     elif sys.platform == "darwin":
         path = Path.home() / "Library" / "Application Support" / "NailongPet"
     else:
-        path = Path.home() / ".local" / "state" / "NailongPet"
+        path = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "NailongPet"
     path.mkdir(parents=True, exist_ok=True)
+    project_key = hashlib.sha256(os.fsencode(str(ROOT.resolve()))).hexdigest()[:20]
+    path = path / project_key
+    if not path.exists():
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
+        raise OSError("后台状态目录不安全")
+    os.chmod(path, 0o700)
     return path
 
 
-def pid_file() -> Path:
-    return state_dir() / "nailongpet.pid"
+def state_file() -> Path:
+    return state_dir() / STATE_NAME
 
 
 def log_file() -> Path:
     return state_dir() / "nailongpet.log"
 
 
-def read_pid() -> int | None:
+def control_socket() -> Path:
+    digest = hashlib.sha256(os.fsencode(str(state_dir().resolve()))).hexdigest()[:24]
+    directory = Path("/tmp") / f"nailongpet-{os.getuid()}-{digest}"
+    if not directory.exists():
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise OSError("后台控制目录权限不安全")
+    return directory / "control.sock"
+
+
+def _read_state() -> dict | None:
     try:
-        raw = pid_file().read_text(encoding="ascii").strip()
-        return int(raw) if raw else None
+        value = json.loads(state_file().read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
     except (OSError, ValueError):
         return None
 
 
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
+def _atomic_write(path: Path, value: dict) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=True), encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
 
-        process_query_limited_information = 0x1000
-        still_active = 259
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(
-            process_query_limited_information, False, pid
-        )
-        if not handle:
-            return False
+
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+class BackgroundControl:
+    """由后台实例持有监听 socket；Qt 定时器在主线程处理退出。"""
+
+    def __init__(self, app):
+        from PyQt5.QtCore import QTimer
+
+        self.token = os.environ.pop("NAILONGPET_CONTROL_TOKEN", "")
+        socket_name = os.environ.pop("NAILONGPET_CONTROL_SOCKET", "")
+        self.socket_path = Path(socket_name) if socket_name else None
+        state_name = os.environ.pop("NAILONGPET_CONTROL_STATE", "")
+        self.state_path = Path(state_name) if state_name else None
+        self.server = None
+        self.stopping = False
+        self.ready = False
+        self.socket_identity = None
+        if not self.token and not socket_name and not state_name:
+            return
+        if (not self.token or not self.socket_path or not self.state_path or os.name == "nt"
+                or self.socket_path != control_socket() or self.state_path != state_file()):
+            raise RuntimeError("后台控制参数无效")
+        self.timer = QTimer(app)
+        self.timer.timeout.connect(self._poll)
+        self.timer.start(50)
+        self.app = app
+        app.aboutToQuit.connect(self.close)
+        QTimer.singleShot(0, self._listen)
+
+    def _listen(self):
         try:
-            code = ctypes.c_ulong()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == still_active
-        finally:
-            kernel32.CloseHandle(handle)
+            self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.server.bind(str(self.socket_path))
+            info = self.socket_path.lstat()
+            self.socket_identity = (info.st_dev, info.st_ino)
+            os.chmod(self.socket_path, 0o600)
+            self.server.listen(8)
+            self.server.setblocking(False)
+            self.ready = True
+        except OSError as exc:
+            print(f"[NailongPet] 后台控制启动失败：{exc}", file=sys.stderr, flush=True)
+            self.close()
+            self.app.exit(1)
 
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def looks_like_ours(pid: int) -> bool:
-    if os.name == "nt":
-        return True
-    try:
-        out = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=3,
-            check=False,
-        ).stdout
-        return "nailongpet" in out.lower()
-    except Exception:  # noqa: BLE001 - a failed probe must not kill the PID file
-        return True
-
-
-def running_pid() -> int | None:
-    pid = read_pid()
-    if pid is None:
-        return None
-    if pid_alive(pid) and looks_like_ours(pid):
-        return pid
-    try:
-        pid_file().unlink()
-    except OSError:
-        pass
-    return None
-
-
-def log_tail(lines: int = 15) -> str:
-    try:
-        text = log_file().read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    return "\n".join(text.splitlines()[-lines:])
-
-
-def ensure_venv() -> Path | None:
-    py = venv_python()
-    if py.is_file() and run_quiet([str(py), "-c", "import sys"]):
-        return py
-
-    print("[NailongPet] 首次运行：正在创建虚拟环境 .venv ...")
-    try:
-        venv.EnvBuilder(with_pip=True, clear=False).create(str(VENV_DIR))
-    except Exception as exc:  # noqa: BLE001 - show the real reason to the user
-        print(f"[NailongPet] 创建虚拟环境失败：{exc}")
-        print("[NailongPet] 请确认已安装 Python 3.10+，并且 python3 -m venv 可用。")
-        return None
-
-    if not run_quiet([str(py), "-c", "import sys"]):
-        print(f"[NailongPet] 虚拟环境不可用：{py}")
-        return None
-    return py
-
-
-def deps_ok(py: Path) -> bool:
-    return run_quiet(
-        [str(py), "-c", "import PyQt5.QtWidgets, pypdf, docx, pptx, requests"]
-    )
-
-
-def install_deps(py: Path) -> bool:
-    requirements = HERE / "NailongPet_Materials" / "requirements.txt"
-    if requirements.is_file():
-        cmd = [
-            str(py), "-m", "pip", "install", "--disable-pip-version-check",
-            "-r", str(requirements),
-        ]
-    else:
-        cmd = [
-            str(py), "-m", "pip", "install", "--disable-pip-version-check",
-            *FALLBACK_DEPS,
-        ]
-
-    print("[NailongPet] 首次运行：正在安装依赖（需要联网，请稍候）...")
-    print(f"[NailongPet] {' '.join(cmd)}")
-    code = subprocess.call(cmd)
-    if code != 0:
-        print("[NailongPet] 依赖安装失败。")
-        print("[NailongPet] 如果卡在 PyQt5，请换用 Python 3.12 / 3.13 再试。")
-        print("[NailongPet] 也可以手动执行上面的 pip 命令查看详细报错。")
-        return False
-    return True
-
-
-def build_command(base_only: bool, app_args: list[str]) -> tuple[Path, list[str]] | None:
-    if not base_only:
-        if (REPO_ROOT / "nailongpet" / "app.py").is_file():
-            return REPO_ROOT, ["-m", "nailongpet.app", *app_args]
-        if (HERE / "app.py").is_file():
-            return HERE, ["-m", "app", *app_args]
-
-    if (REPO_ROOT / "nailongpet" / "desktop" / "main.py").is_file():
-        return REPO_ROOT, ["-m", "nailongpet.desktop.main", *app_args]
-
-    # 如果只拷贝了 nailongpet 这一层目录，按顶层包方式启动。
-    if (HERE / "desktop" / "main.py").is_file():
-        return HERE, ["-m", "desktop.main", *app_args]
-
-    return None
-
-
-def start_background(
-    py: Path, cwd: Path, cmd: list[str], env: dict[str, str]
-) -> int:
-    pid = running_pid()
-    if pid is not None:
-        print(f"[NailongPet] 奶龙已经在后台运行（PID {pid}）。")
-        print(f"[NailongPet] 日志：{log_file()}")
-        return 0
-
-    log = log_file()
-    try:
-        if log.exists() and log.stat().st_size > 2_000_000:
-            log.write_text("", encoding="utf-8")
-        exe = py
-        kwargs = {
-            "cwd": str(cwd),
-            "env": env,
-            "stdin": subprocess.DEVNULL,
-            "close_fds": True,
-        }
-        if os.name == "nt":
-            pythonw = py.with_name("pythonw.exe")
-            if pythonw.is_file():
-                exe = pythonw
-            kwargs["creationflags"] = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            )
-        else:
-            kwargs["start_new_session"] = True
-
-        with open(log, "ab", buffering=0) as handle:
-            proc = subprocess.Popen(
-                [str(exe), *cmd],
-                stdout=handle,
-                stderr=handle,
-                **kwargs,
-            )
-    except OSError as exc:
-        print(f"[NailongPet] 后台启动失败：{exc}")
-        return 1
-
-    try:
-        pid_file().write_text(str(proc.pid), encoding="ascii")
-    except OSError:
-        pass
-
-    # 给 Qt 一个很短的启动窗口；立刻崩掉时还能在终端/提示框里看到原因。
-    time.sleep(0.8)
-    code = proc.poll()
-    if code is not None:
-        try:
-            pid_file().unlink()
-        except OSError:
-            pass
-        print(f"[NailongPet] 后台启动失败（退出码 {code}）。")
-        detail = log_tail()
-        if detail:
-            print("[NailongPet] 最近日志：")
-            print(detail)
-        return 1
-
-    print(f"[NailongPet] 已在后台启动（PID {proc.pid}）。")
-    print(f"[NailongPet] 日志：{log}")
-    return 0
-
-
-def stop_background() -> int:
-    pid = read_pid()
-    if pid is None or not pid_alive(pid) or not looks_like_ours(pid):
-        try:
-            pid_file().unlink()
-        except OSError:
-            pass
-        print("[NailongPet] 没有正在后台运行的奶龙。")
-        return 0
-
-    print(f"[NailongPet] 正在停止奶龙（PID {pid}）...")
-    try:
-        if os.name == "nt":
-            subprocess.call(
-                ["taskkill", "/PID", str(pid), "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            os.kill(pid, signal.SIGTERM)
-    except OSError as exc:
-        print(f"[NailongPet] 停止失败：{exc}")
-        return 1
-
-    for _ in range(30):
-        if not pid_alive(pid):
-            break
-        time.sleep(0.1)
-    else:
-        if os.name != "nt":
+    def _poll(self):
+        if self.server is None:
+            return
+        for _ in range(8):
             try:
-                os.kill(pid, signal.SIGKILL)
+                client, _ = self.server.accept()
+            except BlockingIOError:
+                break
+            except OSError:
+                return
+            with client:
+                client.settimeout(0.1)
+                try:
+                    request = json.loads(client.recv(1024).decode("utf-8"))
+                    supplied = request.get("token") if isinstance(request, dict) else None
+                    valid = isinstance(supplied, str) and secrets.compare_digest(
+                        supplied.encode("utf-8"), self.token.encode("utf-8"))
+                    command = request.get("command") if valid else None
+                    if command in ("ping", "stop"):
+                        client.sendall(b"ok\n")
+                        if command == "stop":
+                            self.stopping = True
+                            self.app.quit()
+                    else:
+                        client.sendall(b"denied\n")
+                except (OSError, ValueError, UnicodeError, TypeError):
+                    pass
+
+    def close(self):
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+        if self.socket_identity is not None:
+            try:
+                info = self.socket_path.lstat()
+                if stat.S_ISSOCK(info.st_mode) and (info.st_dev, info.st_ino) == self.socket_identity:
+                    self.socket_path.unlink()
             except OSError:
                 pass
+            self.socket_identity = None
+        if self.state_path is not None:
+            try:
+                record = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if isinstance(record, dict) and record.get("token_digest") == _token_digest(self.token):
+                    self.state_path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
 
+
+def _control_request(record: dict, command: str) -> bool:
+    if os.name == "nt":
+        return False
+    path = Path(str(record.get("socket", "")))
+    token = record.get("token")
+    if (not path.is_absolute() or path != control_socket() or not isinstance(token, str)
+            or not token or not token.isascii() or record.get("project") != str(ROOT)
+            or record.get("token_digest") != _token_digest(token)):
+        return False
     try:
-        pid_file().unlink()
-    except OSError:
-        pass
-    print("[NailongPet] 已停止。")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(str(path))
+            client.sendall((json.dumps({"token": token, "command": command}) + "\n").encode("utf-8"))
+            return client.recv(32).strip() == b"ok"
+    except (OSError, ValueError):
+        return False
+
+
+def _running_record() -> dict | None:
+    record = _read_state()
+    return record if record and _control_request(record, "ping") else None
+
+
+def _remove_stale_socket() -> None:
+    path = control_socket()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError("后台控制路径不是本用户的 socket，拒绝删除")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(str(path))
+    except ConnectionRefusedError:
+        current = path.lstat()
+        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+            raise OSError("后台控制 socket 已变化，拒绝删除")
+        path.unlink()
+        return
+    except OSError as exc:
+        raise OSError("无法确认后台控制 socket 是否仍在使用") from exc
+    raise OSError("后台控制 socket 仍在使用，拒绝删除")
+
+
+def _acquire_start_lock(blocking: bool = False):
+    if os.name == "nt" or fcntl is None:
+        raise RuntimeError("Windows 后台锁未验证")
+    handle = open(state_dir() / LOCK_NAME, "a+b")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+    except (BlockingIOError, OSError):
+        handle.close()
+        return None
+    return handle
+
+
+def _release_start_lock(handle) -> None:
+    if handle is None:
+        return
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _status() -> int:
+    record = _running_record()
+    if record:
+        print(f"[NailongPet] 正在运行（PID {record.get('pid', '?')}）。")
+        print(f"[NailongPet] 日志：{log_file()}")
+    else:
+        print("[NailongPet] 未运行。")
     return 0
+
+
+def _stop() -> int:
+    record = _read_state()
+    if not record:
+        print("[NailongPet] 没有可安全停止的奶龙实例。")
+        return 0
+    if not _control_request(record, "stop"):
+        print("[NailongPet] 实例未响应安全停止请求，未发送任何进程信号。")
+        return 1
+    for _ in range(50):
+        if not state_file().exists() and not control_socket().exists():
+            print("[NailongPet] 已安全停止。")
+            return 0
+        time.sleep(0.1)
+    print("[NailongPet] 已发送停止请求，但实例仍在退出；未强制终止进程。")
+    return 1
 
 
 def main() -> int:
-    raw = sys.argv[1:]
-    if "-h" in raw or "--help" in raw:
-        print(HELP)
-        return 0
-    if "--stop" in raw:
-        return stop_background()
-
-    foreground = "--foreground" in raw or "--selftest" in raw
-    if "--background" in raw or "--detach" in raw:
-        foreground = False
-    background = not foreground
-    base_only = "--base" in raw
-    app_args = [
-        a for a in raw
-        if a not in {"--base", "--background", "--detach", "--foreground"}
-    ]
-
-    py = ensure_venv()
-    if py is None:
+    parser = argparse.ArgumentParser(description="启动奶龙桌宠统一入口")
+    parser.add_argument("--install-deps", action="store_true", help="将依赖安装到当前 Python 环境")
+    parser.add_argument("--foreground", action="store_true", help="在当前终端运行")
+    parser.add_argument("--stop", action="store_true", help="请求停止此项目已运行的桌宠")
+    parser.add_argument("--status", action="store_true", help="检查此项目桌宠状态")
+    parser.add_argument("--base", action="store_true", help="只启动基础桌宠")
+    parser.add_argument("--canvas-url", help="Canvas 服务地址")
+    options, app_args = parser.parse_known_args()
+    if os.name == "nt" and (options.stop or options.status):
+        print("[NailongPet] Windows 后台状态和停止功能尚未验证，已拒绝操作。")
         return 1
-
-    if not deps_ok(py):
-        if not install_deps(py):
-            return 1
-        if not deps_ok(py):
-            print("[NailongPet] 依赖已安装但仍无法导入，请检查 Python 版本与架构。")
-            return 1
-
-    target = build_command(base_only, app_args)
-    if target is None:
-        print("[NailongPet] 找不到可用入口：desktop/main.py 不存在。")
+    if options.stop:
+        return _stop()
+    if options.status:
+        return _status()
+    if os.name == "nt" and not options.foreground and "--selftest" not in app_args:
+        print("[NailongPet] Windows 后台启动/停止尚未验证，已拒绝后台操作；请使用 --foreground。")
         return 1
-    cwd, cmd = target
+    if options.install_deps:
+        if not REQUIREMENTS.is_file():
+            print(f"[NailongPet] 找不到依赖清单：{REQUIREMENTS}")
+            return 1
+        if subprocess.call([sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)]):
+            return 1
+    ok, problems = dependencies_ok()
+    if not ok:
+        print("[NailongPet] 当前 Python 的依赖不可用：\n  " + "\n  ".join(problems))
+        print("不会自动安装依赖。请确认目标环境后运行：\n  " + shlex.join([sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)]))
+        optional = ("pypdf:", "python-docx:", "python-pptx:")
+        if any(not issue.startswith(optional) for issue in problems):
+            return 1
+        print("[NailongPet] 文档解析功能受限，继续启动。")
 
     env = os.environ.copy()
-    env.pop("PYTHONHOME", None)
+    env["PYTHONPATH"] = str(ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env.setdefault("PYTHONUTF8", "1")
-
-    if background:
-        return start_background(py, cwd, cmd, env)
-
-    print(f"[NailongPet] 启动：{' '.join(cmd)}")
-    print(f"[NailongPet] 目录：{cwd}")
+    env.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+    if options.canvas_url:
+        env["CANVAS_BASE_URL"] = options.canvas_url
+    elif not env.get("CANVAS_BASE_URL", "").strip() and env.get("CANVAS_BASE", "").strip():
+        env["CANVAS_BASE_URL"] = env["CANVAS_BASE"].strip()
+    module = "nailongpet.desktop" if options.base else "nailongpet.app"
+    cmd = [sys.executable, "-m", module, *app_args]
+    if options.foreground or "--selftest" in app_args:
+        try:
+            return subprocess.call(cmd, cwd=str(ROOT), env=env)
+        except OSError as exc:
+            print(f"[NailongPet] 启动失败：{exc}")
+            return 1
 
     try:
-        return subprocess.call([str(py), *cmd], cwd=str(cwd), env=env)
-    except KeyboardInterrupt:
-        return 130
+        lock_handle = _acquire_start_lock()
+    except RuntimeError as exc:
+        print(f"[NailongPet] {exc}，已拒绝后台操作。")
+        return 1
+    if lock_handle is None:
+        record = _running_record()
+        if record:
+            print(f"[NailongPet] 已在后台运行（PID {record.get('pid', '?')}）。")
+            return 0
+        print("[NailongPet] 另一个启动操作正在进行，请稍后重试。")
+        return 1
+    process = None
+    try:
+        record = _running_record()
+        if record:
+            print(f"[NailongPet] 已在后台运行（PID {record.get('pid', '?')}）。")
+            return 0
+        old = _read_state()
+        if old:
+            try:
+                pid = int(old["pid"])
+                if pid > 0:
+                    os.kill(pid, 0)
+                    print("[NailongPet] 上次实例的 PID 仍存在但无法验证，请人工确认后再启动。")
+                    return 1
+            except ProcessLookupError:
+                pass
+            except (KeyError, ValueError, TypeError, PermissionError, OverflowError):
+                print("[NailongPet] 上次实例状态无法安全确认，请人工检查状态目录。")
+                return 1
+        _remove_stale_socket()
+        token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
+        env.update(NAILONGPET_CONTROL_TOKEN=token, NAILONGPET_CONTROL_SOCKET=str(control_socket()),
+                   NAILONGPET_CONTROL_STATE=str(state_file()))
+        log = log_file()
+        if log.exists() and log.stat().st_size > 2_000_000:
+            log.write_text("", encoding="utf-8")
+        with log.open("ab", buffering=0) as handle:
+            process = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,
+                                       stdout=handle, stderr=handle, close_fds=True)
+        metadata = {"pid": process.pid, "project": str(ROOT), "socket": str(control_socket()),
+                    "token": token, "token_digest": _token_digest(token), "created": time.time()}
+        _atomic_write(state_file(), metadata)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if _control_request(metadata, "ping"):
+                print(f"[NailongPet] 已在后台启动（PID {process.pid}）。")
+                print(f"[NailongPet] 日志：{log}")
+                return 0
+            if process.poll() is not None:
+                state_file().unlink(missing_ok=True)
+                print(f"[NailongPet] 后台启动失败（退出码 {process.returncode}），日志：{log}")
+                return 1
+            time.sleep(0.1)
+        print(f"[NailongPet] 后台启动尚未就绪，请稍后检查状态；日志：{log}")
+        return 1
     except OSError as exc:
         print(f"[NailongPet] 启动失败：{exc}")
         return 1
+    finally:
+        _release_start_lock(lock_handle)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

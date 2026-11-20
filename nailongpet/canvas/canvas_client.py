@@ -78,6 +78,8 @@ class CanvasClient:
     def __init__(self, base_url=None, token=None,
                  cache_path="canvas_cache.db", timeout=10.0):
         if not base_url:
+            base_url = os.environ.get("CANVAS_BASE_URL", "").strip()
+        if not base_url:
             try:
                 from .token_store import get_base
                 base_url = get_base()

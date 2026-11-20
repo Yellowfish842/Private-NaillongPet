@@ -1,27 +1,30 @@
 """PetWindow —— 桌面宠物主窗口（骨架 v0）。
 
 你负责的 desktop base 的核心。其他三个模块只通过
-    - 六个信号 (sig_open_schedule / ... / sig_bubble_link )
+    - 四个信号 (sig_open_schedule / ... )
     - show_bubble(text)
 来跟它打交道，不许直接 import 它。
 
-v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单；
-菜单动作可被外部模块接管（menu_handler）。
+v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单。
 v1 要做的：把占位圆形换成奶龙的帧动画（QMovie 或自绘帧表）。
 """
-import math
 import json
+import math
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer, QPoint, QRectF, pyqtSignal
-from PyQt5.QtCore import QRect
+from PyQt5.QtCore import Qt, QTimer, QPoint, QRect, QRectF, pyqtSignal
 from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient, QPixmap
 from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 try:
     from .bubble import BubbleWindow
+    from ..dialogue import ai_config
 except ImportError:  # 被当成普通脚本/单独拷出来运行时
     from bubble import BubbleWindow
+    try:
+        from nailongpet.dialogue import ai_config
+    except ImportError:
+        from dialogue import ai_config
 
 PET_SIZE = 180          # 窗口边长（像素，逻辑像素）
 FPS = 30                # 自绘动画帧率
@@ -34,8 +37,8 @@ class PetWindow(QWidget):
     sig_open_assignments = pyqtSignal()
     sig_open_materials = pyqtSignal()
     sig_open_chat = pyqtSignal()
-    sig_open_details = pyqtSignal()   # 查看完整详情（CanvasBridge 接）
-    sig_bubble_link = pyqtSignal(object)   # 气泡里某一行（作业名）被点中
+    sig_open_details = pyqtSignal()
+    sig_bubble_link = pyqtSignal(object)
     sig_quit = pyqtSignal()
 
     def __init__(self):
@@ -63,37 +66,48 @@ class PetWindow(QWidget):
         self._state_end = 0.0
         self._walk_left = 0.0
         self._walk_dir = 1
-
-        # 加载 idle / walk / greet；缺素材时自动回退到矢量占位绘制。
         for name in ("idle", "walk", "greet", "eat", "cheer"):
             try:
-                meta = json.loads(
-                    (ASSET_DIR / f"{name}_sheet.json").read_text(encoding="utf-8")
-                )
+                meta = json.loads((ASSET_DIR / f"{name}_sheet.json").read_text(encoding="utf-8"))
                 sheet = QPixmap(str(ASSET_DIR / f"{name}_sheet.png"))
                 if not sheet.isNull() and int(meta.get("frames", 0)) > 0:
                     self._sheets[name] = (sheet, meta)
-            except Exception:  # noqa: BLE001 - one broken state must not block the rest
+            except (OSError, ValueError, TypeError):
                 pass
         if "idle" not in self._sheets and self._sheets:
             self._sheets["idle"] = next(iter(self._sheets.values()))
 
         self.bubble = BubbleWindow()
-
-        # v1 扩展点：其他模块（如 CanvasBridge）可以接管菜单动作。
-        # 设成 callable(text) -> bool；返回 True 表示"这个动作我处理了"。
-        self.menu_handler = None
-
-        # 气泡里可点的行（作业名）被点中时，转发成信号给外部
         self.bubble.line_clicked.connect(self.sig_bubble_link)
+        self.menu_handler = None
+        self._chat_window = None    # 懒加载的聊天窗口
 
         # 帧循环：QTimer 定时刷新重绘，这就是"动画"
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(int(1000 / FPS))
 
-        # 开局打个招呼
-        QTimer.singleShot(400, lambda: self.show_bubble("我是奶龙，点我试试～"))
+        # 开局打个招呼（按当前人设自我介绍；没登录 AI 时提示怎么登录）
+        if ai_config.is_logged_in():
+            hello = self._persona_hello()
+        else:
+            hello = "嗨！右键我 →「对话」登录 AI 就能聊天啦"
+        QTimer.singleShot(400, lambda: self.show_bubble(hello, 4000))
+
+    def _persona_hello(self):
+        """从人设里提取名字做开场白；提不出来就用通用问候。"""
+        import re
+        prompt = (ai_config.load_config().get("persona_prompt") or "").strip()
+        # 常见句式："你是XXX" / "你是XXX，" / "你的名字是XXX"
+        m = re.search(r"你是([\u4e00-\u9fa5A-Za-z0-9]{1,12})", prompt)
+        name = m.group(1) if m else ""
+        if name and not any(w in name for w in ("一个", "一名", "只")):
+            return "嗨，我是%s！点我聊天～" % name
+        if name:
+            name = name.split("一个")[0].split("一名")[0]
+            if name:
+                return "嗨，我是%s！点我聊天～" % name
+        return "嗨！点我聊天，右键有更多功能～"
 
     # ================= 对外接口 =================
     def show_bubble(self, text, msec=3000):
@@ -102,12 +116,12 @@ class PetWindow(QWidget):
         self.bubble.follow(self.frameGeometry())
 
     def show_bubble_lines(self, header, items, msec=12000):
-        """带可点行的气泡。items 是 [(文字, 数据), ...]，数据为 None 的行不可点。"""
+        """显示带可点击行的气泡，行数据为 None 时不可点击。"""
         self.bubble.show_lines(header, items, msec)
         self.bubble.follow(self.frameGeometry())
 
     def open_menu(self):
-        """弹出功能菜单（右键 / 双击都能调）。"""
+        """弹出四个入口菜单（右键 / 双击都能调）。"""
         menu = QMenu(self)
         menu.setStyleSheet(
             "QMenu{background:#fffdf5;border:1px solid #e8c96a;border-radius:8px;padding:4px;}"
@@ -125,7 +139,10 @@ class PetWindow(QWidget):
             act = QAction(text, menu)
             act.triggered.connect(lambda _c=False, s=sig, t=text: self._on_menu(t, s))
             menu.addAction(act)
-
+        if getattr(self, "attach_materials_to_chat", None) is not None:
+            act = QAction("附加资料到聊天（仅本次）", menu)
+            act.triggered.connect(self.attach_materials_to_chat)
+            menu.addAction(act)
         menu.addSeparator()
         act = QAction("👋  打招呼", menu)
         act.triggered.connect(lambda _checked=False: self.greet())
@@ -147,14 +164,36 @@ class PetWindow(QWidget):
 
     def quit_app(self):
         self.sig_quit.emit()
+        if self._chat_window is not None:
+            self._chat_window.close()
         self.bubble.close()
         self.close()
 
+    def _screen_bounds(self):
+        """返回当前宠物所在屏幕的可用边界。"""
+        screen = QApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        return screen.availableGeometry() if screen else None
+
+    def _move_clamped(self, x, y):
+        """移动到屏幕边界内，边界处继续拖动不再产生位移。"""
+        bounds = self._screen_bounds()
+        if bounds is None:
+            self.move(x, y)
+            return
+        max_x = bounds.right() - self.width() + 1
+        max_y = bounds.bottom() - self.height() + 1
+        self.move(
+            max(bounds.left(), min(int(x), max_x)),
+            max(bounds.top(), min(int(y), max_y)),
+        )
+
     def move_by(self, dx, dy):
-        self.move(self.x() + dx, self.y() + dy)
+        self._move_clamped(self.x() + dx, self.y() + dy)
 
     def set_state(self, name, one_shot=False, seconds=None):
-        """切换动画状态；缺这个状态时回到 idle。"""
+        """切换动画状态；缺少素材时使用已有的待机状态。"""
         if name not in self._sheets:
             name = "idle" if "idle" in self._sheets else None
         if name is None:
@@ -170,7 +209,6 @@ class PetWindow(QWidget):
         self._state_end = float(seconds)
 
     def greet(self):
-        """单击奶龙或菜单里触发挥手。"""
         if "greet" not in self._sheets:
             self.show_bubble("你好呀～", 1500)
             return
@@ -178,7 +216,6 @@ class PetWindow(QWidget):
         self.show_bubble("你好呀～", 1400)
 
     def eat(self):
-        """播放吃东西的一次性动画。"""
         if "eat" not in self._sheets:
             self.show_bubble("还没准备好零食…", 1500)
             return
@@ -186,7 +223,6 @@ class PetWindow(QWidget):
         self.show_bubble("好吃！", 1400)
 
     def cheer(self):
-        """播放欢呼跳跃的一次性动画。"""
         if "cheer" not in self._sheets:
             self.show_bubble("耶！", 1000)
             return
@@ -194,7 +230,6 @@ class PetWindow(QWidget):
         self.show_bubble("耶！", 1200)
 
     def walk(self, seconds=4.0):
-        """播放走路动画并让窗口横向移动一小段。"""
         if "walk" not in self._sheets:
             self.show_bubble("我还没学会走路…", 1500)
             return
@@ -206,20 +241,70 @@ class PetWindow(QWidget):
             seconds = 4.0
         self.set_state("walk")
         self._walk_left = seconds
-        screen = self.screen() or QApplication.primaryScreen()
-        area = screen.availableGeometry()
-        self._walk_dir = 1 if self.x() < area.center().x() else -1
+        area = self._screen_bounds()
+        self._walk_dir = 1 if area is None or self.x() < area.center().x() else -1
         self.show_bubble("走两步～", 1200)
+
+    # ================= AI 对话 =================
+    def open_chat(self):
+        """对话入口：未接入 API 时先弹「奶龙的智能大脑」API 接入界面。"""
+        cfg = ai_config.load_config()
+        if not ai_config.is_logged_in(cfg):
+            self.show_bubble("还没接入 API，打开设置…", 1500)
+            self._open_brain(first_time=True)
+            return
+        self._ensure_chat().show_chat()
+        self.show_bubble("奶龙竖起了耳朵，说吧说吧～", 1800)
+
+    def open_brain(self):
+        """打开「奶龙的智能大脑」设置界面（聊天窗口的设置按钮也会用）。"""
+        self._open_brain(first_time=False)
+
+    def _open_brain(self, first_time):
+        from ..dialogue import BrainDialog
+        dlg = BrainDialog(self)
+        if first_time:
+            dlg.setWindowTitle("奶龙的智能大脑 · API 接入")
+        dlg.exec_()
+        if not dlg.config_changed:
+            return
+        # 配置改过（登录/改人设/调参数）：让聊天窗口立即读到新配置。
+        # 不能只在"登录成功"时刷新——聊天窗口已开着时，从设置界面
+        # 改人设/参数，旧快照会让后续对话仍用旧人设。
+        chat = self._ensure_chat()
+        chat.refresh_config()
+        if ai_config.is_logged_in():
+            chat.show_chat()
+
+    def _ensure_chat(self):
+        if self._chat_window is None:
+            from ..dialogue import ChatWindow
+            self._chat_window = ChatWindow()
+        return self._chat_window
 
     # ================= 内部 =================
     def _on_menu(self, text, sig):
-        # 先发信号（外部 connect 这个就行），再看有没有模块接管这个动作
+        # 诊断日志：记录每次菜单点击的 text/信号/分支（排查"待接入"问题）
+        try:
+            from tempfile import gettempdir
+            with open(str(Path(gettempdir()) / "pet_menu_log.txt"), "a",
+                      encoding="utf-8") as f:
+                f.write("click text=%r sig=%s is_chat=%s\n" % (
+                    text, getattr(sig, "signal", "?"),
+                    getattr(sig, "signal", "") == self.sig_open_chat.signal))
+        except Exception:
+            pass
+        # 公开入口信号是菜单点击的稳定契约：每次点击恰好发出一次。
+        # 具体页面由 app.py 的旧式 menu_handler 或集成层负责打开。
         sig.emit()
+        is_chat = getattr(sig, "signal", "") == self.sig_open_chat.signal
         handler = self.menu_handler
         if handler is not None and handler(text):
             return
-        # 没人接管才冒占位提示
-        self.show_bubble("（待接入）" + text.strip("📅📝📚💬 "), 1800)
+        if is_chat:
+            self.open_chat()
+            return
+        self.show_bubble("（待接入）" + text.strip("📅📝📚💬🔍 "), 1800)
 
     def _tick(self):
         dt = 1.0 / FPS
@@ -227,25 +312,20 @@ class PetWindow(QWidget):
         self._state_t += dt
         if self._state_oneshot and self._state_t >= self._state_end:
             self.set_state("idle")
-
         if self._state == "walk" and self._walk_left > 0.0:
             self._walk_left -= dt
-            screen = self.screen() or QApplication.primaryScreen()
-            area = screen.availableGeometry()
-            nx = self.x() + self._walk_dir * 1.8
-            if nx <= area.left():
-                nx = area.left()
-                self._walk_dir = 1
-            elif nx + self.width() >= area.right():
-                nx = area.right() - self.width()
-                self._walk_dir = -1
-            self.move(round(nx), self.y())
+            bounds = self._screen_bounds()
+            if bounds is not None:
+                nx = self.x() + self._walk_dir * 1.8
+                if nx <= bounds.left():
+                    nx, self._walk_dir = bounds.left(), 1
+                elif nx + self.width() > bounds.right() + 1:
+                    nx, self._walk_dir = bounds.right() - self.width() + 1, -1
+                self._move_clamped(round(nx), self.y())
             if self._walk_left <= 0.0:
                 self.set_state("idle")
         elif self._state == "walk":
-            # 菜单/外部调用若没给出有效时长，避免卡在走路状态。
             self.set_state("idle")
-
         if self._blink_left > 0:
             self._blink_left -= 1
         elif int(self._t * FPS) % 90 == 0:   # 大约每 3 秒眨一次
@@ -269,16 +349,13 @@ class PetWindow(QWidget):
             fw = int(meta.get("frame_w", 256))
             fh = int(meta.get("frame_h", 256))
             frame = int(self._state_t * fps)
-            if self._state_oneshot:
-                frame = min(frame, frames - 1)
-            else:
-                frame %= frames
+            frame = min(frame, frames - 1) if self._state_oneshot else frame % frames
             src = QRect((frame % cols) * fw, (frame // cols) * fh, fw, fh)
             if state == "walk" and self._walk_dir < 0:
                 p.save()
                 p.translate(self.width(), 0)
                 p.scale(-1, 1)
-                p.drawPixmap(QRect(0, 0, self.width(), self.height()), sheet, src)
+                p.drawPixmap(self.rect(), sheet, src)
                 p.restore()
             else:
                 p.drawPixmap(self.rect(), sheet, src)
@@ -333,7 +410,8 @@ class PetWindow(QWidget):
         if self._drag_offset is not None and e.buttons() & Qt.LeftButton:
             if self._press_pos is not None and (e.globalPos() - self._press_pos).manhattanLength() > 4:
                 self._drag_moved = True
-            self.move(e.globalPos() - self._drag_offset)
+            target = e.globalPos() - self._drag_offset
+            self._move_clamped(target.x(), target.y())
             if self.bubble.isVisible():
                 self.bubble.follow(self.frameGeometry())
             e.accept()

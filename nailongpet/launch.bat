@@ -1,25 +1,15 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-
 where py >nul 2>nul
-if not errorlevel 1 (
-    set "PY=py -3"
-    goto :run
-)
-
+if not errorlevel 1 goto use_py
 where python >nul 2>nul
-if not errorlevel 1 (
-    set "PY=python"
-    goto :run
-)
-
+if not errorlevel 1 goto use_python
 echo [NailongPet] Python 3 was not found.
-echo Install it from https://www.python.org/downloads/ and tick "Add Python to PATH".
-pause
 exit /b 1
-
-:run
-%PY% "%~dp0launch.py" %*
-if errorlevel 1 pause
+:use_py
+py -3 launch.py %*
+exit /b %errorlevel%
+:use_python
+python launch.py %*
 exit /b %errorlevel%

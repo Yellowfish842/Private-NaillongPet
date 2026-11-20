@@ -124,6 +124,7 @@ class Viewer(QWidget):
         self.setObjectName("root")
         self.setStyleSheet(STYLE)
         self._loader = None
+        self._pending_reload = False
         self._data = None
         self._focus = focus        # text to select on the Assignments tab
         self._focus_done = False
@@ -351,7 +352,10 @@ class Viewer(QWidget):
 
 
     def reload(self):
-        if not token_store.get_token():
+        if self._loader is not None:
+            self._pending_reload = True
+            return
+        if not token_store.get_token() and not os.environ.get("CANVAS_TOKEN", "").strip():
             self.lbl_status.setText("No token configured")
             self.lbl_err.setText(
                 "No Canvas token. Run python setup_token.py, then press Refresh.")
@@ -365,11 +369,28 @@ class Viewer(QWidget):
 
         self._loader = Loader(self.chk_offline.isChecked())
         self._loader.done.connect(self._on_data)
+        self._loader.finished.connect(self._loader_finished)
         self._loader.start()
+
+    def _loader_finished(self):
+        loader = self.sender()
+        if self._loader is loader:
+            self._loader = None
+        loader.deleteLater()
+        if self._pending_reload:
+            self._pending_reload = False
+            self.reload()
+        else:
+            self.btn.setEnabled(True)
+
+    def closeEvent(self, event):
+        self._pending_reload = False
+        if self._loader is not None:
+            self._loader.wait()
+        super().closeEvent(event)
 
     def _on_data(self, data):
         self._data = data
-        self.btn.setEnabled(True)
 
         base = (data.get("base_url") or "").rstrip("/")
         courses = data.get("courses") or []

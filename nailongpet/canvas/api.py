@@ -97,12 +97,12 @@ def _submit_info(assignment):
         return False, "Excused", types
     if assignment.get("published") is False:
         return False, "Not published yet", types
+    if assignment.get("grading_type") == "not_graded":
+        return False, "Not graded", types
     if raw_types is None:
         return True, "Unknown method", types
     if not types or types == ["none"]:
         return False, "No submission needed", types
-    if assignment.get("grading_type") == "not_graded":
-        return False, "Not graded", types
 
     labels = []
     for t in types:
@@ -467,12 +467,12 @@ def group_assignments(items, now=None):
         if is_overdue:
             overdue = overdue + 1
 
-        if submitted:
-            buckets["Handed in"].append(a)
-        elif need:
-            buckets["To hand in"].append(a)
-        else:
+        if not need:
             buckets["No submission needed"].append(a)
+        elif submitted:
+            buckets["Handed in"].append(a)
+        else:
+            buckets["To hand in"].append(a)
 
     groups = []
     for section in ("To hand in", "Handed in", "No submission needed"):

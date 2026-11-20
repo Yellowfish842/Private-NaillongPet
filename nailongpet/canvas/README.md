@@ -41,8 +41,9 @@ token 存在 `~/.nailongpet/config.json`；也可以用环境变量 `NAILONGPET_
 | 还没解锁 | `unlock_at` 在将来 |
 | 你自己加的忽略规则 | `config.json` 的 `ignore` |
 
-反过来，`submission.workflow_state` 写着 `unsubmitted` 但 `attempt` 或 `submitted_at`
-有值，按**已交**算（Canvas 偶发状态没跟上）。
+对于需要提交的作业，`submission.workflow_state` 写着 `unsubmitted` 但 `attempt` 或
+`submitted_at` 有值，按**已交**算（Canvas 偶发状态没跟上）。无需提交的作业即使已有
+提交记录，也归入「无需提交」。
 
 ### 忽略规则：把「课上给分、其实不用交」的作业排除掉
 

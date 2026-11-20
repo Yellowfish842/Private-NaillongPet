@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VIEWER_MODULE = "nailongpet.canvas.viewer"
 CACHE_SECONDS = 60      # 一分钟内重复点菜单不再联网
 MAX_ITEMS = 5           # 气泡里最多列几条作业
+_active_loaders = set()
 
 
 class Loader(QThread):
@@ -42,6 +43,8 @@ class CanvasBridge(QObject):
         self._at = 0.0
         self._kind = "assignments"
         self._viewer = None                 # 详情窗口的子进程
+        self._requested = False
+        self._shutting_down = False
         pet.menu_handler = self._on_menu
         pet.sig_bubble_link.connect(self._on_link_clicked)
         if auto:
@@ -61,8 +64,9 @@ class CanvasBridge(QObject):
     # ---------- 取数 ----------
     def refresh(self, kind="assignments"):
         self._kind = kind
-        if not token_store.get_token():
-            self._say("还没配 Canvas token\n详情窗口里点 Settings 填一下", 8000)
+        self._requested = True
+        if not (os.environ.get("CANVAS_TOKEN", "").strip() or token_store.get_token()):
+            self._say("还没配 Canvas token\n运行：python -m nailongpet.canvas.setup_token", 8000)
             return
         if self._data and time.time() - self._at < CACHE_SECONDS:
             self._report(self._data)
@@ -73,26 +77,48 @@ class CanvasBridge(QObject):
             self._say("还在问 Canvas，等我一下…", 1500)
 
     def _start_loader(self):
-        if self._loader is not None and self._loader.isRunning():
+        if self._loader is not None or self._shutting_down:
             return False
-        self._loader = Loader()
-        self._loader.done.connect(self._on_loaded)
-        self._loader.finished.connect(lambda: setattr(self, "_loader", None))
-        self._loader.start()
+        loader = Loader()
+        _active_loaders.add(loader)
+        loader.finished.connect(lambda: _active_loaders.discard(loader))
+        loader.finished.connect(loader.deleteLater)
+        self._loader = loader
+        loader.done.connect(self._on_loaded)
+        loader.finished.connect(self._loader_finished)
+        loader.start()
         return True
+
+    def _loader_finished(self):
+        loader = self.sender()
+        if self._loader is loader:
+            self._loader = None
 
     def _auto(self):
         """启动后静默看一眼：只有作业过期才冒泡，平时不打扰。"""
-        if token_store.get_token():
+        if (not self._requested and not self._shutting_down
+                and (os.environ.get("CANVAS_TOKEN", "").strip() or token_store.get_token())):
             self._kind = "auto"
             self._start_loader()
 
     def _on_loaded(self, data):
+        if self._shutting_down:
+            return
         if data.get("_error"):
-            self._say("Canvas 没连上：\n" + data["_error"][:70], 7000)
+            if self._kind != "auto":
+                self._say("Canvas 没连上：\n" + data["_error"][:70], 7000)
             return
         self._data, self._at = data, time.time()
         self._report(data)
+
+    def shutdown(self):
+        self._shutting_down = True
+        if self._loader is not None:
+            self._loader.requestInterruption()
+            self._loader.quit()
+            if not self._loader.isRunning():
+                self._loader.deleteLater()
+            self._loader = None
 
     # ---------- 说人话 ----------
     def _report(self, data):
@@ -180,7 +206,9 @@ class CanvasBridge(QObject):
 
 
 def _pythonw():
-    """优先用 pythonw.exe，免得弹黑框。"""
+    """Windows 使用 pythonw；macOS/Linux 沿用当前 Python 环境。"""
     exe = Path(sys.executable)
-    cand = exe.with_name("pythonw.exe")
-    return str(cand if cand.exists() else exe)
+    if os.name == "nt":
+        cand = exe.with_name("pythonw.exe")
+        return str(cand if cand.exists() else exe)
+    return str(exe)
