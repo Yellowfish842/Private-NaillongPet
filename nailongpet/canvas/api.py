@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
+from . import token_store
 from .canvas_client import (CanvasAuthError, CanvasClient, CanvasError,
                            human_due, parse_due)
 
@@ -18,6 +19,20 @@ def _client(offline=False):
     c = CanvasClient()
     c.offline = offline
     return c
+
+
+def _ignored(course_text, title_text, rules):
+    """规则 "1895:post-lab" 表示课程里含 1895 且标题含 post-lab 才算命中。"""
+    course_text = (course_text or "").lower()
+    title_text = (title_text or "").lower()
+    for rule in rules:
+        if ":" in rule:
+            who, what = rule.split(":", 1)
+            if who.strip() and who.strip() in course_text and what.strip() in title_text:
+                return True
+        elif rule in title_text:
+            return True
+    return False
 
 
 def _course_map(courses):
@@ -42,7 +57,11 @@ def _submission_state(assignment):
         "pending_review": "Pending review",
     }
     if raw in names:
+        if raw == "unsubmitted" and (sub.get("attempt") or sub.get("submitted_at")):
+            return "Submitted"          # Canvas 状态有时没跟上，但有提交记录就是交过了
         return names[raw]
+    if sub.get("submitted_at"):
+        return "Submitted"
     return "Unknown"
 
 
@@ -76,10 +95,14 @@ def _submit_info(assignment):
 
     if sub.get("excused"):
         return False, "Excused", types
+    if assignment.get("published") is False:
+        return False, "Not published yet", types
     if raw_types is None:
         return True, "Unknown method", types
     if not types or types == ["none"]:
         return False, "No submission needed", types
+    if assignment.get("grading_type") == "not_graded":
+        return False, "Not graded", types
 
     labels = []
     for t in types:
@@ -217,9 +240,16 @@ def assignments(offline=False):
 
             result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
 
+            rules = token_store.get_ignore_rules()
             for a in items:
                 dt = parse_due(a.get("due_at"))
                 need, kind, types = _submit_info(a)
+
+                unlock = parse_due(a.get("unlock_at"))
+                if unlock is not None and unlock > datetime.now(timezone.utc):
+                    need, kind = False, "Opens later"
+                elif _ignored(info["code"] or info["name"], a.get("name") or "", rules):
+                    need, kind = False, "Ignored by rule"
 
                 result["items"].append({
                     "id": a.get("id"),

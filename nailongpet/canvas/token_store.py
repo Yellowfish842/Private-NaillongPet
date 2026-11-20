@@ -65,6 +65,16 @@ def get_base():
     return str(value).strip()
 
 
+def get_ignore_rules():
+    """可选配置 "ignore"：不想被催的作业，写法 "课程码:标题关键字" 或 "标题关键字"。"""
+    rules = []
+    for item in load().get("ignore") or []:
+        text = str(item).strip().lower()
+        if text:
+            rules.append(text)
+    return rules
+
+
 def mask(token):
     if not token:
         return "(empty)"

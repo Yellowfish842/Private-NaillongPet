@@ -36,6 +36,13 @@ ASSIGNMENTS = {
          "due_at": "2026-09-30T23:59:00Z", "points_possible": 5,
          "submission_types": ["none"],
          "submission": {"workflow_state": "unsubmitted", "submitted_at": None}},
+        # 下面三条测"不用交"：未发布 / 不评分 / 还没解锁
+        {"id": 7, "name": "Draft worksheet", "due_at": "2026-11-01T23:59:00Z", "points_possible": 3,
+         "published": False, "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
+        {"id": 8, "name": "Reading check", "due_at": "2026-10-30T23:59:00Z", "points_possible": 0,
+         "grading_type": "not_graded", "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
+        {"id": 9, "name": "Week 12 pre-lab", "due_at": "2030-02-01T23:59:00Z", "points_possible": 2,
+         "unlock_at": "2030-01-01T00:00:00Z", "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
     ],
     102: [
         {"id": 4, "name": "Problem set 3",

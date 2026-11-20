@@ -29,8 +29,7 @@ def main():
     line()
     print("  " + token_store.describe())
     if not token_store.get_token():
-        print()
-        print("  No token yet. Run: python setup_token.py")
+        print("\n  No token yet. Run: python setup_token.py")
         return 2
 
     try:
@@ -139,8 +138,7 @@ def main():
     print("  Where the data came from and how many pages were read is in meta:")
     print("    meta['pages']      pages read this time")
     print("    meta['from_cache'] whether the local cache was used")
-    print()
-    print("  Cache file: canvas_cache.db (delete it to refetch)")
+    print("\n  Cache file: canvas_cache.db (delete it to refetch)")
 
     section("Next steps")
     print("  Data flows, so you can wire it into the UI:")
@@ -148,8 +146,7 @@ def main():
     print("    reminders      <- client.planner_items(start, end)")
     print("    files UI       <- client.files(course_id)")
     print("    chat           <- feed the three sets above as context to the model")
-    print()
-    print("  With no network set client.offline = True to read the cache instead of failing.")
+    print("\n  With no network set client.offline = True to read the cache instead of failing.")
     return 0
 
 

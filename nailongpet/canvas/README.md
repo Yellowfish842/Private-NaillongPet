@@ -27,6 +27,37 @@ python -m nailongpet.canvas.viewer --focus "作业标题"      # 打开就定位
 token 存在 `~/.nailongpet/config.json`；也可以用环境变量 `NAILONGPET_CONFIG`
 指到别的文件（测试时隔离配置就靠它）。
 
+### 哪些作业算「不用交」
+
+`need_submit` 不是只看有没有提交入口，按下面这几条依次判断，命中就归到「无需提交」、
+不再计入待交和过期：
+
+| 情况 | Canvas 里的依据 |
+| --- | --- |
+| 老师豁免 | `submission.excused = true` |
+| 还没发布 | `published = false` |
+| 不评分 | `grading_type = "not_graded"` |
+| 没有线上提交入口 | `submission_types` 为空或 `["none"]` |
+| 还没解锁 | `unlock_at` 在将来 |
+| 你自己加的忽略规则 | `config.json` 的 `ignore` |
+
+反过来，`submission.workflow_state` 写着 `unsubmitted` 但 `attempt` 或 `submitted_at`
+有值，按**已交**算（Canvas 偶发状态没跟上）。
+
+### 忽略规则：把「课上给分、其实不用交」的作业排除掉
+
+```json
+{
+  "base_url": "https://canvas.westlake.edu.cn",
+  "token": "……",
+  "ignore": ["BIO2004:post-lab", "attendance"]
+}
+```
+
+- `"BIO2004:post-lab"`：课程码里含 `BIO2004` 且标题里含 `post-lab`
+- `"attendance"`：任意课程、标题里含 `attendance`
+- 大小写不敏感；改完不用重启桌宠，下一次拉数据就生效
+
 ## 对外接口
 
 ```python

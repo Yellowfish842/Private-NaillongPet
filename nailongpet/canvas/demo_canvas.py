@@ -11,6 +11,10 @@ def line(char="=", n=66):
     print(char * n)
 
 
+def section(text):
+    line(); print(text); line()
+
+
 def main():
     server = make_server(PORT)
     thread = threading.Thread(target=server.serve_forever)
@@ -18,9 +22,7 @@ def main():
     thread.start()
 
     try:
-        line()
-        print("1) Courses (the mock returns 2 per page, so the client must paginate)")
-        line()
+        section("1) Courses (the mock returns 2 per page, so the client must paginate)")
         client = CanvasClient(BASE, token=TOKEN, cache_path="canvas_cache.db")
         courses, meta = client.courses()
         print("got {0} courses, {1} page(s), from cache: {2}".format(
@@ -28,9 +30,7 @@ def main():
         for c in courses:
             print("  - [{0}] {1} ({2})".format(c["id"], c["name"], c["course_code"]))
 
-        line()
-        print("2) Assignments (due date and submission state)")
-        line()
+        section("2) Assignments (due date and submission state)")
         assignments, meta = client.assignments(101)
         print("{0} assignments, {1} page(s)".format(len(assignments), meta["pages"]))
 

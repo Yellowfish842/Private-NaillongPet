@@ -102,9 +102,7 @@ def main():
             print("there was no configuration anyway")
         return 0
 
-    print("=" * 56)
-    print("Configure the Canvas token")
-    print("=" * 56)
+    print("Configure the Canvas token\n" + "=" * 56)
     print("Config file: {0}".format(token_store.config_path()))
 
     saved_base = token_store.get_base()
@@ -133,12 +131,10 @@ def main():
 
     if args.token:
         token = args.token
-        print()
-        print("[Step 2] Token (from the command line)")
+        print("\n[Step 2] Token (from the command line)")
         print("  (received, length {0})".format(len(token.strip())))
     else:
-        print()
-        print("[Step 2] Enter the token")
+        print("\n[Step 2] Enter the token")
         print("Generate a token in Canvas:")
         print("  avatar (top right) -> Account -> Settings -> Approved Integrations (bottom)")
         print("  -> + New Access Token -> any Purpose -> Generate -> copy it right away")
@@ -172,13 +168,11 @@ def main():
 
 
     if not args.no_verify:
-        print()
-        print("[Step 3] Verify online (waits up to 10 seconds; reports failure if unreachable)")
+        print("\n[Step 3] Verify online (waits up to 10 seconds; reports failure if unreachable)")
         ok, msg = verify(base, token)
         print("  " + msg, flush=True)
         if not ok:
-            print()
-            print("[FAILED] Nothing was saved. Check and retry; add --no-verify to force saving.")
+            print("\n[FAILED] Nothing was saved. Check and retry; add --no-verify to force saving.")
             return 1
 
 
@@ -187,8 +181,7 @@ def main():
     print("[Step 4] Saved: {0}".format(path))
     print("  token : {0}".format(token_store.mask(token)))
     print("  base  : {0}".format(base.rstrip("/")))
-    print()
-    print("From now on use it like this; no token argument needed:")
+    print("\nFrom now on use it like this; no token argument needed:")
     print("  from canvas_client import CanvasClient")
     print("  client = CanvasClient()")
     return 0

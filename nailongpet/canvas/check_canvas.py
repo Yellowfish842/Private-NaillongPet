@@ -128,9 +128,7 @@ def main():
     if "127.0.0.1" in base or "localhost" in base:
         is_mock = True
 
-    print("=" * 60)
-    print("1) Local checks")
-    print("=" * 60)
+    print("=" * 60 + "\n1) Local checks\n" + "=" * 60)
     if base:
         print("  BASE  : " + base)
     else:
@@ -143,21 +141,17 @@ def main():
         for p in problems:
             print("  [{0}] {1}".format(number, p))
             number = number + 1
-        print()
-        print("  -> the token itself is the problem; fix that first, no need to go further.")
+        print("\n  -> the token itself is the problem; fix that first, no need to go further.")
         return 2
     print("  no problems found locally")
 
     if is_mock and token != MOCK_TOKEN:
-        print()
-        print("  ! You are talking to the local mock server, which accepts exactly one token:")
+        print("\n  ! You are talking to the local mock server, which accepts exactly one token:")
         print("    " + MOCK_TOKEN)
         print("    (hard-coded in mock_canvas.py, not your Canvas token)")
 
     print()
-    print("=" * 60)
-    print("2) Live check: GET /api/v1/users/self")
-    print("=" * 60)
+    print("=" * 60 + "\n2) Live check: GET /api/v1/users/self\n" + "=" * 60)
 
     try:
         status, body = fetch(base, token)
@@ -176,8 +170,7 @@ def main():
 
     if status is None:
         print("  " + body)
-        print()
-        print("  -> cannot reach the server. Check BASE and whether the campus network is needed.")
+        print("\n  -> cannot reach the server. Check BASE and whether the campus network is needed.")
         return 3
 
     if status == 404:
@@ -200,30 +193,26 @@ def main():
         else:
             print("  (got 200, but the body is not the JSON we expected)")
 
-        print()
-        print("  -> the token is valid and the connection works. Run demo_canvas.py or your UI.")
+        print("\n  -> the token is valid and the connection works. Run demo_canvas.py or your UI.")
         return 0
 
 
     print("  Server said: " + body[:300])
 
     if status == 401:
-        print()
-        print("  401 = the server does not recognize this token. Usual causes:")
+        print("\n  401 = the server does not recognize this token. Usual causes:")
         print("    1. the token was revoked (deleted in Canvas, or expired)")
         print("    2. part of it is missing, or extra characters came along")
         print("    3. BASE points at another school and the token does not belong there")
         print("    4. you are talking to the local mock but pasted a real Canvas token")
         if is_mock:
             print("       -> this one expects: {0}".format(MOCK_TOKEN))
-        print()
-        print("  How to fix: generate a new token in Canvas (Settings -> New Access Token),")
+        print("\n  How to fix: generate a new token in Canvas (Settings -> New Access Token),")
         print("  paste it right away; do not forward it through chat apps (invisible characters come along).")
         return 1
 
     if status == 403:
-        print()
-        print("  403 = the token is valid but not allowed, or you are being rate-limited.")
+        print("\n  403 = the token is valid but not allowed, or you are being rate-limited.")
         print("    1. check X-Rate-Limit-Remaining in the headers; 0 means rate-limited")
         print("    2. the token may belong to another account or another school")
         return 1
