@@ -1,4 +1,6 @@
-"""把 Canvas 接进奶龙：右键菜单、气泡汇报、详情窗口（viewer --focus）。
+"""把 Canvas 接进奶龙：右键菜单（作业 / 资料 / 详情）、气泡汇报、详情窗口。
+
+课表不在这里：那是课表模块自己的入口。
 
 只有三个概念：Loader 在后台取数，CanvasBridge 决定说什么，BubbleWindow 负责显示。
 """
@@ -52,7 +54,7 @@ class CanvasBridge(QObject):
 
     # ---------- 菜单 ----------
     def _on_menu(self, text):
-        for word, kind in (("作业", "assignments"), ("课表", "schedule"), ("资料", "materials")):
+        for word, kind in (("作业", "assignments"), ("资料", "materials")):
             if word in text:
                 self.refresh(kind)
                 return True
@@ -131,8 +133,6 @@ class CanvasBridge(QObject):
                 self._say("有 {0} 份作业过期了，点我看看".format(overdue), 5000)
         elif self._kind == "assignments":
             self._show_assignments(data)
-        elif self._kind == "schedule":
-            self._show_schedule(data)
         else:
             _g, stats = api.group_materials(data.get("materials") or [])
             self._say("资料：{0} 个文件 · {1} 门课 · {2} 个文件夹{3}".format(
@@ -164,19 +164,6 @@ class CanvasBridge(QObject):
         if overdue:
             head += "（{0} 份已过期）".format(overdue)
         self.pet.show_bubble_lines(head, items, 12000)
-
-    def _show_schedule(self, data):
-        items = data.get("upcoming") or []
-        window = data.get("window") or ""
-        if not items:
-            self._say("这段时间没有日程" + ("\n（{0}）".format(window) if window else ""), 7000)
-            return
-        body = ["· {0} {1}".format(u.get("when", ""), u.get("title", "")[:12])
-                for u in items[:3]]
-        if len(items) > 3:
-            body.append("… 还有 {0} 项".format(len(items) - 3))
-        self._say(("接下来 {0}：".format(window) if window else "接下来：")
-                  + "\n" + "\n".join(body) + self._tail(data), 7000)
 
     def _ask_token(self, head="还没配 Canvas token"):
         """引导填/更新 token：气泡里给一行可点的入口，点了直接开设置框。"""
