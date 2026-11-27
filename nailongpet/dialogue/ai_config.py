@@ -233,6 +233,87 @@ def _plain_load():
     return data
 
 
+# ---------------- 配置结构版本与迁移链（方案六） ----------------
+# 每引入一次配置结构变更：SCHEMA_VERSION += 1，写一个 _mig_vN，
+# 往 _MIGRATIONS 表加一行 (N, _mig_vN)。迁移各自独立、幂等、可测；
+# 配置里只存一个整数版本号 _schema_version（老哨兵键继续保留写入，
+# 兼容旧代码路径与既有测试）。
+
+SCHEMA_VERSION = 5   # 当前配置结构版本
+
+
+def _mig_v2(data):
+    """v1→v2：system_prompt（全量人设）→ style_prompt（仅风格）。"""
+    if "style_prompt" not in data and data.get("system_prompt"):
+        data["style_prompt"] = data["system_prompt"]
+
+
+def _mig_v3(data):
+    """v2→v3：style_prompt（仅风格）→ persona_prompt（完整角色卡）。"""
+    if "persona_prompt" not in data:
+        data["persona_prompt"] = (data.get("style_prompt")
+                                  or data.get("system_prompt") or "")
+
+
+def _mig_v4(data):
+    """v3→v4：重启保留聊天记录改为默认开启（之后用户可自行关闭）。"""
+    data["remember"] = True
+    data["remember_migrated_v4"] = True    # 老哨兵键保留（兼容测试/诊断）
+
+
+def _mig_v5(data):
+    """v4→v5：① persona_enabled 老配置缺省 → 人设卡非空即已开启；
+    ② max_tokens 旧默认 1024 太小（长回复被截断）→ 升到 ≥4096。"""
+    if "persona_enabled" not in data:
+        data["persona_enabled"] = bool(
+            (data.get("persona_prompt") or "").strip())
+    try:
+        if int(data.get("max_tokens", 0)) < 4096:
+            data["max_tokens"] = 4096
+    except (TypeError, ValueError):
+        data["max_tokens"] = 4096
+    data["migrated_v5"] = True             # 老哨兵键保留
+
+
+_MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5)]
+
+
+def _infer_version(data):
+    """无 _schema_version 的老配置：按哨兵键推断已迁移到的版本。
+
+    顺序很重要：v4 会强设 remember=True，若把已迁移过的配置误判成
+    v1，用户后来主动关闭的「记住聊天记录」会被悄悄改回去——所以
+    migrated_v5 的优先级最高。
+    """
+    if data.get("migrated_v5"):
+        return 5
+    if data.get("remember_migrated_v4"):
+        return 4
+    return 1
+
+
+def _migrate(data: dict) -> bool:
+    """把任意旧版本配置原位升到 SCHEMA_VERSION。
+
+    返回是否发生了实际迁移（供调用方决定要不要落盘）。坏数据抛
+    异常由上层兜底（回退默认配置），与原行为一致。
+    """
+    try:
+        version = int(data.get("_schema_version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        version = _infer_version(data)
+    migrated = False
+    for target, fn in _MIGRATIONS:
+        if version < target:
+            fn(data)
+            version = target
+            migrated = True
+    data["_schema_version"] = SCHEMA_VERSION
+    return migrated
+
+
 # ---------------- 对外接口 ----------------
 
 def load_config():
@@ -250,44 +331,23 @@ def load_config():
             except Exception:
                 data = None
         if isinstance(data, dict):
-            # 旧版迁移：system_prompt（v1·全量人设）→ style_prompt（v2·仅风格）
-            # → persona_prompt（v3·完整角色卡）
-            if "persona_prompt" not in data:
-                data["persona_prompt"] = (data.get("style_prompt")
-                                          or data.get("system_prompt") or "")
-            # v4 迁移：重启保留聊天记录改为默认开启。
-            # 只迁移一次并写入标记，之后用户主动取消的选择不会被覆盖。
-            if not data.get("remember_migrated_v4"):
-                data["remember"] = True
-                data["remember_migrated_v4"] = True
+            # 配置结构迁移（方案六：版本化迁移链，替代旧的内联 if 块）。
+            # 迁移过就落盘一次，保证「只迁移一次」语义跨重启生效。
+            try:
+                migrated = _migrate(data)
+            except Exception:
+                migrated = False
+            if migrated:
                 try:
                     save_config(data)
                 except Exception:
                     pass
-            # v5 迁移（只跑一次）：
-            # ① persona_enabled 老配置缺省 → 人设卡非空即视为已开启
-            # ② max_tokens 旧默认 1024 太小（长回复被截断）→ 升到 ≥4096
-            if not data.get("migrated_v5"):
-                if "persona_enabled" not in data:
-                    data["persona_enabled"] = bool(
-                        (data.get("persona_prompt") or "").strip())
-                try:
-                    if int(data.get("max_tokens", 0)) < 4096:
-                        data["max_tokens"] = 4096
-                except (TypeError, ValueError):
-                    data["max_tokens"] = 4096
-                data["migrated_v5"] = True
-                try:
-                    save_config(data)
-                except Exception:
-                    pass
-            # 说明：v5 曾把 render_mode 迁回 native；现显示模式已合并为单一
-            # QTextBrowser 视图，render_mode 键不再读取，无需迁移代码。
             for k in DEFAULT_CONFIG:
                 if k in data:
                     cfg[k] = data[k]
-            # 迁移标记不在 DEFAULT_CONFIG 里，也要带回（测试/UI 诊断用）
-            for k in ("remember_migrated_v4", "migrated_v5"):
+            # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（测试/UI 诊断用）
+            for k in ("remember_migrated_v4", "migrated_v5",
+                      "_schema_version"):
                 if k in data:
                     cfg[k] = data[k]
         return cfg

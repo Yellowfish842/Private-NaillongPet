@@ -15,16 +15,18 @@ import uuid
 from pathlib import Path
 
 from PyQt5.QtCore import (
-    Qt, QTimer, QUrl, QBuffer, QIODevice, QSize, pyqtSignal,
+    Qt, QTimer, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF, pyqtSignal,
 )
 from PyQt5.QtGui import (
-    QFont, QTextCursor, QImage, QPixmap, QTextDocument,
+    QFont, QFontMetrics, QTextCursor, QImage, QPixmap, QTextDocument,
+    QTextImageFormat, QPainter, QPen,
     QDragEnterEvent, QDragMoveEvent, QDropEvent, QDesktopServices, QCursor,
     QTextCharFormat, QColor, QBrush,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QPlainTextEdit,
-    QTextBrowser, QFileDialog, QFrame, QSizePolicy, QApplication, QToolTip,
+    QTextEdit, QTextBrowser, QFileDialog, QFrame, QSizePolicy, QApplication,
+    QToolTip,
 )
 
 try:
@@ -47,77 +49,32 @@ except ImportError:  # 被当成普通脚本运行
 
 APP_NAME = ai_config.APP_NAME
 HISTORY_LIMIT = 200            # 界面最多保留的消息条数
-THINKING_TEXT = "奶龙思考中…"
+THINKING_TEXT = "⏳ 生成中…"   # 回答上部显示的进行状态（完成后替换为用时）
 MAX_IMAGES_PER_MSG = 9         # 单条消息最多几张图
 MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 _SUPPORTED_EXTS = SUPPORTED_EXTS   # file_extract 支持的文档类型
 
 
-class _InputChip(QFrame):
-    """输入区附件胶囊：与气泡 chip 同风格（浅灰圆角底 +
-    图标 + 文件名 + ✕），悬停发信号弹出预览窗。"""
+def _input_capsule_label(path, is_image):
+    """输入框内嵌附件胶囊的文字标签：图标 + 截断文件名 + [类型] 后缀。
 
-    sig_remove = pyqtSignal(str)    # 移除该附件（发本地路径）
-    hover_in = pyqtSignal(str)      # 鼠标进入（发本地路径，弹预览）
-    hover_out = pyqtSignal()        # 鼠标离开（收预览）
-
-    WIDTH = 150                     # 固定宽度 ≈ 对话区三分之一
-
-    def __init__(self, path, is_image):
-        super().__init__()
-        self._path = str(path)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet("QFrame{background:#ececee; border-radius:10px;}")
-        self.setFixedWidth(self.WIDTH)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(7, 3, 4, 3)
-        lay.setSpacing(4)
-        if is_image:
-            pm = QPixmap(self._path)
-            if not pm.isNull():
-                icon = QLabel()
-                icon.setPixmap(pm.scaled(
-                    16, 16, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                icon.setStyleSheet("background:transparent; border:none;")
-                lay.addWidget(icon)
-        else:
-            try:
-                icon_text = describe_file(self._path).get("icon") or "📄"
-            except Exception:
-                icon_text = "📄"
-            ic = QLabel(icon_text)
-            ic.setStyleSheet(
-                "background:transparent; border:none; font-size:12px;")
-            lay.addWidget(ic)
-        name = Path(self._path).name
-        kind = (Path(self._path).suffix.lstrip(".")
-                or ("图片" if is_image else "文件")).upper()
-        shown = "%s[%s]" % (_fit_display_width(
-            name, 16), kind[:6])
-        self.shown_text = shown             # 测试可读
-        lbl = QLabel(shown)
-        lbl.setStyleSheet("background:transparent; border:none; "
-                          "color:#1c1c1e; font-size:11px; font-weight:600;")
-        lay.addWidget(lbl, 1)
-        btn = QPushButton("✕")
-        btn.setFixedSize(16, 16)
-        btn.setStyleSheet(
-            "QPushButton{background:#d9d9de; border:none; border-radius:8px;"
-            "font-size:10px; color:#555555; padding:0;}"
-            "QPushButton:hover{background:#c8c8ce;}")
-        btn.setToolTip("移除")
-        btn.clicked.connect(
-            lambda _c=False: self.sig_remove.emit(self._path))
-        lay.addWidget(btn)
-
-    def enterEvent(self, event):
-        self.hover_in.emit(self._path)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.hover_out.emit()
-        super().leaveEvent(event)
+    与气泡 chip（_attachment_chip_html）同一风格：文件名按显示宽度
+    （全角=2 半角=1）截断 16 单位，末尾固定 [KIND]；标签会被 QPainter
+    渲染进胶囊位图（_capsule_pixmap）。
+    """
+    path = str(path or "")
+    name = Path(path).name if path else ("图片" if is_image else "文件")
+    kind = (Path(path).suffix.lstrip(".")
+            or ("图片" if is_image else "文件")).upper()
+    if is_image:
+        icon = "🖼"
+    else:
+        try:
+            icon = describe_file(path).get("icon") or "📄"
+        except Exception:
+            icon = "📄"
+    return "%s %s[%s]" % (icon, _fit_display_width(name, 16), kind[:6])
 
 # 历史文件位置（跟随配置目录）
 _HISTORY_PATH = ai_config._config_dir() / "chat_history.json"
@@ -166,6 +123,8 @@ def _plain_messages(messages):
                 entry["sources"] = list(m["sources"])
             if m.get("reasoning"):
                 entry["reasoning"] = str(m["reasoning"])
+            if isinstance(m.get("elapsed"), (int, float)):
+                entry["elapsed"] = float(m["elapsed"])
         plain.append(entry)
     return plain
 
@@ -890,6 +849,8 @@ class ChatWindow(QWidget):
         self._cfg = ai_config.load_config()
         self._pending_images = []    # 待发送的本地图片路径列表
         self._pending_files = []     # 待发送的文档文件路径列表
+        self._file_chips = {}        # 输入框胶囊 id -> 本地路径（与文档对账）
+        self._chip_seq = 0           # 胶囊 id 自增序号
         self._attach_hrefs = {}      # "attach:N" -> 本地路径（chip 悬停预览）
         self._attach_hrefs_seq = 0
         self._hover_preview = None   # 悬停附件 chip 时的浮动预览窗（懒创建）
@@ -904,6 +865,7 @@ class ChatWindow(QWidget):
         self._stream_trailing_cr = False
         self._stream_generation = 0
         self._stream_view_index = None   # 流式占位在 _history_view_messages 的下标
+        self._stream_started_at = None   # 本轮生成开始时刻（算用时）
         # Pi 式 agent 过程透明：步骤块 + 思考流（认真模式/思考模型）
         self._stream_steps = []          # 🔍搜索/📖读网页/💭思考 步骤行
         self._stream_reasoning = ""      # 思考过程累计全文（随完成落历史）
@@ -950,33 +912,32 @@ class ChatWindow(QWidget):
         self._body_lay = body_lay
         self._build_view()
 
-        # 图片预览条（待发送的缩略图）
-        self._preview_row = QHBoxLayout()
-        self._preview_row.setSpacing(6)
-        self._preview_widget = QWidget()
-        self._preview_widget.setLayout(self._preview_row)
-        self._preview_widget.setVisible(False)
-        body_lay.addWidget(self._preview_widget)
-
-        # 输入区
+        # 输入区（附件以胶囊形式直接嵌入输入文本之中，见 _insert_capsules）
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
         self._btn_image = QPushButton("📎")
         self._btn_image.setFixedSize(44, 64)
-        self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口）")
+        self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
+                                   "会以胶囊嵌入文本）")
         self._btn_image.setCursor(Qt.PointingHandCursor)
         self._btn_image.clicked.connect(self._pick_files)
         input_row.addWidget(self._btn_image)
-        self._input = QPlainTextEdit()
+        # QTextEdit（而非 QPlainTextEdit）：只有它能内嵌图片字符——
+        # 附件胶囊就是文档里的一个图片字符，跟随文本换行/删除。
+        self._input = QTextEdit()
+        self._input.setAcceptRichText(False)   # 粘贴降级为纯文本
         self._input.setPlaceholderText(
-            "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行，可配图片）")
+            "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
+            "拖入的文件会以胶囊嵌在这里）")
         self._input.setFixedHeight(64)
-        # 输入框同样拒收拖放（同 _view）：QPlainTextEdit 也是
+        # 输入框同样拒收拖放（同 _view）：QTextEdit 也是
         # QAbstractScrollArea，外壳和 viewport 都要关，拖到输入框上的
         # 文件才能上抛到窗口 dropEvent → _add_attachments。
         self._input.setAcceptDrops(False)
         self._input.viewport().setAcceptDrops(False)
         self._input.installEventFilter(self)
+        # 胶囊字符被删除（退格/全选清空）→ 待发附件同步移除
+        self._input.textChanged.connect(self._sync_chips_with_document)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
         self._btn_send.setFixedSize(76, 64)
@@ -1235,8 +1196,9 @@ class ChatWindow(QWidget):
         return len(self._pending_images) + len(self._pending_files)
 
     def _add_attachments(self, paths):
-        """把拖入/选择的文件分流：图片进 _pending_images，文档进 _pending_files。"""
-        added = 0
+        """把拖入/选择的文件分流：图片进 _pending_images，文档进
+        _pending_files；新增的以胶囊图片字符嵌入输入框光标处。"""
+        added_paths = []
         unsupported = []
         for p in paths:
             if not p:
@@ -1258,12 +1220,12 @@ class ChatWindow(QWidget):
             if dup:
                 continue
             pending.append(str(p))
-            added += 1
-        if added:
-            self._refresh_preview()
+            added_paths.append(str(p))
+        if added_paths:
+            self._insert_capsules(added_paths)
             if unsupported:
                 self._set_status("已添加 %d 个附件；「%s」类型暂不支持"
-                                 % (added, "、".join(unsupported[:3])))
+                                 % (len(added_paths), "、".join(unsupported[:3])))
             else:
                 self._set_status("")
         elif unsupported:
@@ -1273,30 +1235,133 @@ class ChatWindow(QWidget):
     def _file_meta(self, path):
         return describe_file(path)
 
-    def _refresh_preview(self):
-        # 清掉旧 chip
-        while self._preview_row.count():
-            item = self._preview_row.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        # 与对话气泡同款胶囊 chip：图标 + 文件名 + ✕，悬停出预览
-        for p in self._pending_images:
-            self._preview_row.addWidget(self._make_input_chip(p, True))
-        for p in self._pending_files:
-            self._preview_row.addWidget(self._make_input_chip(p, False))
-        self._preview_widget.setVisible(self._attachment_count() > 0)
+    # ================= 输入框内嵌附件胶囊 =================
+    def _capsule_pixmap(self, path, is_image):
+        """渲染输入框内嵌的附件胶囊位图（QPainter 画，视觉与气泡 chip
+        同风格：浅灰圆角底 + 图标 + 文件名[类型]）。按 2x 渲染保证
+        高分屏清晰，QTextImageFormat 里写逻辑尺寸。"""
+        label = _input_capsule_label(path, is_image)
+        font = QFont(self._input.font())
+        font.setPixelSize(11)
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(label)
+        icon_w = 14
+        h = 24
+        w = 10 + icon_w + 5 + text_w + 10
+        dpr = 2.0
+        pm = QPixmap(int(w * dpr), int(h * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            rect = QRectF(0.5, 0.5, w - 1, h - 1)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#ececee"))
+            p.drawRoundedRect(rect, 8, 8)
+            p.setPen(QPen(QColor("#d5d2c8"), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(rect, 8, 8)
+            # 图标：图片用真实缩略图，文档用 emoji
+            if is_image:
+                thumb = QPixmap(str(path))
+                if not thumb.isNull():
+                    thumb = thumb.scaled(icon_w, icon_w, Qt.KeepAspectRatio,
+                                         Qt.SmoothTransformation)
+                    p.drawPixmap(10, (h - thumb.height()) // 2, thumb)
+                else:
+                    self._draw_capsule_icon(p, font, 10, icon_w, h, "🖼")
+            else:
+                self._draw_capsule_icon(
+                    p, font, 10, icon_w, h, _input_capsule_label(path, False)[0])
+            p.setFont(font)
+            p.setPen(QColor("#1c1c1e"))
+            p.drawText(QRect(10 + icon_w + 5, 0, text_w + 2, h),
+                       Qt.AlignVCenter | Qt.AlignLeft, label)
+        finally:
+            p.end()
+        return pm
 
-    def _make_input_chip(self, path, is_image):
-        """输入区附件胶囊（与气泡 chip 同风格）：浅灰圆角底 +
-        图标 + 文件名 + ✕ 移除按钮；悬停弹出与气泡一致的预览窗。
+    @staticmethod
+    def _draw_capsule_icon(p, font, x, icon_w, h, icon):
+        icon_font = QFont(font)
+        icon_font.setPixelSize(12)
+        icon_font.setBold(False)
+        p.setFont(icon_font)
+        p.setPen(QColor("#3a3a3c"))
+        p.drawText(QRect(x, 0, icon_w, h), Qt.AlignCenter, icon)
+
+    def _insert_capsules(self, paths):
+        """把新加入的附件以胶囊形式插入输入框光标处（用户要求：胶囊
+        直接嵌入对话文本之中，而不是悬浮在输入框上方）。
+
+        每个胶囊是文档里的一个内联图片字符（QTextImageFormat，资源名
+        chip:<id>），跟文字一起换行、删除；退格删掉胶囊字符即移除
+        附件——_sync_chips_with_document 在 textChanged 里对账。
         """
-        chip = _InputChip(path, is_image)
-        chip.sig_remove.connect(
-            lambda p=path: self._remove_attachment(p))
-        chip.hover_in.connect(self._show_attach_preview)
-        chip.hover_out.connect(self._hide_attach_preview)
-        return chip
+        cursor = self._input.textCursor()
+        for p in paths:
+            is_image = Path(p).suffix.lower() in IMAGE_EXTS
+            cid = "c%d" % self._chip_seq
+            self._chip_seq += 1
+            self._file_chips[cid] = str(p)
+            pm = self._capsule_pixmap(p, is_image)
+            name = "chip:%s" % cid
+            self._input.document().addResource(
+                QTextDocument.ImageResource, QUrl(name), pm)
+            fmt = QTextImageFormat()
+            fmt.setName(name)
+            dpr = pm.devicePixelRatio() or 1.0
+            fmt.setWidth(pm.width() / dpr)
+            fmt.setHeight(pm.height() / dpr)
+            fmt.setToolTip(str(p))    # 悬停胶囊可看完整路径
+            cursor.insertImage(fmt)
+            cursor.insertText(" ")
+        self._input.setTextCursor(cursor)
+        self._input.setFocus()
+
+    def _doc_chip_ids(self):
+        """扫描输入文档，返回仍存在的胶囊 id 集合。"""
+        found = set()
+        block = self._input.document().firstBlock()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                fmt = it.fragment().charFormat()
+                if fmt.isImageFormat():
+                    name = fmt.toImageFormat().name()
+                    if name.startswith("chip:"):
+                        found.add(name[len("chip:"):])
+                it += 1
+            block = block.next()
+        return found
+
+    def _sync_chips_with_document(self):
+        """输入文档变化后对账：胶囊字符被删掉 = 对应附件被移除。
+
+        用户直接在文本里退格删除胶囊（或全选清空），待发附件列表
+        跟着更新——胶囊与附件状态永远一致，无需独立的 ✕ 按钮。
+        """
+        if not self._file_chips:
+            return
+        present = self._doc_chip_ids()
+        for cid, path in list(self._file_chips.items()):
+            if cid in present:
+                continue
+            del self._file_chips[cid]
+            if path in self._pending_images:
+                self._pending_images.remove(path)
+            if path in self._pending_files:
+                self._pending_files.remove(path)
+
+    def _clear_pending_images(self):
+        self._pending_images = []
+
+    def _clear_pending_attachments(self):
+        self._pending_images = []
+        self._pending_files = []
+        self._file_chips = {}
 
     def _thumb_data_url(self, path, side=320):
         """聊天页内嵌预览：缩略图转 base64 data URL（按文件缓存）。"""
@@ -1321,22 +1386,6 @@ class ChatWindow(QWidget):
                 bytes(buf.data())).decode("ascii")
         self._thumb_cache[key] = url
         return url
-
-    def _remove_attachment(self, path):
-        if path in self._pending_images:
-            self._pending_images.remove(path)
-        if path in self._pending_files:
-            self._pending_files.remove(path)
-        self._refresh_preview()
-
-    def _clear_pending_images(self):
-        self._pending_images = []
-        self._refresh_preview()
-
-    def _clear_pending_attachments(self):
-        self._pending_images = []
-        self._pending_files = []
-        self._refresh_preview()
 
     # ---- 拖放观测：真机拖不进时靠 [DND] 日志定位事件是否到达 Qt 层 ----
     @staticmethod
@@ -1394,7 +1443,9 @@ class ChatWindow(QWidget):
 
     # ================= 发送 =================
     def send(self):
-        text = self._input.toPlainText().strip()
+        # toPlainText() 会把内嵌胶囊图片字符输出为 U+FFFC（对象占位符）；
+        # 附件内容走独立的文件块/图片通道，这里只留纯文字
+        text = self._input.toPlainText().replace("\ufffc", "").strip()
         images = list(self._pending_images)
         files = list(self._pending_files)
         if not text and not images and not files:
@@ -1482,6 +1533,8 @@ class ChatWindow(QWidget):
         self._stream_reasoning = ""
         self._stream_reasoning_shown = False
         self._stream_mode = "content"
+        import time as _time
+        self._stream_started_at = _time.time()   # 完成后展示用时
         self._reset_stream_pending()
         self._append_bubble("assistant", THINKING_TEXT, pending=True)
         self._set_status("")
@@ -1607,10 +1660,18 @@ class ChatWindow(QWidget):
         # 思考模型的思考过程全文（气泡上方灰色块 + 历史留存）
         reasoning = str(getattr(self._client, "reasoning_text", "") or "") \
             if self._client is not None else ""
+        # 生成用时（气泡上方「✓ 已完成 · 用时 X 秒」）
+        elapsed = None
+        if self._stream_started_at:
+            import time as _time
+            elapsed = max(0.0, _time.time() - self._stream_started_at)
         self._replace_pending_bubble(self._full_reply, tokens=tokens,
-                                     sources=sources, reasoning=reasoning)
+                                     sources=sources, reasoning=reasoning,
+                                     elapsed=elapsed)
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
+        if elapsed is not None:
+            entry["elapsed"] = round(elapsed, 1)   # 重开会话仍显示用时
         if sources:
             # 历史里保留来源元数据（重开会话引用仍可点）；
             # _flatten_for_model 发给模型时只留 role/content，不膨胀
@@ -1735,7 +1796,8 @@ class ChatWindow(QWidget):
 
     def _bubble_html(self, role, text, pending=False, error=False,
                      image_paths=None, files=None, message_id=None,
-                     tokens=None, sources=None, steps=None, reasoning=None):
+                     tokens=None, sources=None, steps=None, reasoning=None,
+                     elapsed=None):
         # 发送者行：奶龙用圆角头像图；「我」右侧显示人形头像
         if role == "assistant":
             who = ('<img src="nailong-avatar" width="28" height="28">'
@@ -1765,6 +1827,19 @@ class ChatWindow(QWidget):
         # Pi 式 agent 过程区（流式中）：步骤行（🔍搜索/📖读网页/💭思考）
         # + 分隔线，置于正文之前——多轮工具调用过程对用户透明。
         pre = []
+        if pending and role == "assistant":
+            # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
+            pre.append('<div style="color:#c98f1b; font-size:11px;'
+                       ' font-weight:600;">⏳ 生成中…</div>')
+        elif (role == "assistant" and not error and not pending
+                and elapsed):
+            # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
+            try:
+                secs = max(0.0, float(elapsed))
+            except (TypeError, ValueError):
+                secs = 0.0
+            pre.append('<div style="color:#8a8a92; font-size:11px;">'
+                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
         if pending and steps:
             for s in steps:
                 pre.append('<div style="color:#6b6b76; font-size:11px;">%s'
@@ -2095,7 +2170,7 @@ class ChatWindow(QWidget):
         self._stream_trailing_cr = False
 
     def _replace_pending_bubble(self, text, error=False, tokens=None,
-                                sources=None, reasoning=None):
+                                sources=None, reasoning=None, elapsed=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
@@ -2109,6 +2184,8 @@ class ChatWindow(QWidget):
             self._history_view_messages[idx]["sources"] = list(sources)
         if reasoning:
             self._history_view_messages[idx]["reasoning"] = str(reasoning)
+        if elapsed is not None and not error:
+            self._history_view_messages[idx]["elapsed"] = elapsed
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -2122,7 +2199,7 @@ class ChatWindow(QWidget):
             "assistant", m["text"], error=bool(error),
             message_id=m["id"],
             tokens=m.get("tokens"), sources=m.get("sources"),
-            reasoning=m.get("reasoning")))
+            reasoning=m.get("reasoning"), elapsed=m.get("elapsed")))
         sb.setValue(sb.maximum() if at_bottom else old_value)
 
     def _remove_pending_bubble(self):
@@ -2178,6 +2255,10 @@ class ChatWindow(QWidget):
                     if history_message.get("reasoning"):
                         message["reasoning"] = str(
                             history_message["reasoning"])
+                    if isinstance(history_message.get("elapsed"),
+                                  (int, float)):
+                        message["elapsed"] = float(
+                            history_message["elapsed"])
                     self._reply_history_indices[message_id] = {
                         "assistant": index,
                         "users": pending_users[:],
@@ -2204,7 +2285,7 @@ class ChatWindow(QWidget):
                 image_paths=paths, files=m.get("files") or [],
                 message_id=mid if deletable else None,
                 tokens=m.get("tokens"), sources=m.get("sources"),
-                reasoning=m.get("reasoning")))
+                reasoning=m.get("reasoning"), elapsed=m.get("elapsed")))
         self._update_token_total()
         self._scroll_bottom()
 
@@ -2238,6 +2319,8 @@ class ChatWindow(QWidget):
         """删除一条回复及它对应的提问（一对）。多选模式已移除。
 
         mid：消息视图 id（错误回复同样支持——失败记录也没必要留）。
+        删光全部消息时：整个会话重置为空白对话（人设/独立设置一并
+        清除），而不是留下一个还挂着旧人设标题的空壳。
         """
         if self._stream_start is not None or (
                 self._client is not None and self._client.isRunning()):
@@ -2259,14 +2342,54 @@ class ChatWindow(QWidget):
             self._set_status("保存删除结果失败，聊天记录未更改：%s" % exc)
             return
         self._history = updated
+        if not updated:
+            self._reset_current_session_blank()
+            self._flash_feedback("已删光：对话已重置为空白")
+            return
         self._session_sync()
         self._render_history()
         self._flash_feedback("已删除这组提问和回复")
 
+    def _reset_current_session_blank(self):
+        """把当前会话整体重置为空白对话（原地替换，不新增侧栏条目）。
+
+        清空消息、人设、独立大脑（随机度/回复长度等回落全局）、标题
+        与人设标签；对话页面回到只有通用问候语的初始状态。
+        """
+        old = self._session or {}
+        sessions = (self._sessions_data or {}).get("sessions", [])
+        fresh = _new_session_dict()
+        idx = next((i for i, s in enumerate(sessions)
+                    if s.get("id") == old.get("id")), None)
+        if idx is not None:
+            sessions[idx] = fresh
+        else:
+            sessions.insert(0, fresh)
+        self._sessions_data["active_id"] = fresh["id"]
+        self._apply_session(fresh)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)      # 空列表快照
+            except Exception:
+                pass
+        else:
+            _history_clear()
+        self._refresh_sidebar()
+
     def _greeting_text(self):
-        """空历史时的欢迎语：从人设提取名字，提不到就用通用问候。"""
+        """空历史时的欢迎语：从人设提取名字，提不到就用通用问候。
+
+        用会话级生效人设（brain 优先）而非全局配置——删光消息重置
+        成空白会话后，旧人设的名字不该再出现在问候语里；人设开关
+        关闭时也只用通用问候。
+        """
         import re
-        prompt = (self._cfg.get("persona_prompt") or "").strip()
+        prompt = (self._effective_persona() if self._persona_enabled()
+                  else "").strip()
         m = re.search(r"你是([\u4e00-\u9fa5A-Za-z0-9]{1,12})", prompt)
         name = m.group(1) if m else ""
         if name and not any(w in name for w in ("一个", "一名", "只")):

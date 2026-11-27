@@ -157,11 +157,13 @@ class _RoundState:
         if choice.get("finish_reason"):
             self.finish_reason = choice["finish_reason"]
         delta = choice.get("delta") or {}
-        # 工具调用碎片：按 index 拼接
+        # 工具调用碎片：按 index 拼接（个别网关不发 index，按 0 处理）
         for tc in delta.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
-            idx = tc.get("index", 0)
+            idx = tc.get("index")
+            if not isinstance(idx, int):
+                idx = 0
             slot = self._tool_calls.setdefault(
                 idx, {"id": "", "type": "function",
                       "function": {"name": "", "arguments": ""}})
@@ -341,17 +343,29 @@ def _stream_round(payload, stop_event):
                     yield {"text": piece}
             if not stop_event.is_set():
                 yield acc.finish_event()
+            # 关键：这里必须 return——yield 位于 while True 重试循环内，
+            # 若流结束（EOF）但服务端没发 [DONE]，生成器会回到循环开头
+            # 无限重新发起请求（表现为回答生成到一半突然卡住不动）。
+            return
 
 
 _STOP = object()
 
 
 def _handle_line(line_b, acc):
-    """解析一行 SSE，返回 (正文增量, 思考增量)；[DONE] 返回 _STOP。"""
+    """解析一行 SSE，返回 (正文增量, 思考增量)；[DONE] 返回 _STOP。
+
+    SSE 注释（": ping" 等保活行）与其它字段行（event:/id:/retry:）
+    是协议的一部分（OpenRouter 等网关会发），静默跳过——此前把它们
+    当成「非流式数据」报错，多轮工具调用的第二轮会被一个保活注释
+    打断（表现为回答生成到一半突然失败/卡住）。
+    """
     line = line_b.decode("utf-8", errors="replace").strip()
     if not line:
         return "", ""
     if not line.startswith("data:"):
+        if line.startswith((":", "event:", "id:", "retry:")):
+            return "", ""          # SSE 注释/元字段：合法，跳过
         # 不是 SSE 格式（比如代理返回了 HTML 错误页 / 纯文本）→ 当错误冒出来
         raise ChatError("服务返回的不是流式数据：%s" % line[:120])
     payload = line[5:].strip()
@@ -714,6 +728,23 @@ READ_WEBPAGE_TOOLS = [{
     },
 }]
 
+def _canonical_args(raw):
+    """工具参数规范化成可比较的键：JSON 解析后 sort_keys 重排再序列化。
+
+    解析失败按原字符串处理（等价参数 {"a":1,"b":2} 与参数顺序无关地
+    判等）；供方案三「重复工具调用提醒」使用。
+    """
+    if raw is None:
+        return ""
+    try:
+        obj = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return str(raw or "")
+    if not isinstance(obj, (dict, list)):
+        return str(obj)
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
 MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里模型最多自主调用工具的轮数
 
 
@@ -819,6 +850,9 @@ class ChatClient(QThread):
         # 认真模式的定义就是「先查证」：即使全局/会话关了闲聊搜索，
         # 也强制启用工具（用户手动开认真模式即表示要联网查证）
         use_tools = bool(cfg.get("web_search", True)) or serious
+        # 方案三：本轮回合内的重复工具调用检测（同名同参 → 提醒模型）。
+        # 生命周期是「一次回复」，跨消息不提醒——避免误伤合理的再次搜索。
+        seen_calls = {}
         searches = 0
         chunks = []
         usage_total = None
@@ -864,10 +898,24 @@ class ChatClient(QThread):
                     "tool_calls": tool_calls,
                 })
                 for tc in tool_calls:
+                    content = self._exec_tool(tc)
+                    fn = (tc.get("function") or {})
+                    key = (fn.get("name") or "",
+                           _canonical_args(fn.get("arguments")))
+                    seen_calls[key] = seen_calls.get(key, 0) + 1
+                    if seen_calls[key] > 1:
+                        # 方案三：同名同参重复调用——结果不会变，提醒模型
+                        # 换关键词/链接或直接作答，别烧轮数和 token
+                        content = (
+                            "【提醒】你刚才已经用完全相同的参数调用过 %s"
+                            "（第 %d 次）。请更换关键词/链接，或基于已有结果"
+                            "直接回答，不要重复调用。\n\n" % (key[0],
+                                                        seen_calls[key])
+                        ) + content
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.get("id", ""),
-                        "content": self._exec_tool(tc),
+                        "content": content,
                     })
         except ChatError as e:
             if not self._stop.is_set():

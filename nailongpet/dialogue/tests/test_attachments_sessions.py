@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 from PyQt5.QtCore import QEventLoop, QTimer
-from PyQt5.QtGui import QColor, QPixmap
+from PyQt5.QtGui import QColor, QPixmap, QTextCursor
 from PyQt5.QtWidgets import QApplication
 
 from nailongpet.dialogue import chat_window as cw
@@ -166,8 +166,9 @@ class AttachmentFlowTests(unittest.TestCase):
         self.win._add_attachments([str(doc), str(md), str(unknown)])
         self.assertEqual(len(self.win._pending_files), 2)
         self.assertEqual(len(self.win._pending_images), 0)
-        # 窗口未 show，isVisible 恒 False；用 isHidden 判断显式可见性
-        self.assertFalse(self.win._preview_widget.isHidden())
+        # 胶囊嵌入输入文本：文档里出现 2 个图片占位字符（U+FFFC）
+        self.assertEqual(len(self.win._file_chips), 2)
+        self.assertEqual(self.win._input.toPlainText().count("\ufffc"), 2)
 
     def test_bubble_and_history_carry_files(self):
         doc = _make_docx(self.tmp / "lab.docx", "内容")
@@ -273,14 +274,40 @@ class ChipPreviewTests(unittest.TestCase):
         self.assertEqual(cw._display_width(cw._fit_display_width(
             "你好世界啊", 6)), 5)
 
-    def test_input_chip_fixed_width_and_type(self):
+    def test_input_chip_label_and_embed(self):
+        # 输入框胶囊：标签 = 图标 + 截断名 + [类型]（渲染进位图）；
+        # 附件以图片字符形式嵌入输入文本
         doc = _make_docx(self.tmp / "lab.docx", "内容")
         self.win._add_attachments([str(doc)])
-        row = self.win._preview_row
-        chip = row.itemAt(0).widget()
-        self.assertIsInstance(chip, cw._InputChip)
-        self.assertEqual(chip.width(), cw._InputChip.WIDTH)   # 固定宽度
-        self.assertTrue(chip.shown_text.endswith("[DOCX]"))
+        label = cw._input_capsule_label(str(doc), False)
+        self.assertTrue(label.endswith("[DOCX]"))
+        self.assertIn("lab", label)
+        self.assertIn("\ufffc", self.win._input.toPlainText())
+        # 每个胶囊注册了文档资源 chip:<id>，路径可从 _file_chips 反查
+        self.assertIn(str(doc), self.win._file_chips.values())
+
+    def test_input_chips_sync_on_delete(self):
+        # 删掉胶囊字符 = 移除附件：退格/全选清空后待发列表同步
+        doc = _make_docx(self.tmp / "lab.docx", "内容")
+        img = self._make_png(self.tmp / "pic.png")
+        self.win._add_attachments([str(doc), str(img)])
+        self.assertEqual(len(self.win._pending_files), 1)
+        self.assertEqual(len(self.win._pending_images), 1)
+        # 模拟键盘：光标移到末尾，退格删掉「空格 + 胶囊」两个字符
+        cursor = self.win._input.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.deletePreviousChar()          # 胶囊后的空格
+        cursor.deletePreviousChar()          # 图片胶囊字符
+        self.win._input.setTextCursor(cursor)
+        self.assertEqual(self.win._pending_images, [])
+        self.assertEqual(len(self.win._pending_files), 1)   # 文档胶囊还在
+        # 全选清空 → 全部移除
+        self.win._input.selectAll()
+        cursor = self.win._input.textCursor()
+        cursor.removeSelectedText()
+        self.win._input.setTextCursor(cursor)
+        self.assertEqual(self.win._pending_files, [])
+        self.assertEqual(self.win._file_chips, {})
 
     def test_attachment_cap_nine(self):
         mds = []
@@ -291,25 +318,21 @@ class ChipPreviewTests(unittest.TestCase):
         self.win._add_attachments(mds)
         self.assertEqual(len(self.win._pending_files), 9)
 
-    def test_input_preview_uses_chips(self):
-        # 输入区预览：附件显示为胶囊 chip（图标+文件名+✕），带悬停预览
-        doc = _make_docx(self.tmp / "lab.docx", "内容")
-        img = self._make_png(self.tmp / "pic.png")
-        self.win._add_attachments([str(doc), str(img)])
-        row = self.win._preview_row
-        chips = [row.itemAt(i).widget() for i in range(row.count())]
-        self.assertEqual(len(chips), 2)
-        for ch in chips:
-            self.assertIsInstance(ch, cw._InputChip)
-            self.assertFalse(ch.isHidden())
-        paths = " ".join(c._path for c in chips)
-        self.assertIn("lab.docx", paths)
-        self.assertIn("pic.png", paths)
-        # 悬停 chip 弹预览、离开收起
-        chips[0].enterEvent(None)
-        self.assertFalse(self.win._hover_preview.isHidden())
-        chips[0].leaveEvent(None)
-        self.assertTrue(self.win._hover_preview.isHidden())
+    def test_capsule_pixmap_style(self):
+        # 胶囊位图：非空、2x 高清渲染、圆角浅灰底；标签截断长名
+        from PyQt5.QtGui import QPixmap as _P
+        doc = _make_docx(
+            self.tmp / "非常非常非常非常非常非常长的实验报告文件名称.docx",
+            "内容")
+        label = cw._input_capsule_label(str(doc), False)
+        self.assertIn("…", label)
+        self.assertTrue(label.endswith("[DOCX]"))
+        self.assertNotIn("非常非常非常非常非常非常长的实验报告文件名称.docx",
+                         label)
+        pm = self.win._capsule_pixmap(str(doc), False)
+        self.assertIsInstance(pm, _P)
+        self.assertFalse(pm.isNull())
+        self.assertEqual(pm.devicePixelRatio(), 2.0)
 
     def test_hover_image_preview(self):
         img = self._make_png(self.tmp / "pic.png", color="#4040d0")

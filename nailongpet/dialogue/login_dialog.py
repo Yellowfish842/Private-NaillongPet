@@ -569,18 +569,51 @@ class BrainDialog(QDialog):
     def _apply_serious_locks(self, on):
         """认真模式开启时锁定被接管的配置项（灰置 + 说明悬停）。
 
-        认真模式有自己固定的采样预设（temperature=0.3、专用回复长度）
-        并强制先联网查证、不注入人设——这些控件再动也不会生效，直接
-        锁住并解释原因，避免「调了没反应」的困惑；关闭后全部恢复。
+        认真模式有自己固定的采样预设（serious_temperature=0.3、
+        serious_max_tokens=2048）并强制先联网查证、不注入人设——这些
+        控件再动也不会生效，直接锁住；同时把「显示值」切换成实际会
+        发给模型的认真模式参数（此前显示的是用户的闲聊参数如
+        0.6/4096，与真实请求不符，造成「参数是不是没生效」的困惑）。
+        关闭后恢复用户原值。锁定的取值以 None 之外的哨兵记录，
+        对话框存活期间可在开/关之间反复切换。
         """
+        if on:
+            # 只在第一次锁定时记录用户原值（之后开/关来回切换不覆盖）
+            if getattr(self, "_chat_before_serious", None) is None:
+                self._chat_before_serious = (
+                    self._sl_temp.value(), self._sp_tokens.value())
+            # 显示值切换为认真模式实际生效参数（夹回控件范围内）
+            try:
+                st = min(max(float(self._cfg.get(
+                    "serious_temperature", 0.3)), 0.1), 1.0)
+            except (TypeError, ValueError):
+                st = 0.3
+            self._sl_temp.setValue(int(round(st * 10)))
+            self._lbl_temp_val.setText("%.1f" % st)
+            try:
+                smt = int(self._cfg.get("serious_max_tokens", 2048))
+            except (TypeError, ValueError):
+                smt = 2048
+            smt = min(max(smt, self._sp_tokens.minimum()),
+                      self._sp_tokens.maximum())
+            self._sp_tokens.setValue(smt)
+        else:
+            prev = getattr(self, "_chat_before_serious", None)
+            if prev is not None:
+                self._sl_temp.setValue(int(prev[0]))
+                self._sp_tokens.setValue(int(prev[1]))
+            self._chat_before_serious = None
+
         serious_tip = "🔒 认真模式下由系统固定，关闭认真模式后可调整"
         self._sl_temp.setEnabled(not on)
         self._sl_temp.setToolTip(
-            serious_tip + "（认真模式固定随机度 0.3，回答更稳重准确）"
+            serious_tip + "（当前显示的 %.1f 就是实际生效的认真模式随机度，"
+            "回答更稳重准确）" % (self._sl_temp.value() / 10.0)
             if on else "回复的活泼程度：低=稳重准确，高=跳脱有创意")
         self._sp_tokens.setEnabled(not on)
         self._sp_tokens.setToolTip(
-            serious_tip + "（认真模式默认单次 2048 tokens）"
+            serious_tip + "（当前显示的 %d 就是实际生效的认真模式单次回复上限）"
+            % self._sp_tokens.value()
             if on else "单条回复最多生成多少 token")
         # 联网搜索：认真模式强制先查证，勾选框锁成选中
         if on:
@@ -747,14 +780,21 @@ class BrainDialog(QDialog):
             # 认真模式把联网勾选框锁成选中只为示意；保存时保留用户
             # 原有的联网偏好，关闭认真模式后不被意外改掉
             web = bool(self._web_before_serious)
+        temp = self._sl_temp.value() / 10.0
+        max_tokens = self._sp_tokens.value()
+        if serious and getattr(self, "_chat_before_serious", None) is not None:
+            # 锁定期间滑条/数值框显示的是认真模式固定参数（0.3/2048）；
+            # 保存时保留用户原有的闲聊参数，关闭认真模式后不被意外覆盖
+            temp = self._chat_before_serious[0] / 10.0
+            max_tokens = int(self._chat_before_serious[1])
         return {
             "persona_enabled": self._ck_persona.isChecked(),
             "persona_prompt": self._ed_prompt.toPlainText().strip(),
             "web_search": web,
             "search_provider": self._cb_search.currentData() or "bing",
             "search_api_key": self._ed_search_key.text().strip(),
-            "temperature": self._sl_temp.value() / 10.0,
-            "max_tokens": self._sp_tokens.value(),
+            "temperature": temp,
+            "max_tokens": max_tokens,
             "history_limit": self._sp_hist.value(),
             "remember": self._ck_remember.isChecked(),
             "serious_mode": serious,

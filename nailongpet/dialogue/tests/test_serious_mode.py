@@ -379,6 +379,8 @@ class BrainDialogLockTests(unittest.TestCase):
         from nailongpet.dialogue import ai_config
         self._store = dict(ai_config.DEFAULT_CONFIG)
         self._store["web_search"] = False    # 用户原有偏好：关联网
+        self._store["temperature"] = 0.6     # 用户原有闲聊参数
+        self._store["max_tokens"] = 4096
 
     def _open(self):
         from nailongpet.dialogue import login_dialog as ld
@@ -419,6 +421,31 @@ class BrainDialogLockTests(unittest.TestCase):
             self.assertTrue(dlg._ck_persona.isEnabled())
             dlg.close()
 
+    def test_locked_displays_serious_values_and_restores(self):
+        """锁定期间显示值=认真模式实际生效参数（0.3/2048），解锁恢复原值。"""
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            # 开前显示用户的闲聊参数
+            self.assertEqual(dlg._sl_temp.value(), 6)
+            self.assertEqual(dlg._lbl_temp_val.text(), "0.6")
+            self.assertEqual(dlg._sp_tokens.value(), 4096)
+            dlg._btn_serious.click()          # 开：显示切换为实际生效参数
+            self.assertFalse(dlg._sl_temp.isEnabled())
+            self.assertEqual(dlg._sl_temp.value(), 3)
+            self.assertEqual(dlg._lbl_temp_val.text(), "0.3")
+            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            self.assertIn("实际生效", dlg._sl_temp.toolTip())
+            self.assertIn("实际生效", dlg._sp_tokens.toolTip())
+            # 开/关来回切换不丢失用户原值
+            dlg._btn_serious.click()          # 关：恢复
+            self.assertEqual(dlg._sl_temp.value(), 6)
+            self.assertEqual(dlg._sp_tokens.value(), 4096)
+            dlg._btn_serious.click()          # 再开：再次显示认真参数
+            self.assertEqual(dlg._sl_temp.value(), 3)
+            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            dlg.close()
+
     def test_collect_preserves_web_preference_when_locked(self):
         """联网勾选框被锁成选中只是示意；保存仍写用户原有偏好。"""
         p1, p2, ld = self._open()
@@ -429,6 +456,23 @@ class BrainDialogLockTests(unittest.TestCase):
             data = dlg._collect_settings()
             self.assertTrue(data["serious_mode"])
             self.assertFalse(data["web_search"])   # 保留用户偏好
+            dlg.close()
+
+    def test_collect_preserves_chat_params_when_locked(self):
+        """锁定期间控件显示 0.3/2048（实际生效值）；保存仍写用户原参数。"""
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            dlg._btn_serious.click()          # 开：显示切换为 0.3/2048
+            self.assertEqual(dlg._sl_temp.value(), 3)
+            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            data = dlg._collect_settings()
+            self.assertEqual(data["temperature"], 0.6)    # 保留用户参数
+            self.assertEqual(data["max_tokens"], 4096)
+            # 模拟保存到全局配置：原参数不被认真模式固定值覆盖
+            dlg._cfg.update(data)
+            self.assertEqual(dlg._cfg["temperature"], 0.6)
+            self.assertEqual(dlg._cfg["max_tokens"], 4096)
             dlg.close()
 
 

@@ -151,6 +151,96 @@ class SessionLifecycleTests(SessionsTestBase):
         self.assertEqual(win._sessions_data["active_id"], first_id)
         win.close()
 
+    def test_delete_last_pair_resets_session_blank(self):
+        """删光最后一组消息：会话重置为空白（人设/设置/标题全清）。"""
+        win = self._win()
+        win._session["brain"] = {"persona_prompt": "你是星尘小猫侦探",
+                                 "temperature": 0.4, "max_tokens": 512,
+                                 "serious_mode": True}
+        win._session["persona_prompt"] = "你是星尘小猫侦探"
+        win._session["title"] = "侦探问答"
+        win._session["persona_label"] = "侦探奶龙"
+        win._history = [{"role": "user", "content": "案件线索"},
+                        {"role": "assistant", "content": "让我想想"}]
+        win._render_history()
+        old_id = win._session["id"]
+        asst = next(m for m in win._history_view_messages if m.get("id"))
+        win._delete_reply_pair(asst["id"])
+        self.assertEqual(win._history, [])
+        self.assertNotEqual(win._session["id"], old_id)   # 换成全新会话
+        brain = win._session["brain"]
+        self.assertEqual(brain.get("persona_prompt"), "")  # 人设清空
+        self.assertIsNone(brain.get("serious_mode"))       # 设置回落全局
+        self.assertIsNone(brain.get("temperature"))
+        self.assertEqual(win._session["title"], "")
+        # 旧标签清掉后由 _ensure_persona_label 赋默认「经典奶龙」
+        self.assertEqual(win._session["persona_label"], "经典奶龙")
+        self.assertEqual(win._session["messages"], [])
+        self.assertEqual(win._cfg["persona_prompt"], "")   # 生效配置同步
+        # 页面只剩通用问候语，不再带旧人设名字
+        self.assertEqual(len(win._history_view_messages), 1)
+        greeting = win._history_view_messages[0]["text"]
+        self.assertNotIn("星尘", greeting)
+        self.assertIn("有什么想聊的", greeting)
+        # 侧栏只剩这一个新会话
+        sessions = win._sessions_data["sessions"]
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["id"], win._session["id"])
+        win.close()
+
+    def test_delete_pair_keeps_session_when_history_remains(self):
+        """还有剩余消息时不重置会话：人设、标题原样保留。"""
+        win = self._win()
+        win._session["brain"] = {"persona_prompt": "你是数学老师"}
+        win._session["persona_prompt"] = "你是数学老师"
+        win._history = [
+            {"role": "user", "content": "一加一"},
+            {"role": "assistant", "content": "等于二"},
+            {"role": "user", "content": "二加二"},
+            {"role": "assistant", "content": "等于四"}]
+        win._render_history()
+        sid = win._session["id"]
+        asst = next(m for m in win._history_view_messages
+                    if m.get("id") and m["text"] == "等于二")
+        win._delete_reply_pair(asst["id"])
+        self.assertEqual(win._session["id"], sid)          # 会话保留
+        self.assertEqual(len(win._history), 2)
+        self.assertEqual(win._session["brain"]["persona_prompt"],
+                         "你是数学老师")
+        win.close()
+
+    def test_delete_last_session_leaves_blank_page(self):
+        """删除最后一个会话：自动接位的新会话是干净空白页。"""
+        win = self._win()
+        win._session["brain"] = {"persona_prompt": "你是星尘",
+                                 "serious_mode": True}
+        win._session["persona_prompt"] = "你是星尘"
+        win._session["title"] = "侦探问答"
+        win._history = [{"role": "user", "content": "你好"}]
+        win._session_sync()
+        old_id = win._session["id"]
+        win._delete_session_direct(old_id)
+        self.assertNotEqual(win._session["id"], old_id)
+        self.assertEqual(win._history, [])
+        self.assertEqual(win._session["brain"], {"persona_prompt": ""})
+        self.assertEqual(win._session["title"], "")
+        self.assertEqual(len(win._sessions_data["sessions"]), 1)
+        self.assertEqual(win._sessions_data["active_id"],
+                         win._session["id"])
+        win.close()
+
+    def test_greeting_uses_session_persona_and_respects_toggle(self):
+        """问候语读会话级生效人设；人设开关关闭时用通用问候。"""
+        win = self._win()
+        win._session["brain"] = {"persona_prompt": "你是星尘",
+                                 "persona_enabled": True}
+        win._session["persona_prompt"] = "你是星尘"
+        self.assertIn("星尘", win._greeting_text())
+        win._session["brain"]["persona_enabled"] = False
+        self.assertNotIn("星尘", win._greeting_text())
+        self.assertIn("有什么想聊的", win._greeting_text())
+        win.close()
+
 
 class TitleHelperTests(SessionsTestBase):
     def test_clean_title(self):
