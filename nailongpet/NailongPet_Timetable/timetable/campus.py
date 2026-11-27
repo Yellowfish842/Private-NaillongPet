@@ -541,24 +541,135 @@ def _hhmm(value) -> str:
     return _time_text(value) or _time_text(str(value))
 
 
+# 只认"第1-2节" / "1、2节" 这种明确写了"节"的写法。
+# 不能拿裸数字去猜：SIS 的 class_section 是 "1068" 这种编号，猜出来就是第 10 节（假的）。
+SLOT_STRICT_RE = re.compile(
+    r"第?\s*(\d{1,2})\s*(?:[-~～至、,，]\s*(\d{1,2}))?\s*节"
+)
+
+
 def _slot_from_raw(raw) -> tuple[int, int] | None:
-    """westlake 的 raw 里有原始字段（常见是「时间」那一列），能抠出节次就用节次。"""
+    """westlake 的 raw 里有原始字段，只有明确写了"第几节"才用。"""
     if not isinstance(raw, dict):
         return None
-    from . import htmlgrade              # 只借它的节次正则
-
-    for value in raw.values():
+    for key, value in raw.items():
         if not isinstance(value, str):
             continue
-        slot = htmlgrade._periods_of(value)
-        if slot is not None:
-            return slot
+        if not re.search(r"时间|节次|节数|period|slot", str(key), re.I):
+            continue
+        # 先把"1-2节 08:00-09:40"里的钟点去掉，再看还剩不剩时间
+        body = re.sub(
+            r"\d{1,2}\s*[:：]\s*\d{2}\s*[-~～—至到]\s*\d{1,2}\s*[:：]\s*\d{2}", " ", value)
+        if re.search(r"\d\s*[:：]\s*\d{2}", body):
+            continue                     # 纯钟点，不含节次
+        match = SLOT_STRICT_RE.search(body)
+        if not match:
+            continue
+        start = int(match.group(1))
+        end = int(match.group(2) or start)
+        if 1 <= start <= 30 and 1 <= end <= 30 and end >= start:
+            return start, end
+    return None
+
+
+LESSON_MINUTES = 45
+BREAK_MINUTES = 5
+
+
+def _minutes(value: str) -> int | None:
+    match = re.match(r"^(\d{1,2}):(\d{2})$", (value or "").strip())
+    if not match:
+        return None
+    return int(match.group(1)) * 60 + int(match.group(2))
+
+
+def _hhmm_of(minutes: int) -> str:
+    return "{0:02d}:{1:02d}".format(minutes // 60, minutes % 60)
+
+
+def infer_bell(pairs) -> list[list[str]] | None:
+    """把"课块时间"拆成单节作息。
+
+    西湖的 time_slot 给的是连堂区间（08:00-09:35、09:50-12:15 这种），
+    如果每个区间都能整整齐齐拆成 "45 分钟 + 5 分钟课间"，就说明能推出一份
+    单节课表（1 节 45 分钟）；拆不齐就返回 None，让调用方退回"一段一行"。
+
+    这样做的好处：一节课在网格里占 2~3 行，和教务系统上看到的一样。
+    """
+    spans = []
+    for start, end in pairs or []:
+        a, b = _minutes(start), _minutes(end)
+        if a is None or b is None or b <= a:
+            return None
+        spans.append((a, b))
+    if not spans:
+        return None
+
+    slots: dict[tuple[int, int], None] = {}
+    for a, b in spans:
+        for count in range(1, 6):
+            length = count * LESSON_MINUTES + (count - 1) * BREAK_MINUTES
+            if a + length != b:
+                continue
+            for index in range(count):
+                slot_start = a + index * (LESSON_MINUTES + BREAK_MINUTES)
+                slots[(slot_start, slot_start + LESSON_MINUTES)] = None
+            break
+        else:
+            return None                      # 有一个区间拆不齐，就整份不推
+    ordered = sorted(slots)
+    return [[_hhmm_of(start), _hhmm_of(end)] for start, end in ordered]
+
+
+def _slot_range(pairs, start: str, end: str) -> tuple[int, int] | None:
+    """一段连堂时间落在单节作息的第几到第几节。"""
+    a, b = _minutes(start), _minutes(end)
+    if a is None or b is None:
+        return None
+    covered = []
+    for index, pair in enumerate(pairs, start=1):
+        s, e = _minutes(pair[0]), _minutes(pair[1])
+        if s is None or e is None:
+            continue
+        if s >= a and e <= b:
+            covered.append(index)
+    if not covered:
+        return None
+    return covered[0], covered[-1]
+
+
+def _real_date(value):
+    """ClassSession 的日期可能是 1970 的占位值，那种不算日期。"""
+    from datetime import date
+
+    if isinstance(value, date) and value.year > 1990:
+        return value
     return None
 
 
 def payload_from_class_sessions(sessions) -> dict:
-    """``ClassSession`` 列表 → 课表 payload。"""
+    """``ClassSession`` 列表 → 课表 payload。
+
+    SIS 的 ``time_slot`` 只给钟点（"星期一 10:40 到 12:15"），没有"第几节"，
+    所以这里做两件事：
+      1. 周次：``weeks`` 为空时用 ``date_start`` / ``date_end`` 折算成第几周；
+      2. 节次：没有节次编号就按出现过的钟点区间推作息（每段一行），
+         这样课表上看到的还是真实时间。
+    """
+    from datetime import date
+
     from . import weeks as wk
+
+    sessions = list(sessions or [])
+
+    # 学期起始 = 最早那次课的周一；有了它，日期才能换算成"第几周"
+    starts = [d for d in (_real_date(getattr(s, "date_start", None)) for s in sessions) if d]
+    term_start = wk.monday_of(min(starts)) if starts else None
+    term_weeks = 0
+    if term_start:
+        ends = [d for d in (_real_date(getattr(s, "date_end", None)) for s in sessions) if d]
+        if ends:
+            term_weeks = min(60, max(1, wk.week_of(term_start, max(ends))))
 
     items: list[dict] = []
     for session in sessions or []:
@@ -584,6 +695,15 @@ def payload_from_class_sessions(sessions) -> dict:
                 item["weeks"] = wk.format_weeks(weeks)
             except Exception:            # noqa: BLE001 - 周次写不出来就别写
                 pass
+        elif term_start is not None:
+            # SIS 没写周次：用起止日期折算（整学期都上的课就是 1-16 这种）
+            date_start = _real_date(getattr(session, "date_start", None))
+            date_end = _real_date(getattr(session, "date_end", None)) or date_start
+            if date_start:
+                first = wk.week_of(term_start, date_start)
+                last = wk.week_of(term_start, date_end or date_start)
+                if first and last and last >= first:
+                    item["weeks"] = wk.format_weeks(range(first, last + 1))
         slot = _slot_from_raw(getattr(session, "raw", None))
         if slot is not None:
             item["start_period"], item["end_period"] = slot
@@ -593,7 +713,35 @@ def payload_from_class_sessions(sessions) -> dict:
     if not items:
         return {"version": 1, "term": {}, "courses": [], "sessions": [],
                 "warnings": ["westlake 返回了课表，但里面没有能用的节次（时间和节次都空）"]}
-    return payload_from_items(items)
+    payload = payload_from_items(items)
+    # 连堂区间能拆成单节就换一份更细的作息，并把每节课映射到"第几节到第几节"
+    pairs = payload.get("periods") or []
+    bell = infer_bell(pairs)
+    if bell:
+        for item in payload.get("sessions") or []:
+            index = item.get("start_period")
+            if not index or not pairs:
+                continue
+            block = pairs[index - 1]
+            span = _slot_range(bell, block[0], block[1])
+            if span:
+                item["start_period"], item["end_period"] = span
+        payload["periods"] = bell
+        # 换成单节作息之后，"按时间点推作息"那句就不成立了，去掉
+        payload["warnings"] = [w for w in (payload.get("warnings") or [])
+                               if "只有时间没有节次" not in str(w)]
+        payload.setdefault("warnings", []).append(
+            "作息是按连堂时间推的（每节 45 分钟 + 5 分钟课间，共 {0} 节），"
+            "和教务系统一致；如果学校改了作息，在「课节」里改一下即可".format(len(bell)))
+    if term_start is not None:
+        term = payload.setdefault("term", {})
+        term.setdefault("start", term_start.isoformat())
+        # 学期名 SIS 页面不给，按开学月份推一个（8~12 月=秋季，其余=春季）
+        term.setdefault("name", "{0} {1}学期".format(
+            term_start.year, "秋季" if term_start.month >= 7 else "春季"))
+        if term_weeks:
+            term.setdefault("weeks", int(term_weeks))
+    return payload
 
 
 def _survival_ical(profile: CampusProfile) -> str:

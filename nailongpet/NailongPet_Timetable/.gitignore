@@ -10,6 +10,7 @@ data/settings.json
 data/backup/
 data/imports/*.ics
 data/imports/*.json
+
 # 抓取配置里有 Cookie / 学号；抓下来的页面里有你的课表，都别进仓库
 data/campus.json
 data/campus.json.tmp

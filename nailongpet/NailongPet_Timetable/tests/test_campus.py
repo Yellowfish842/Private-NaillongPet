@@ -491,5 +491,94 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(profile.source, "auto")
 
 
+class BellTests(unittest.TestCase):
+    """西湖 SIS 只给连堂时间（08:00-09:35），单节作息要能推得出来。"""
+
+    def test_two_period_block(self):
+        bell = campus.infer_bell([["08:00", "09:35"]])
+        self.assertEqual(bell, [["08:00", "08:45"], ["08:50", "09:35"]])
+
+    def test_three_period_block(self):
+        bell = campus.infer_bell([["09:50", "12:15"]])
+        self.assertEqual(len(bell), 3)
+        self.assertEqual(bell[0], ["09:50", "10:35"])
+        self.assertEqual(bell[-1], ["11:30", "12:15"])
+
+    def test_merges_multiple_blocks(self):
+        bell = campus.infer_bell([["08:00", "09:35"], ["13:30", "15:55"]])
+        self.assertEqual(len(bell), 5)
+        self.assertIn(["13:30", "14:15"], bell)
+
+    def test_rejects_blocks_that_do_not_fit(self):
+        self.assertIsNone(campus.infer_bell([["08:00", "09:40"]]))
+        self.assertIsNone(campus.infer_bell([["08:00", "08:00"]]))
+        self.assertIsNone(campus.infer_bell([]))
+
+    def test_slot_range(self):
+        bell = campus.infer_bell([["08:00", "09:35"]])
+        self.assertEqual(campus._slot_range(bell, "08:00", "09:35"), (1, 2))
+        self.assertIsNone(campus._slot_range(bell, "10:00", "10:45"))
+
+
+class RealShapeTests(unittest.TestCase):
+    """按真实 SIS 数据的形状回归：没有节次、只有钟点、class_section 是编号。"""
+
+    @staticmethod
+    def _real(title="普通物理 Ⅰ", weekday=2, start="08:00", end="09:35",
+              raw=None, date_start=None, date_end=None, weeks=None):
+        from datetime import date, time
+        return FakeSession(
+            title=title, course_code="PHY1001", teacher="某老师", room="E13-207",
+            weekday=weekday, start_time=time(*[int(x) for x in start.split(":")]),
+            end_time=time(*[int(x) for x in end.split(":")]), weeks=weeks,
+            date_start=date_start or date(2026, 9, 1),
+            date_end=date_end or date(2026, 12, 22),
+            raw=raw or {"class_section": "1068", "time_slot": "星期王 08:00 到 09:35"},
+        )
+
+    BLOCKS = [("08:00", "09:35"), ("09:50", "12:15"), ("13:30", "15:05"), ("16:10", "17:45")]
+
+    def _four(self):
+        return [self._real(title="课{0}".format(index + 1), weekday=index + 1,
+                           start=start, end=end)
+                for index, (start, end) in enumerate(self.BLOCKS)]
+
+    def test_class_section_number_is_not_a_period(self):
+        payload = campus.payload_from_class_sessions(self._four())
+        self.assertIn("periods", payload)
+        for item in payload["sessions"]:
+            self.assertNotEqual(item.get("start_period"), 10)
+
+    def test_weeks_come_from_dates(self):
+        payload = campus.payload_from_class_sessions(self._four())
+        self.assertEqual(payload["sessions"][0]["weeks"], "1-17周")
+
+    def test_term_is_filled(self):
+        payload = campus.payload_from_class_sessions(self._four())
+        self.assertEqual(payload["term"]["start"], "2026-08-31")   # 那周的周一
+        self.assertEqual(payload["term"]["name"], "2026 秋季学期")
+        self.assertEqual(payload["term"]["weeks"], 17)
+
+    def test_bell_split_gives_span(self):
+        payload = campus.payload_from_class_sessions(self._four())
+        # 2 + 3 + 2 + 2 = 9 节
+        self.assertEqual(len(payload["periods"]), 9)
+        second = payload["sessions"][1]        # 09:50-12:15
+        self.assertEqual((second["start_period"], second["end_period"]), (3, 5))
+        self.assertTrue(any("45 分钟" in str(w) for w in payload["warnings"]))
+
+    def test_odd_block_keeps_one_row_per_block(self):
+        sessions = [self._real(title="课{0}".format(i + 1), weekday=i + 1,
+                               start=start, end=end)
+                    for i, (start, end) in enumerate(
+                        [("08:00", "09:40"), ("09:50", "11:25"),
+                         ("13:30", "15:05"), ("16:10", "17:45")])]
+        payload = campus.payload_from_class_sessions(sessions)
+        # 有一段拆不齐 → 整份不推，保持"一段一行"
+        self.assertEqual(payload["periods"],
+                         [["08:00", "09:40"], ["09:50", "11:25"],
+                          ["13:30", "15:05"], ["16:10", "17:45"]])
+
+
 if __name__ == "__main__":
     unittest.main()

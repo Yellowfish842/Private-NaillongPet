@@ -35,8 +35,10 @@ PERIOD_LABEL_RE = re.compile(
     r"(?:第\s*)?(\d{1,2})\s*(?:[-~至、]\s*(\d{1,2}))?\s*(?:节|小节)?"
 )
 TIME_RANGE_RE = re.compile(
-    r"(\d{1,2})\s*[:：]\s*(\d{2})\s*[-~—至]\s*(\d{1,2})\s*[:：]\s*(\d{2})"
+    r"(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:[-~—～至到]|到)\s*(\d{1,2})\s*[:：]\s*(\d{2})"
 )
+# 还留着 HH:MM 就说明这一格是"时间"不是"节次"（教务系统两种写法都有）
+CLOCK_RE = re.compile(r"\d{1,2}\s*[:：]\s*\d{2}")
 # 格子里的周次："1-16周"、"1-16周(单)"、"第2-16周"、"1-16"、"1,3,5-7周"
 WEEKS_RE = re.compile(
     r"(?:第\s*)?(\d{1,2}(?:\s*[-~至]\s*\d{1,2})?(?:\s*[,，、]\s*\d{1,2}(?:\s*[-~至]\s*\d{1,2})?)*)\s*周"
@@ -230,6 +232,9 @@ def _times_of(text: str) -> tuple[str, str] | None:
 def _periods_of(text: str) -> tuple[int, int] | None:
     """从"1-2节" / "第3节" 里取节次；带时间区间时优先用节次。"""
     body = TIME_RANGE_RE.sub(" ", text or "")
+    if CLOCK_RE.search(body):
+        # "星期三 18:30 到 20:05" 这种只剩钟点：不是节次，别把 18 当成第 18 节
+        return None
     match = PERIOD_LABEL_RE.search(body)
     if not match:
         return None
