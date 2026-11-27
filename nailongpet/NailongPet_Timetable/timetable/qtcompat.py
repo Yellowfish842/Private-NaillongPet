@@ -42,6 +42,7 @@ QColor = QtGui.QColor
 QBrush = QtGui.QBrush
 QPen = QtGui.QPen
 QFont = QtGui.QFont
+QFontDatabase = QtGui.QFontDatabase
 QPixmap = QtGui.QPixmap
 QPainter = QtGui.QPainter
 QPainterPath = QtGui.QPainterPath
@@ -52,6 +53,7 @@ QDesktopServices = QtGui.QDesktopServices
 QKeySequence = QtGui.QKeySequence
 
 QApplication = QtWidgets.QApplication
+QGuiApplication = QtGui.QGuiApplication
 QWidget = QtWidgets.QWidget
 QDialog = QtWidgets.QDialog
 QFrame = QtWidgets.QFrame
@@ -90,6 +92,86 @@ QSplitter = QtWidgets.QSplitter
 QShortcut = getattr(QtWidgets, "QShortcut", None) or getattr(QtGui, "QShortcut", None)
 
 DIALOG_ACCEPTED = 1     # QDialog::Accepted，两个绑定都是这个值
+
+
+# ----------------------------------------------------------------------
+# 高分屏：Windows 125% / 150% 缩放时不要"放大一倍的位图"
+# ----------------------------------------------------------------------
+def enable_high_dpi() -> str:
+    """在 **QApplication 之前**调用：让 Qt 按真实缩放比渲染，而不是先画 100% 再被系统拉伸。
+
+    Windows 设成 125% 时，Qt 默认的取整策略会把比例四舍五入成 1.0，
+    窗口按 100% 画完交给 DWM 放大 1.25 倍——整屏文字都会糊。
+    PassThrough 保留 1.25，字体按真实像素渲染，边缘才干净。
+
+    返回实际生效的策略名（给日志/自检看）。
+    """
+    try:
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    except Exception:                    # noqa: BLE001
+        pass
+    policy = "default"
+    try:
+        rounding = Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(rounding)
+        policy = "PassThrough"
+    except Exception:                    # noqa: BLE001 - Qt < 5.14 没这个枚举
+        policy = "unavailable"
+    return policy
+
+
+# ----------------------------------------------------------------------
+# 界面字体：默认字体是 SimSun（宋体）时，小字号在屏幕上又细又糊
+# ----------------------------------------------------------------------
+# 优先级从高到低：Windows 的 UI 变体（有 ClearType 微调）→ 普通雅黑 → macOS → Linux
+UI_FONT_CANDIDATES = (
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei",
+)
+
+
+def pick_ui_family() -> str:
+    """挑一个本机确实装了的界面字体；都没有就返回空串（用系统默认）。"""
+    try:
+        families = set(QFontDatabase().families())
+    except Exception:                    # noqa: BLE001 - 没有字体库就退回默认
+        return ""
+    for name in UI_FONT_CANDIDATES:
+        if name in families:
+            return name
+    return ""
+
+
+def ui_font(pixel_size: int = 14, bold: bool = False) -> QFont:
+    """按**整数像素**造界面字体：整数尺寸 + 全像素 hinting，比 9pt 宋体清楚得多。"""
+    family = pick_ui_family()
+    font = QFont(family) if family else QFont()
+    font.setPixelSize(max(8, int(pixel_size)))
+    font.setBold(bool(bold))
+    try:
+        font.setHintingPreference(QFont.PreferFullHinting)
+    except Exception:                    # noqa: BLE001
+        pass
+    try:
+        font.setStyleStrategy(QFont.PreferAntialias)
+    except Exception:                    # noqa: BLE001
+        pass
+    return font
+
+
+def apply_ui_font(app, pixel_size: int = 14) -> QFont:
+    """把整个应用的默认字体换成界面字体（自定义绘制的控件也跟着变清楚）。"""
+    font = ui_font(pixel_size)
+    try:
+        app.setFont(font)
+    except Exception:                    # noqa: BLE001
+        pass
+    return font
 
 
 def exec_dialog(dialog) -> int:
@@ -139,6 +221,9 @@ __all__ = [
     "QColor",
     "QComboBox",
     "QDate",
+    "QFontDatabase",
+    "QGuiApplication",
+    "enable_high_dpi",
     "QDesktopServices",
     "QUrl",
     "QDateTime",

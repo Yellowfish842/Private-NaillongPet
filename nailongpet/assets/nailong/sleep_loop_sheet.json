@@ -1,0 +1,10 @@
+{
+  "frames": 22,
+  "fps": 10,
+  "frame_w": 256,
+  "frame_h": 256,
+  "cols": 10,
+  "rows": 3,
+  "seconds": 2.2,
+  "source": "MiniMax H3 sleep tail, ping-pong breathing loop"
+}

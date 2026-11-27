@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,8 @@ COURSES = [
     {"id": 103, "name": "Linear Algebra", "course_code": "MA102",
      "enrollment_state": "active"},
 ]
+
+RECENT_DUE = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 ASSIGNMENTS = {
     101: [
@@ -43,6 +46,8 @@ ASSIGNMENTS = {
          "grading_type": "not_graded", "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
         {"id": 9, "name": "Week 12 pre-lab", "due_at": "2030-02-01T23:59:00Z", "points_possible": 2,
          "unlock_at": "2030-01-01T00:00:00Z", "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
+        {"id": 10, "name": "Lab 8 - Recursion (late)", "due_at": RECENT_DUE, "points_possible": 2,
+         "submission_types": ["online_upload"], "submission": {"workflow_state": "unsubmitted"}},
     ],
     102: [
         {"id": 4, "name": "Problem set 3",

@@ -757,13 +757,15 @@ def sync_with_credentials(sid: str, password: str = "", remember: bool = False,
     if not _survival_available():
         raise CampusError("还没装 westlake-survival：pip install westlake-survival")
 
-    from westlake_survival import sso     # 用到才 import，没装时上面已经拦住了
-
     if not use_saved:
         sid = (sid or "").strip()
         if not sid or not password:
             raise CampusError("学号和密码都要填。已经保存过账号的话，可以点"
                               "「用本机已保存的账号直接同步」。")
+
+    from westlake_survival import sso     # 用到才 import，没装时上面已经拦住了
+
+    if not use_saved:
         sso.cred_set(sid, password)
         if remember:
             try:

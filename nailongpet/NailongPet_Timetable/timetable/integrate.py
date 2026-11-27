@@ -28,7 +28,9 @@ import sys
 import traceback
 from pathlib import Path
 
-from .qtcompat import QApplication, QObject, QTimer, Qt, exec_app, is_deleted
+from .qtcompat import (QApplication, QObject, QTimer, Qt, apply_ui_font,
+                       enable_high_dpi,
+                       exec_app, is_deleted)
 from .service import TimetableService
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -92,7 +94,8 @@ def find_pet_class():
 class TimetableIntegration(QObject):
     """持有当前面板实例，并负责把菜单点击接到面板上。"""
 
-    def __init__(self, pet, service: TimetableService, parent=None, announce: bool = True):
+    def __init__(self, pet, service: TimetableService, parent=None, announce: bool = True,
+                 auto_attach: bool = True):
         super().__init__(parent if isinstance(parent, QObject) else None)
         self.pet = pet
         self.service = service
@@ -100,7 +103,11 @@ class TimetableIntegration(QObject):
         self.mode = "none"
         self._previous_handler = None
         self._wrapped = False
-        self.attach()
+        # 统一入口可以自己分流菜单，这时只复用面板生命周期，不抢宿主接口。
+        if auto_attach:
+            self.attach()
+        else:
+            self.mode = "detached"
         if announce:
             QTimer.singleShot(1800, self._announce)
 
@@ -264,10 +271,9 @@ def main(argv: list[str] | None = None) -> int:
     # 新版桌宠的对话模块用 QtWebEngine 渲染公式，它要求这个属性在
     # QApplication 之前设好，否则 PetWindow 一 import 就报
     # "Qt WebEngine seems to be initialized from a plugin"。
-    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    enable_high_dpi()
     app = QApplication([sys.argv[0], *(argv or [])])
+    apply_ui_font(app)
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
 

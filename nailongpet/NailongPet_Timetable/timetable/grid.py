@@ -20,11 +20,13 @@ from .model import Board, Session, parse_hhmm
 from .qtcompat import (
     QColor,
     QFont,
+    ui_font,
     QFontMetrics,
     QPainter,
     QPainterPath,
     QPen,
     QPoint,
+    QRect,
     QRectF,
     QSize,
     QSizePolicy,
@@ -48,8 +50,49 @@ NOW_LINE = "#d9534f"
 
 TIME_W = 84          # 兜底宽度：真实宽度在 __init__ 里按字体量，见 _measure_time_gutter
 TIME_PAD = 16        # 时间栏里文字左右留白之和（左边 4 + 右边 8 + 余量 4）
-TIME_FONT_PT = 7.5   # 时间那两行小字的字号
-PERIOD_FONT_PT = 8.5  # 「第 N 节」的字号
+
+# 字号统一用**整数像素**：以前是 7.5pt / 8.5pt，换算出来是 10px/11.3px 这种小数，
+# 字体引擎要么做半像素缩放、要么走灰度抗锯齿，字就发虚。整数 px + 全像素对齐后，
+# 笔画会落在整像素上，边缘干净很多。
+TIME_FONT_PX = 12     # 时间那两行小字（08:00 / 09:40）
+PERIOD_FONT_PX = 13   # 「第 N 节」
+HEADER_FONT_PX = 14   # 星期几
+HEADER_SMALL_PX = 12  # 表头里的日期
+EMPTY_FONT_PX = 15    # 空课表的提示
+CARD_TITLE_PX = 14    # 课程名
+CARD_SMALL_PX = 12    # 教室 / 节次 / 「进行中」
+GRID_FONT_PX = 13     # 网格的基础字体（crisp_font 在它基础上改字号）
+
+# 旧名字留着，外部脚本可能还在 import（gui_check 就用到）
+TIME_FONT_PT = TIME_FONT_PX / 1.333
+PERIOD_FONT_PT = PERIOD_FONT_PX / 1.333
+
+
+def _sharpen(font):
+    """让字形尽量落在整像素上：全像素 hinting + 抗锯齿。"""
+    try:
+        font.setHintingPreference(QFont.PreferFullHinting)
+    except Exception:                    # noqa: BLE001 - 老 Qt 没有这个枚举
+        pass
+    try:
+        font.setStyleStrategy(QFont.PreferAntialias)
+    except Exception:                    # noqa: BLE001
+        pass
+    return font
+
+
+def _int_rect(x, y, width, height) -> QRect:
+    """把浮点矩形落到整像素上：文字从左/上整数边界开始画，笔画才不会糊。"""
+    return QRect(int(round(x)), int(round(y)), max(1, int(round(width))),
+                 max(1, int(round(height))))
+
+
+def crisp_font(base, pixel_size, bold=False):
+    """按**像素**字号造字体：整数 + 全 hinting，比 setPointSizeF(7.5) 清楚得多。"""
+    font = QFont(base)
+    font.setPixelSize(max(6, int(pixel_size)))
+    font.setBold(bool(bold))
+    return _sharpen(font)
 HEADER_H = 48
 MIN_ROW_H = 44
 MIN_COL_W = 92
@@ -65,6 +108,8 @@ class WeekGrid(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # 字体必须先定下来：时间栏宽度是"按最终字体量出来的"，量完再改字体就会偏窄
+        self.setFont(ui_font(GRID_FONT_PX))
         self.board: Board | None = None
         self.week = 1
         self.show_weekend = True
@@ -83,11 +128,8 @@ class WeekGrid(QWidget):
         之前写死 68px，而 7.5pt 下「08:00-09:40」就有 77px，
         右对齐的文字会从**左边**溢出被裁掉——正好是用户看到的"左侧时间显示不全"。
         """
-        small = QFont(self.font())
-        small.setPointSizeF(TIME_FONT_PT)
-        bold = QFont(self.font())
-        bold.setBold(True)
-        bold.setPointSizeF(PERIOD_FONT_PT)
+        small = crisp_font(self.font(), TIME_FONT_PX)
+        bold = crisp_font(self.font(), PERIOD_FONT_PX, bold=True)
         widest = max(
             QFontMetrics(small).horizontalAdvance("00:00-00:00"),
             QFontMetrics(bold).horizontalAdvance("第 00 节"),
@@ -218,9 +260,7 @@ class WeekGrid(QWidget):
 
     def _draw_empty(self, painter: QPainter) -> None:
         painter.setPen(QColor(MUTED))
-        font = QFont(self.font())
-        font.setPointSizeF(11)
-        painter.setFont(font)
+        painter.setFont(crisp_font(self.font(), EMPTY_FONT_PX))
         painter.drawText(
             self.rect(),
             int(Qt.AlignCenter),
@@ -229,11 +269,8 @@ class WeekGrid(QWidget):
 
     def _draw_header(self, painter: QPainter, days: list[date], col_w: float,
                      today: date, current_week: int) -> None:
-        bold = QFont(self.font())
-        bold.setBold(True)
-        bold.setPointSizeF(9.5)
-        small = QFont(self.font())
-        small.setPointSizeF(8.5)
+        bold = crisp_font(self.font(), HEADER_FONT_PX, bold=True)
+        small = crisp_font(self.font(), HEADER_SMALL_PX)
 
         for index, day in enumerate(days):
             x = self.time_w + index * col_w
@@ -252,14 +289,14 @@ class WeekGrid(QWidget):
 
             painter.setFont(bold)
             painter.drawText(
-                QRectF(center.left(), 8, center.width(), 22),
+                _int_rect(center.left(), 8, center.width(), 22),
                 int(Qt.AlignHCenter | Qt.AlignVCenter),
                 wk.weekday_name(day.isoweekday()),
             )
             painter.setPen(QColor(TODAY_ACCENT) if is_today else QColor(MUTED))
             painter.setFont(small)
             painter.drawText(
-                QRectF(center.left(), 30, center.width(), 16),
+                _int_rect(center.left(), 30, center.width(), 16),
                 int(Qt.AlignHCenter | Qt.AlignVCenter),
                 "{0:02d}-{1:02d}".format(day.month, day.day),
             )
@@ -267,11 +304,8 @@ class WeekGrid(QWidget):
     def _draw_period_label(self, painter: QPainter, row: int, top: float, row_h: float) -> None:
         assert self.board is not None
         start, end = self.board.periods[row - 1]
-        bold = QFont(self.font())
-        bold.setBold(True)
-        bold.setPointSizeF(PERIOD_FONT_PT)
-        small = QFont(self.font())
-        small.setPointSizeF(TIME_FONT_PT)
+        bold = crisp_font(self.font(), PERIOD_FONT_PX, bold=True)
+        small = crisp_font(self.font(), TIME_FONT_PX)
 
         # 左边留 4px、右边留 8px 给分隔线；宽度按 self.time_w 算，字体再宽也不会被切
         left = 4.0
@@ -281,7 +315,7 @@ class WeekGrid(QWidget):
         painter.setFont(bold)
         painter.setPen(QColor(TEXT))
         painter.drawText(
-            QRectF(left, top + 3, width, 15),
+            _int_rect(left, top + 3, width, 16),
             align,
             QFontMetrics(bold).elidedText(
                 "第 {0} 节".format(row), Qt.ElideRight, int(width)),
@@ -289,11 +323,11 @@ class WeekGrid(QWidget):
         painter.setFont(small)
         painter.setPen(QColor(MUTED))
         if row_h >= 50:
-            painter.drawText(QRectF(left, top + 18, width, 14), align, start)
-            painter.drawText(QRectF(left, top + 30, width, 14), align, end)
+            painter.drawText(_int_rect(left, top + 19, width, 15), align, start)
+            painter.drawText(_int_rect(left, top + 33, width, 15), align, end)
         else:
             painter.drawText(
-                QRectF(left, top + 17, width, 14),
+                _int_rect(left, top + 18, width, 15),
                 align,
                 QFontMetrics(small).elidedText(
                     "{0}-{1}".format(start, end), Qt.ElideLeft, int(width)),
@@ -360,11 +394,8 @@ class WeekGrid(QWidget):
 
         inner_left = rect.left() + 10
         inner_width = max(10.0, rect.width() - 16)
-        title_font = QFont(self.font())
-        title_font.setBold(True)
-        title_font.setPointSizeF(9.5)
-        small_font = QFont(self.font())
-        small_font.setPointSizeF(8.0)
+        title_font = crisp_font(self.font(), CARD_TITLE_PX, bold=True)
+        small_font = crisp_font(self.font(), CARD_SMALL_PX)
 
         metrics = QFontMetrics(title_font)
         title = metrics.elidedText(self.board.course_name(session), Qt.ElideRight, int(inner_width))
@@ -374,7 +405,7 @@ class WeekGrid(QWidget):
         painter.setFont(title_font)
         painter.setPen(QColor("#2f271d"))
         painter.drawText(
-            QRectF(inner_left, rect.top() + 4, inner_width, 18),
+            _int_rect(inner_left, rect.top() + 4, inner_width, 19),
             int(Qt.AlignLeft | Qt.AlignVCenter),
             title,
         )
@@ -387,7 +418,7 @@ class WeekGrid(QWidget):
                 painter.setPen(QColor(MUTED))
                 room_metrics = QFontMetrics(small_font)
                 painter.drawText(
-                    QRectF(inner_left, y, inner_width, 15),
+                    _int_rect(inner_left, y, inner_width, 16),
                     int(Qt.AlignLeft | Qt.AlignVCenter),
                     room_metrics.elidedText(room, Qt.ElideRight, int(inner_width)),
                 )
@@ -396,7 +427,7 @@ class WeekGrid(QWidget):
             painter.setFont(small_font)
             painter.setPen(QColor(accent))
             painter.drawText(
-                QRectF(inner_left, y, inner_width, 15),
+                _int_rect(inner_left, y, inner_width, 16),
                 int(Qt.AlignLeft | Qt.AlignVCenter),
                 self.board.period_text(session),
             )
@@ -405,7 +436,7 @@ class WeekGrid(QWidget):
             painter.setFont(small_font)
             painter.setPen(QColor("#ffffff"))
             painter.setBrush(accent)
-            chip = QRectF(rect.right() - 52, rect.bottom() - 20, 46, 16)
+            chip = _int_rect(rect.right() - 54, rect.bottom() - 21, 48, 17)
             painter.drawRoundedRect(chip, 8, 8)
             painter.drawText(chip, int(Qt.AlignCenter), "进行中")
         painter.restore()
