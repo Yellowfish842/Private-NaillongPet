@@ -9,6 +9,12 @@ __pycache__/
 canvas_cache.db
 *.log
 
+# ---- 便携版分发包（424MB 内置运行时，体积远超 GitHub 限制，按需另行分发）----
+/NailongPet-Portable/
+
+# ---- 网页版临时构建 ----
+desktop-pet-site/.tmp/
+
 # ---- 桌宠首次运行自动生成的本地配置 ----
 /pet_config.json
 /nailongpet/pet_config.json

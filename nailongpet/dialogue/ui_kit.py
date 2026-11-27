@@ -1,23 +1,80 @@
-"""共享 UI 基建：奶龙风格的窗口样式、可拖动的自定义标题栏。"""
-from PyQt5.QtCore import Qt, QPoint
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton
+"""共享 UI 基建：奶龙设计系统、可拖动的自定义标题栏、tooltip 延迟。
 
-# 统一的奶龙配色（和气泡、菜单一致）
+设计系统的三个入口：
+    QSS / apply_nailong_style(widget)   全局样式（配色、圆角、字体、控件态）
+    polish_window 淡入                  窗口 show 时自动 120ms 淡入（无需调用）
+    TitleBar                            无边框窗口的可拖动标题栏
+
+v2 视觉升级要点（2026-11）：
+    1. 根窗口统一奶白渐变 + 金色描边 + 圆角（此前 QWidget#nailongRoot 是
+       死规则——没有任何窗口设置过该 objectName，窗口一直是系统灰底）。
+       apply_nailong_style 现在会给顶层窗口自动设置 objectName 和
+       WA_TranslucentBackground，圆角才能真正透出透明角。
+    2. 字体栈显式声明 PingFang SC（macOS）/ 雅黑（Windows），不再依赖
+       系统默认字体。
+    3. 输入框、按钮、下拉、滚动条、复选框、tooltip、菜单全套控件态统一。
+
+tooltip 方案（2026-11-25 定稿）：纯原生触发链 + NailongTooltipStyle
+把唤起延迟调到 1.5s。此前试过的自研 TooltipHub（应用级 eventFilter
+驱动 QToolTip）已移除——用户拍板「原来的悬停挺好的，改回上一版」。
+"""
+from PyQt5.QtCore import Qt, QEvent, QObject, QPropertyAnimation, \
+    QEasingCurve
+from PyQt5.QtGui import QPainter, QLinearGradient, QColor, QPen, QBrush
+from PyQt5.QtWidgets import (
+    QWidget, QHBoxLayout, QLabel, QPushButton, QProxyStyle, QStyle)
+
+# ============================================================================
+# 设计令牌（代码里需要取色时用这些常量，QSS 中已写死同值）
+# ============================================================================
+INK        = "#4a3b22"    # 正文·深咖
+INK_TITLE  = "#8a5a12"    # 标题·焦糖
+INK_HINT   = "#b08d4f"    # 提示·浅棕
+PAPER      = "#fffef8"    # 窗口纸面·奶白
+PAPER_2    = "#fff3cf"    # 窗口纸面·奶油黄（渐变末端）
+CARD       = "#ffffff"    # 卡片·纯白
+GOLD       = "#f7c948"    # 主金色（按钮渐变深端）
+GOLD_HI    = "#ffe08a"    # 主金色（按钮渐变亮端）
+GOLD_DEEP  = "#e0b53f"    # 金·描边
+GOLD_LINE  = "#ecd9a0"    # 金·细线（输入框/分隔线）
+GOLD_FILL  = "#ffe9a8"    # 金·选中底
+DANGER     = "#c0392b"    # 错误红
+
+import sys as _sys
+
+# 按平台选字体栈：只列当前系统真实存在的字体，避免 Qt 每次启动为缺失
+# 字体做别名扫描（macOS 上没有 "Microsoft YaHei UI"，反之 Windows 没有苹方）。
+if _sys.platform == "darwin":
+    FONT_STACK = '"PingFang SC","Hiragino Sans GB"'
+elif _sys.platform == "win32":
+    FONT_STACK = '"Microsoft YaHei UI","PingFang SC"'
+else:
+    FONT_STACK = '"Noto Sans CJK SC","WenQuanYi Zen Hei"'
+
+# ============================================================================
+# 全局样式表
+# ============================================================================
 QSS = """
+/* ---- 根窗口：奶白渐变 + 金描边 + 圆角（objectName 由 apply 统一设置）---- */
 QWidget#nailongRoot {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                 stop:0 #fffef8, stop:1 #fff3cf);
-    border: 2px solid #e8c96a;
-    border-radius: 14px;
+    border: 1px solid #e8c96a;
+    border-radius: 12px;
 }
-QLabel { color: #4a3b22; font-size: 13px; }
-QLabel[role="title"] { font-size: 14px; font-weight: bold; color: #8a5a12; }
+/* ---- 全局字体 ---- */
+QWidget { font-family: %(FONT_STACK)s; }
+
+QLabel { color: #4a3b22; font-size: 13px; background: transparent; }
+QLabel[role="title"] { font-size: 15px; font-weight: 600; color: #8a5a12; }
 QLabel[role="hint"]  { color: #b08d4f; font-size: 11px; }
+
+/* ---- 输入类：白底圆角，聚焦金描边 ---- */
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {
     background: #ffffff;
-    border: 1px solid #e3cf95;
-    border-radius: 8px;
-    padding: 5px 8px;
+    border: 1px solid #e8dcb8;
+    border-radius: 10px;
+    padding: 5px 10px;
     color: #4a3b22;
     font-size: 13px;
     selection-background-color: #ffe9a8;
@@ -26,40 +83,193 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
 QSpinBox:focus, QComboBox:focus {
     border: 1px solid #f0b429;
+    background: #fffdf4;
 }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox QAbstractItemView {
+    background: #fffdf5;
+    border: 1px solid #e8c96a;
+    border-radius: 8px;
+    selection-background-color: #ffe9a8;
+    selection-color: #4a3b22;
+    outline: none;
+}
+
+/* ---- 按钮：金色渐变胶囊，悬停提亮，按下加深 ---- */
 QPushButton {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                 stop:0 #ffe08a, stop:1 #f7c948);
     color: #6b4a00;
     border: 1px solid #e0b53f;
-    border-radius: 9px;
+    border-radius: 10px;
     padding: 6px 18px;
     font-size: 13px;
-    font-weight: bold;
+    font-weight: 600;
 }
-QPushButton:hover { background: #ffdf7e; }
+QPushButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 #ffdf7e, stop:1 #ffd45e);
+    border-color: #d9a92e;
+}
 QPushButton:pressed { background: #f2bd3c; }
-QPushButton:disabled { background: #f4ead0; color: #b7a987; }
+QPushButton:disabled { background: #f4ead0; color: #b7a987; border-color: #e6d9b4; }
 QPushButton[role="ghost"] {
     background: #fffdf5; color: #8a5a12; font-weight: normal;
     border: 1px solid #e8c96a;
 }
-QSlider::groove:horizontal {
-    height: 6px; background: #f1e2b6; border-radius: 3px;
+QPushButton[role="ghost"]:hover { background: #fff3cf; }
+QPushButton[role="ghost"]:pressed { background: #ffe9a8; }
+
+/* ---- 标题栏：底部金色发丝线 + 幽灵关闭按钮 ---- */
+QWidget#titlebar { border-bottom: 1px solid #47e0b53f; }
+TitleBar QPushButton {
+    background: transparent; border: none; border-radius: 14px;
+    color: #b08d4f; font-size: 15px; font-weight: normal; padding: 0;
 }
-QSlider::sub-page:horizontal { background: #f7c948; border-radius: 3px; }
+TitleBar QPushButton:hover { background: #ffe9a8; color: #8a5a12; }
+
+/* ---- 滑杆 ---- */
+QSlider::groove:horizontal { height: 6px; background: #f1e2b6; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ffd45e, stop:1 #f7c948); border-radius: 3px; }
 QSlider::handle:horizontal {
     width: 16px; height: 16px; margin: -6px 0;
-    border-radius: 8px; background: #ffdf7e; border: 2px solid #e0a92f;
+    border-radius: 8px; background: #fffdf5; border: 2px solid #e0a92f;
 }
-QTextBrowser {
-    background: transparent; border: none;
+QSlider::handle:horizontal:hover { background: #ffe9a8; }
+
+/* ---- 滚动条：细圆角，悬停加深 ---- */
+QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
+QScrollBar::handle:vertical { background: #e3d3a4; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #d4bd7f; }
+QScrollBar:horizontal { background: transparent; height: 8px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #e3d3a4; border-radius: 4px; min-width: 30px; }
+QScrollBar::handle:horizontal:hover { background: #d4bd7f; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* ---- 复选框 ---- */
+QCheckBox { color: #4a3b22; font-size: 13px; spacing: 7px; }
+QCheckBox::indicator {
+    width: 16px; height: 16px; border-radius: 5px;
+    border: 1px solid #d8c68e; background: #ffffff;
 }
+QCheckBox::indicator:hover { border-color: #e0a92f; }
+QCheckBox::indicator:checked {
+    background: #f7c948; border-color: #e0a92f;
+    image: none;
+}
+
+/* ---- tooltip ---- */
+QToolTip {
+    background: #fffdf5; color: #6b4a00;
+    border: 1px solid #e8c96a; border-radius: 6px;
+    padding: 5px 10px; font-size: 12px;
+}
+
+/* ---- 窗口内菜单 ---- */
+QMenu {
+    background: #fffdf5;
+    border: 1px solid #e3c878;
+    border-radius: 10px;
+    padding: 6px;
+}
+QMenu::item { padding: 7px 26px 7px 12px; border-radius: 7px; color: #4a3212; font-size: 13px; }
+QMenu::item:selected { background: #ffe9a8; }
+QMenu::item:pressed { background: #f7c948; }
+QMenu::separator { height: 1px; background: #f0e2b6; margin: 5px 10px; }
+
+QTextBrowser { background: transparent; border: none; }
 """
+QSS = QSS % {"FONT_STACK": FONT_STACK}
+
+
+# ============================================================================
+# 根窗口背景板：QPainter 自绘渐变纸面 + 金描边 + 圆角
+# 不走 QSS 背景 —— 半透明顶层窗口的 QSS 背景在部分平台/离屏抓图下不渲染，
+# QPainter 自绘（和桌宠、气泡同一套路）在任何平台都稳定。
+# ============================================================================
+class _RootBackdrop(QWidget):
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        grad = QLinearGradient(0, 0, 0, self.height())
+        grad.setColorAt(0.0, QColor(PAPER))
+        grad.setColorAt(1.0, QColor(PAPER_2))
+        p.setPen(QPen(QColor("#e8c96a"), 1))
+        p.setBrush(QBrush(grad))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 12, 12)
+
+
+# ============================================================================
+# 窗口淡入（show 时自动播放，无需调用方操心）
+# ============================================================================
+class _WindowPolisher(QObject):
+    """挂在顶层窗口上：每次 show 播放 120ms 淡入；resize 时同步背景板尺寸。"""
+
+    def __init__(self, widget, backdrop):
+        super().__init__(widget)
+        self._widget = widget
+        self._backdrop = backdrop
+        self._anim = None
+
+    def eventFilter(self, obj, event):
+        if obj is not self._widget:
+            return False
+        if event.type() == QEvent.Show:
+            self._fade()
+        elif event.type() == QEvent.Resize and self._backdrop is not None:
+            self._backdrop.setGeometry(self._widget.rect())
+        return False
+
+    def _fade(self):
+        w = self._widget
+        if self._anim is not None:
+            try:
+                self._anim.stop()   # 上一段淡入还在播：先停，避免两个动画打架
+            except RuntimeError:
+                pass                # 旧动画已被 DeleteWhenStopped 回收
+        self._anim = QPropertyAnimation(w, b"windowOpacity", w)
+        self._anim.setDuration(120)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.start(QPropertyAnimation.DeleteWhenStopped)
 
 
 def apply_nailong_style(widget):
+    """应用奶龙设计系统。
+
+    顶层窗口会额外获得：
+      - _RootBackdrop 背景板（渐变纸面 + 金描边 + 12px 圆角，随窗口 resize）
+      - WA_TranslucentBackground（让圆角外的四角真正透明）
+      - show 时 120ms 淡入
+    非顶层控件只应用样式表，行为不变。
+    """
+    backdrop = None
+    if widget.isWindow():
+        widget.setObjectName("nailongRoot")
+        widget.setAttribute(Qt.WA_TranslucentBackground, True)
+        backdrop = _RootBackdrop(widget)
+        backdrop.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        backdrop.lower()
+        widget._ui_kit_backdrop = backdrop
+        polisher = _WindowPolisher(widget, backdrop)
+        widget.installEventFilter(polisher)
+        # 保住 Python 引用：eventFilter 挂在 widget 上但 polisher 的父对象也是
+        # widget，C++ 侧生命周期已绑定；这里再存一个属性防 PyQt 侧提前回收。
+        widget._ui_kit_polisher = polisher
     widget.setStyleSheet(QSS)
+
+
+class NailongTooltipStyle(QProxyStyle):
+    """原生 tooltip 唤起延迟 1.5s（上一版悬停简介方案，用户拍板保留）。"""
+
+    WAKE_UP_MS = 1500
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.SH_ToolTip_WakeUpDelay:
+            return self.WAKE_UP_MS
+        return super().styleHint(hint, option, widget, returnData)
 
 
 class TitleBar(QWidget):
@@ -67,6 +277,7 @@ class TitleBar(QWidget):
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
+        self.setObjectName("titlebar")
         self._drag_offset = None
         self.setFixedHeight(42)
         lay = QHBoxLayout(self)

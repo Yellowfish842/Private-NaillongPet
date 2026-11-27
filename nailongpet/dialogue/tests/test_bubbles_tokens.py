@@ -1,0 +1,232 @@
+"""聊天气泡与 token 消耗测试：估算、usage 捕获、气泡 HTML、头像资源。
+
+运行：
+    QT_QPA_PLATFORM=offscreen python -m unittest nailongpet.dialogue.tests.test_bubbles_tokens -v
+"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+
+from PyQt5.QtWidgets import QApplication
+
+from nailongpet.dialogue import ai_config
+from nailongpet.dialogue import chat_window as cw
+from nailongpet.dialogue.ai_client import _RoundState, _merge_usage, ChatClient
+from nailongpet.dialogue.chat_window import (ChatWindow, _estimate_tokens,
+                                             _usage_to_tokens)
+
+FAKE_CFG = {"remember": True, "persona_prompt": "你是奶龙",
+            "history_limit": 20, "api_key": "sk-test"}
+
+
+class EstimateTests(unittest.TestCase):
+    def test_estimate_tokens(self):
+        self.assertEqual(_estimate_tokens(""), 1)
+        self.assertEqual(_estimate_tokens("abcd"), 1)      # 4 * 0.25
+        self.assertEqual(_estimate_tokens("十十个字十十个字十十"), 6)  # 10 字 * 0.6
+
+    def test_usage_to_tokens_prefers_usage(self):
+        t = _usage_to_tokens({"prompt_tokens": 10, "completion_tokens": 20,
+                              "total_tokens": 30}, "回复")
+        self.assertEqual(t, {"prompt": 10, "completion": 20, "total": 30,
+                             "estimated": False})
+
+    def test_usage_to_tokens_sums_when_total_missing(self):
+        t = _usage_to_tokens({"prompt_tokens": 4, "completion_tokens": 6},
+                             "回复")
+        self.assertEqual(t["total"], 10)
+        self.assertFalse(t["estimated"])
+
+    def test_usage_to_tokens_estimates_without_usage(self):
+        t = _usage_to_tokens(None, "你好")
+        self.assertTrue(t["estimated"])
+        self.assertEqual(t["total"], t["completion"])
+        self.assertGreater(t["total"], 0)
+
+
+class UsageCaptureTests(unittest.TestCase):
+    def test_round_state_captures_usage(self):
+        import json as _json
+        st = _RoundState()
+        st.feed_payload(_json.dumps(
+            {"choices": [{"delta": {"content": "你"}}]}))
+        self.assertIsNone(st.usage)
+        st.feed_payload(_json.dumps({
+            "choices": [{"delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 7,
+                      "total_tokens": 12}}))
+        self.assertEqual(st.usage["total_tokens"], 12)
+        ev = st.finish_event()
+        self.assertEqual(ev["usage"]["completion_tokens"], 7)
+
+    def test_merge_usage_accumulates(self):
+        acc = _merge_usage(None, {"prompt_tokens": 1, "completion_tokens": 2,
+                                  "total_tokens": 3})
+        acc = _merge_usage(acc, {"prompt_tokens": 10, "completion_tokens": 20,
+                                 "total_tokens": 30})
+        self.assertEqual(acc, {"prompt_tokens": 11, "completion_tokens": 22,
+                               "total_tokens": 33})
+        self.assertIsNone(_merge_usage(None, None))
+
+    def test_chatclient_has_usage_attr(self):
+        c = ChatClient({"api_key": "k"}, [], "hi")
+        self.assertIsNone(c.usage)
+
+
+class PlainMessagesTests(unittest.TestCase):
+    def test_tokens_survive_plain_messages(self):
+        msgs = [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "答",
+                 "tokens": {"prompt": 1, "completion": 2, "total": 3,
+                            "estimated": False}}]
+        plain = cw._plain_messages(msgs)
+        self.assertEqual(plain[1]["tokens"]["total"], 3)
+        self.assertNotIn("tokens", plain[0])
+        plain2 = cw._plain_messages([{"role": "assistant", "content": "x"}])
+        self.assertNotIn("tokens", plain2[0])
+
+
+class BubbleHtmlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls._orig = (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+                     ai_config.load_config)
+        cw._HISTORY_PATH = cls.tmp / "chat_history.json"
+        cw._SESSIONS_PATH = cls.tmp / "chat_sessions.json"
+        cw._SESSIONS_DIR = cls.tmp / "sessions_arch"
+        ai_config.load_config = lambda: dict(FAKE_CFG)
+
+    @classmethod
+    def tearDownClass(cls):
+        (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+         ai_config.load_config) = cls._orig
+
+    def setUp(self):
+        cw._history_clear()
+        if cw._SESSIONS_PATH.exists():
+            cw._SESSIONS_PATH.unlink()
+
+    def _win(self):
+        win = ChatWindow()
+        win._cfg = dict(FAKE_CFG)
+        return win
+
+    def test_user_bubble_right_aligned_card(self):
+        """用户消息=浅蓝卡片容器且靠右（发送者行同侧）。"""
+        win = self._win()
+        html = win._bubble_html("user", "你好")
+        self.assertIn('align="right"', html)              # 卡片与名字行靠右
+        self.assertIn('bgcolor="#f0f6fd"', html)          # 浅蓝卡片
+        self.assertIn('bordercolor="#d8e4f2"', html)
+        self.assertIn("我", html)
+        self.assertNotIn("&nbsp;&nbsp;&nbsp;&nbsp;", html)  # 旧空白占位已移除
+        self.assertNotIn("🐲", html)
+        win.close()
+
+    def test_assistant_bubble_avatar_and_color(self):
+        win = self._win()
+        html = win._bubble_html("assistant", "你好呀")
+        self.assertIn('src="nailong-avatar"', html)
+        # 完成消息 = 豆包式白色卡片容器（单格表格）
+        self.assertIn('bgcolor="#ffffff"', html)
+        self.assertIn('bordercolor="#e7e3d8"', html)
+        self.assertNotIn("🐲", html)
+        win.close()
+
+    def test_assistant_pending_and_error_keep_span_bubble(self):
+        """流式/错误消息保持色块气泡（流式受位置追踪限制，不能包表格）。"""
+        win = self._win()
+        pending_html = win._bubble_html("assistant", "正在想", pending=True)
+        self.assertIn("background-color:#fdf6e0", pending_html)
+        self.assertNotIn("<table", pending_html)
+        error_html = win._bubble_html("assistant", "出错啦", error=True)
+        self.assertIn("background-color:#fdecec", error_html)
+        win.close()
+
+    def test_assistant_bubble_left_user_right(self):
+        """奶龙卡片靠左（无 align），我的卡片靠右——两侧分立。"""
+        win = self._win()
+        ai_html = win._bubble_html("assistant", "答")
+        my_html = win._bubble_html("user", "问")
+        self.assertNotIn('align="right"', ai_html.split("奶龙")[0])
+        self.assertTrue(my_html.count('align="right"') >= 2)  # 名字行+卡片
+        win.close()
+
+    def test_code_block_gray_with_language_and_copy(self):
+        """代码块：灰底 + 语言标签 + 复制链接，代码登记进 _code_blocks。"""
+        from PyQt5.QtCore import QUrl
+        win = self._win()
+        text = "看代码：\n```python\nprint(1)\nprint(2)\n```\n完毕"
+        html = win._bubble_html("assistant", text, message_id="mid1")
+        self.assertIn('bgcolor="#f6f8fa"', html)             # 灰底代码表格
+        self.assertIn("python", html)                        # 语言标签
+        self.assertIn('href="copy:mid1:0"', html)            # 复制链接
+        self.assertIn("复制代码", html)
+        self.assertEqual(win._code_blocks.get("mid1"), ["print(1)\nprint(2)"])
+        # 点击复制链接 → 剪贴板获得代码文本
+        win._on_anchor_clicked(QUrl("copy:mid1:0"))
+        self.assertEqual(QApplication.clipboard().text(), "print(1)\nprint(2)")
+        win.close()
+
+    def test_code_block_without_id_no_copy_link(self):
+        """无 message_id（欢迎语等）：代码块仍灰底，但无复制链接。"""
+        win = self._win()
+        html = win._bubble_html("assistant", "```js\nvar a=1\n```")
+        self.assertIn('bgcolor="#f6f8fa"', html)
+        self.assertNotIn('href="copy:', html)
+        win.close()
+
+    def test_code_block_wraps_in_table_no_pre(self):
+        """代码块用表格承载（td 内折行），不再用会溢出的 <pre>。"""
+        win = self._win()
+        long_code = "x = " + " + ".join(["a%d" % k for k in range(40)])
+        html = win._bubble_html(
+            "assistant", "```\n%s\n```" % long_code, message_id="mid9")
+        self.assertNotIn("<pre", html)
+        self.assertIn('bgcolor="#f6f8fa"', html)
+        self.assertEqual(win._code_blocks.get("mid9"), [long_code])
+        win.close()
+
+    def test_token_line_shown(self):
+        win = self._win()
+        html = win._bubble_html(
+            "assistant", "你好呀",
+            tokens={"prompt": 10, "completion": 20, "total": 30,
+                    "estimated": False})
+        self.assertIn("⚡ 本次消耗 30 tokens（提问 10 + 回复 20）", html)
+        win.close()
+
+    def test_token_line_estimated(self):
+        win = self._win()
+        html = win._bubble_html(
+            "assistant", "你好呀",
+            tokens={"prompt": 0, "completion": 5, "total": 5,
+                    "estimated": True})
+        self.assertIn("⚡ 本次回复约消耗 5 tokens", html)
+        win.close()
+
+    def test_token_line_hidden_without_tokens(self):
+        win = self._win()
+        html = win._bubble_html("assistant", "你好呀")
+        self.assertNotIn("⚡", html)
+        win.close()
+
+    def test_avatar_resource_registered(self):
+        win = self._win()
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QTextDocument
+        res = win._view.document().resource(
+            QTextDocument.ImageResource, QUrl("nailong-avatar"))
+        self.assertFalse(res.isNull())
+        win.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

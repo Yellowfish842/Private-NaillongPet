@@ -10,6 +10,17 @@ from PyQt5 import sip
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QApplication, QMessageBox, QInputDialog
 
+# QtWebEngineWidgets 必须在 QApplication 创建之前完成首次导入（Qt 官方要求）。
+# 聊天窗口是懒加载的（pet_window._ensure_chat 在点开"对话"菜单时才 import
+# dialogue），那时 QApplication 早已存在，math_render 顶层的 WebEngine 导入
+# 会失败，公式渲染会静默退化为纯文本。这里提前导入一次进入 sys.modules，
+# 之后任何时点的懒加载都安全；main() 里的 AA_ShareOpenGLContexts 再兜底
+# 其他导入顺序。未安装 PyQtWebEngine 时跳过（聊天公式回退纯文本）。
+try:
+    from PyQt5 import QtWebEngineWidgets  # noqa: F401
+except ImportError:
+    pass
+
 from .desktop.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
 
@@ -147,9 +158,15 @@ def main(argv=None):
 
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    # 兜底：即使 WebEngine 在创建 QApplication 之后才被懒加载导入，
+    # 只要该属性在创建前设置，PyQt5 就允许补导入（ Qt 官方提供的开关）。
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication([sys.argv[0]])
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
+    # 悬停简介：原生 tooltip 触发链，唤起延迟调到 1.5s（上一版方案）
+    from .dialogue.ui_kit import NailongTooltipStyle
+    app.setStyle(NailongTooltipStyle())
 
     service = None
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None

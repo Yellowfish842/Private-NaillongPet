@@ -1,0 +1,76 @@
+#!/bin/bash
+# 奶龙桌宠无终端启动器（双击 奶龙桌宠.app 即启动，不弹终端窗口）。
+# 逻辑复刻自 启动奶龙.command（原文件保留，两种方式均可用）：
+#   1) 查找带 PyQt5/QtWebEngine/requests 的 Python 解释器；
+#   2) 调用 nailongpet/launch.py 后台模式（自管日志与 ping/stop）。
+# .app 由 launchd 启动、不经过 Terminal，因此全程无终端页面。
+#
+# 诊断说明：Finder/launchd 启动时 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，
+# `command -v python3` 只能找到系统自带 Python（无 PyQt5）。因此候选全部使用
+# 绝对路径，并把每次尝试写入诊断日志，失败弹窗会提示日志位置。
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_ROOT="$(cd "$SELF_DIR/../../.." && pwd)"
+if [ ! -f "$APP_ROOT/nailongpet/launch.py" ]; then
+  APP_ROOT="/Users/wangjiazhiqiye/Desktop/Private-NaillongPet"
+fi
+
+LOG_DIR="$HOME/Library/Application Support/NailongPet"
+LOG_FILE="$LOG_DIR/launcher.log"
+mkdir -p "$LOG_DIR" 2>/dev/null
+log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE" 2>/dev/null; }
+
+log "===== 启动尝试（APP_ROOT=$APP_ROOT）====="
+
+# 关键修复：LaunchServices 会把「可执行文件是脚本」的 .app 放进 Rosetta（x86_64）
+# 运行，导致 arm64 版 PyQt5 无法加载（dlopen 报 incompatible architecture）。
+# 检测到 Rosetta 就用原生 arm64 重新执行本脚本，后续 Python 链路即全部原生。
+if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+  log "检测到 Rosetta（x86_64）环境，切换为原生 arm64 重新执行。"
+  exec /usr/bin/arch -arm64 /bin/bash "$0" "$@"
+fi
+
+# 让 command -v 也能覆盖 Homebrew 等常见位置
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+PYTHON_BIN=""
+if [ -n "$PYTHON" ]; then
+  log "使用 PYTHON 环境变量指定的解释器：$PYTHON"
+  PYTHON_BIN="$PYTHON"
+else
+  for candidate in \
+    /Library/Frameworks/Python.framework/Versions/*/bin/python3 \
+    /usr/local/bin/python3 \
+    /opt/homebrew/bin/python3 \
+    /usr/local/opt/python/bin/python3 \
+    "$(command -v python3 2>/dev/null || true)"; do
+    if [ -z "$candidate" ] || [ ! -x "$candidate" ]; then
+      [ -n "$candidate" ] && log "跳过（不可执行）：$candidate"
+      continue
+    fi
+    if "$candidate" -c 'import PyQt5.QtWidgets, PyQt5.QtWebEngineWidgets, requests' 2>>"$LOG_FILE" >/dev/null; then
+      PYTHON_BIN="$candidate"
+      log "解释器检查通过：$candidate"
+      break
+    else
+      log "解释器检查失败（依赖缺失或导入报错，详见上一行）：$candidate"
+    fi
+  done
+fi
+
+if [ -z "$PYTHON_BIN" ] || [ ! -x "$PYTHON_BIN" ]; then
+  log "全部候选失败，弹出错误对话框。"
+  /usr/bin/osascript -e "display dialog \"找不到包含 PyQt5、QtWebEngine 和 requests 的 Python。\\n各候选解释器的检查结果已写入日志：\\n$LOG_FILE\" with title \"奶龙启动失败\" buttons {\"好\"} default button \"好\""
+  exit 1
+fi
+
+cd "$APP_ROOT" || exit 1
+LOG_HINT="$LOG_DIR/nailongpet.log"
+log "调用 launch.py 后台模式：$PYTHON_BIN $APP_ROOT/nailongpet/launch.py"
+if ! "$PYTHON_BIN" "$APP_ROOT/nailongpet/launch.py"; then
+  log "launch.py 返回非零（启动失败或已在运行）。"
+  /usr/bin/osascript -e "display dialog \"桌宠启动失败。\\n日志目录：$LOG_HINT\" with title \"奶龙启动失败\" buttons {\"好\"} default button \"好\""
+  exit 1
+fi
+log "launch.py 执行成功。"
+exit 0

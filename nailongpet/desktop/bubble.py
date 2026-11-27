@@ -1,13 +1,61 @@
-"""显示普通文字和可点击列表行的桌宠气泡。"""
+"""显示普通文字和可点击列表行的桌宠气泡（v2 视觉升级）。
+
+v2 相比 v1 的变化（对外接口完全不变）：
+    - 气泡改为「自绘」：柔和投影 + 奶白圆角卡 + 金色描边 + 指向奶龙头顶的尾巴
+      （不再用 QSS 边框和 QGraphicsDropShadowEffect —— 后者挂在半透明顶层
+      窗口的子控件上会有合成坑，自绘是最稳的做法）
+    - 显示 / 隐藏带 150ms 淡入淡出
+    - 字体栈显式声明 PingFang SC（macOS），修复 v1 用 "Microsoft YaHei UI"
+      在 macOS 上不存在、每次启动触发字体别名扫描的问题
+
+对外：
+    bub = BubbleWindow()
+    bub.show_text("你好", msec=3000)        # 纯文字
+    bub.show_lines(头, [(行文本, 数据或None)], msec)  # 可点击行；数据 None 灰显
+    bub.line_clicked                        # 点击行时发出(数据)
+    bub.follow(pet_rect)                    # 贴到宠物头顶（每次移动后调用）
+
+绘制分层（paintEvent，从下到上）：
+    投影（多层半透明圆角矩形近似高斯模糊）→ 卡片 → 尾巴；
+    QLabel 透明背景叠在卡片中央，只负责文字、富文本和链接。
+"""
+import sys
 from html import escape
 
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QFontMetrics
+from PyQt5.QtCore import (
+    Qt, QTimer, QPropertyAnimation, QEasingCurve, QPointF, pyqtSignal)
+from PyQt5.QtGui import (
+    QFont, QFontMetrics, QColor, QPainter, QPen, QBrush, QPainterPath)
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 MAX_W = 560
-STYLE = ("QLabel{background:#fffff7;border:1px solid #e6b428;border-radius:12px;"
-         "padding:8px 12px;color:#3c321e;}")
+# 窗口四周留出的透明边距：左右给投影，底部给尾巴+投影，顶部给投影
+M_L, M_T, M_R, M_B = 14, 8, 14, 26
+TAIL_W, TAIL_H = 18, 12          # 尾巴尺寸
+RADIUS = 14                      # 卡片圆角
+SHADOW_LAYERS = 7                # 投影用多少层半透明矩形去近似
+
+CARD_FILL = QColor("#fffff7")
+CARD_LINE = QColor("#ecd9a0")
+INK = QColor("#3c321e")
+
+
+def _ui_font(size=12):
+    """跨平台中文字体栈：macOS 用苹方，其余退回雅黑/思源黑体。
+    只列当前系统真实存在的字体，避免 Qt 为缺失字体做别名扫描。"""
+    f = QFont()
+    if sys.platform == "darwin":
+        families = ["PingFang SC", "Hiragino Sans GB"]
+    elif sys.platform == "win32":
+        families = ["Microsoft YaHei UI", "Microsoft YaHei"]
+    else:
+        families = ["Noto Sans CJK SC", "WenQuanYi Zen Hei"]
+    try:
+        f.setFamilies(families)
+    except AttributeError:      # Qt < 5.13 没有 setFamilies
+        f.setFamily(families[0])
+    f.setPointSize(size)
+    return f
 
 
 class BubbleWindow(QWidget):
@@ -20,13 +68,16 @@ class BubbleWindow(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
         self.label = QLabel(self)
-        self.label.setFont(QFont("Microsoft YaHei UI", 9))
-        self.label.setStyleSheet(STYLE)
+        self.label.setFont(_ui_font(12))
+        # 标签只管内容：背景/描边/圆角/投影全部由窗口 paintEvent 自绘
+        self.label.setStyleSheet(
+            "QLabel{background:transparent;color:#3c321e;padding:9px 13px;}")
         self.label.setWordWrap(True)
         self.label.setMaximumWidth(MAX_W)
         self.label.linkActivated.connect(self._on_link)
+
         box = QVBoxLayout(self)
-        box.setContentsMargins(0, 0, 0, 0)
+        box.setContentsMargins(M_L, M_T, M_R, M_B)
         box.addWidget(self.label)
 
         self._text = ""
@@ -34,8 +85,54 @@ class BubbleWindow(QWidget):
         self._items = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.hide)
+        self._timer.timeout.connect(self._fade_out)
+        self._anim = None          # 当前淡入/淡出动画
 
+    # ================= 自绘：投影 + 卡片 + 尾巴 =================
+    def _card_rect(self):
+        """卡片矩形（窗口内容区去掉四周留白）。"""
+        return self.rect().adjusted(M_L, M_T, -M_R, -M_B)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        card = self._card_rect()
+
+        # 1) 柔和投影：由外向内叠多层半透明圆角矩形，越靠内越实
+        for i in range(SHADOW_LAYERS, 0, -1):
+            alpha = 4 + (SHADOW_LAYERS - i) * 2          # 4,6,8,…,16
+            grow = i + 2
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(120, 85, 10, alpha))
+            # 阴影整体下移 3px，光源感来自上方
+            p.drawRoundedRect(
+                card.adjusted(-grow, -grow + 3, grow, grow + 5), RADIUS, RADIUS)
+
+        # 2) 卡片：奶白底 + 金色细描边
+        p.setPen(QPen(CARD_LINE, 1))
+        p.setBrush(QBrush(CARD_FILL))
+        p.drawRoundedRect(card, RADIUS, RADIUS)
+
+        # 3) 尾巴：先盖掉身下那段卡片底边线，再描两条斜边
+        cx = card.center().x()
+        tx0, ty0 = cx - TAIL_W / 2, card.bottom() - 1    # 尾巴顶边（压线 1px）
+        tip_y = ty0 + TAIL_H
+        path = QPainterPath()
+        path.moveTo(tx0, ty0)
+        path.lineTo(cx, tip_y)
+        path.lineTo(tx0 + TAIL_W, ty0)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(CARD_FILL))
+        p.drawPath(path)
+        pen = QPen(CARD_LINE, 1.2)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline([QPointF(tx0, ty0), QPointF(cx, tip_y),
+                        QPointF(tx0 + TAIL_W, ty0)])
+
+    # ================= 链接 =================
     def _on_link(self, href):
         try:
             index = int(href)
@@ -44,6 +141,7 @@ class BubbleWindow(QWidget):
         except ValueError:
             pass
 
+    # ================= 内容 =================
     def show_text(self, text, msec=3000):
         self._text, self._header, self._items = text, "", []
         self.label.setTextFormat(Qt.PlainText)
@@ -58,7 +156,7 @@ class BubbleWindow(QWidget):
         fm = QFontMetrics(self.label.font())
         rows = []
         for i, (text, data) in enumerate(self._items):
-            text = escape(fm.elidedText(text, Qt.ElideRight, MAX_W - 30))
+            text = escape(fm.elidedText(text, Qt.ElideRight, MAX_W - 40))
             if data is None:
                 rows.append('<span style="color:#8a8a8a">%s</span>' % text)
             else:
@@ -71,22 +169,69 @@ class BubbleWindow(QWidget):
     def _clickable(self, on):
         for widget in (self, self.label):
             widget.setAttribute(Qt.WA_TransparentForMouseEvents, not on)
-        self.label.setTextInteractionFlags(Qt.LinksAccessibleByMouse if on else Qt.NoTextInteraction)
+        self.label.setTextInteractionFlags(
+            Qt.LinksAccessibleByMouse if on else Qt.NoTextInteraction)
         self.label.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
 
+    # ================= 显示 / 隐藏（带淡入淡出） =================
     def _show(self, msec):
         self._timer.stop()
+        self._stop_anim()
         self.adjustSize()
         if msec:
             self._timer.start(msec)
+        # 淡入：首次显示从 0 开始；重复 show 从当前透明度回 1
+        if not self.isVisible():
+            self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
+        self._animate(1.0, 150)
 
+    def _fade_out(self):
+        self._animate(0.0, 200, then_hide=True)
+
+    def _stop_anim(self):
+        anim = self._anim
+        self._anim = None
+        if anim is None:
+            return
+        try:
+            anim.stop()
+        except RuntimeError:
+            # 旧动画自然结束后 C++ 对象已被 deleteLater 回收，包装器悬空
+            pass
+
+    def _animate(self, to, msec, then_hide=False):
+        self._stop_anim()
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(msec)
+        anim.setStartValue(self.windowOpacity())
+        anim.setEndValue(to)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        if then_hide:
+            anim.finished.connect(self._after_fade_out)
+        # 播完（含手动 stop）自动回收 C++ 对象；连接顺序保证先 hide 再回收
+        anim.finished.connect(anim.deleteLater)
+        self._anim = anim
+        anim.start()
+
+    def _after_fade_out(self):
+        self.hide()
+        self.setWindowOpacity(1.0)   # 复位，下次 show 从淡入开始
+
+    # ================= 跟随宠物 =================
     def follow(self, pet_rect):
-        """贴在宠物头顶，并限制在宠物所在屏幕的可用区域内。"""
+        """尾巴尖贴在宠物头顶，并限制在宠物所在屏幕的可用区域内。"""
+        # show 后字体度量才最终稳定，宽度可能再变 1~3px；每次跟随前先
+        # 同步到最终 sizeHint，否则居中会漂移、尾巴对不准奶龙头顶。
+        hint = self.sizeHint()
+        if hint.isValid() and self.size() != hint:
+            self.resize(hint)
         screen = QApplication.screenAt(pet_rect.center()) or QApplication.primaryScreen()
+        # 水平：窗口中心对准宠物中心（左右边距对称，卡片和尾巴自然居中）
         x = pet_rect.center().x() - self.width() // 2
-        y = pet_rect.top() - self.height() + 6
+        # 垂直：窗口底部落在宠物顶部下方 14px，尾巴尖刚好碰到脑袋
+        y = pet_rect.top() - self.height() + 20
         if screen is not None:
             area = screen.availableGeometry()
             x = max(area.left(), min(x, area.right() - self.width() + 1))

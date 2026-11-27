@@ -8,42 +8,119 @@
     历史存 ~/.config 或 ~/Library/Application Support/NailongPet/chat_history.json
     格式 [{"role": "...", "content": "..."}]；用户选择不记住时退出即清空。
 """
+import base64
 import json
+import unicodedata
 import uuid
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer, QUrl
+from PyQt5.QtCore import (
+    Qt, QTimer, QUrl, QBuffer, QIODevice, QSize, pyqtSignal,
+)
 from PyQt5.QtGui import (
     QFont, QTextCursor, QImage, QPixmap, QTextDocument,
-    QDragEnterEvent, QDropEvent,
+    QDragEnterEvent, QDragMoveEvent, QDropEvent, QDesktopServices, QCursor,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QPlainTextEdit,
-    QTextBrowser, QFileDialog, QMessageBox,
+    QTextBrowser, QFileDialog, QFrame, QSizePolicy, QApplication, QToolTip,
 )
 
 try:
-    from .katex_view import KatexChatView
+    from .file_extract import extract_text, describe_file, SUPPORTED_EXTS
+    from . import math_render
 except ImportError:
-    from katex_view import KatexChatView
+    from file_extract import extract_text, describe_file, SUPPORTED_EXTS
+    import math_render
 
 try:
     from . import ai_config
     from .ai_client import ChatClient, build_image_content, ChatError
     from .ui_kit import apply_nailong_style, TitleBar
+    from . import avatar as avatar_mod
 except ImportError:  # 被当成普通脚本运行
     import ai_config
     from ai_client import ChatClient, build_image_content, ChatError
     from ui_kit import apply_nailong_style, TitleBar
+    import avatar as avatar_mod
 
 APP_NAME = ai_config.APP_NAME
 HISTORY_LIMIT = 200            # 界面最多保留的消息条数
 THINKING_TEXT = "奶龙思考中…"
-MAX_IMAGES_PER_MSG = 4         # 单条消息最多几张图
+MAX_IMAGES_PER_MSG = 9         # 单条消息最多几张图
+MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_SUPPORTED_EXTS = SUPPORTED_EXTS   # file_extract 支持的文档类型
+
+
+class _InputChip(QFrame):
+    """输入区附件胶囊：与气泡 chip 同风格（浅灰圆角底 +
+    图标 + 文件名 + ✕），悬停发信号弹出预览窗。"""
+
+    sig_remove = pyqtSignal(str)    # 移除该附件（发本地路径）
+    hover_in = pyqtSignal(str)      # 鼠标进入（发本地路径，弹预览）
+    hover_out = pyqtSignal()        # 鼠标离开（收预览）
+
+    WIDTH = 150                     # 固定宽度 ≈ 对话区三分之一
+
+    def __init__(self, path, is_image):
+        super().__init__()
+        self._path = str(path)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("QFrame{background:#ececee; border-radius:10px;}")
+        self.setFixedWidth(self.WIDTH)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(7, 3, 4, 3)
+        lay.setSpacing(4)
+        if is_image:
+            pm = QPixmap(self._path)
+            if not pm.isNull():
+                icon = QLabel()
+                icon.setPixmap(pm.scaled(
+                    16, 16, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                icon.setStyleSheet("background:transparent; border:none;")
+                lay.addWidget(icon)
+        else:
+            try:
+                icon_text = describe_file(self._path).get("icon") or "📄"
+            except Exception:
+                icon_text = "📄"
+            ic = QLabel(icon_text)
+            ic.setStyleSheet(
+                "background:transparent; border:none; font-size:12px;")
+            lay.addWidget(ic)
+        name = Path(self._path).name
+        kind = (Path(self._path).suffix.lstrip(".")
+                or ("图片" if is_image else "文件")).upper()
+        shown = "%s[%s]" % (_fit_display_width(
+            name, 16), kind[:6])
+        self.shown_text = shown             # 测试可读
+        lbl = QLabel(shown)
+        lbl.setStyleSheet("background:transparent; border:none; "
+                          "color:#1c1c1e; font-size:11px; font-weight:600;")
+        lay.addWidget(lbl, 1)
+        btn = QPushButton("✕")
+        btn.setFixedSize(16, 16)
+        btn.setStyleSheet(
+            "QPushButton{background:#d9d9de; border:none; border-radius:8px;"
+            "font-size:10px; color:#555555; padding:0;}"
+            "QPushButton:hover{background:#c8c8ce;}")
+        btn.setToolTip("移除")
+        btn.clicked.connect(
+            lambda _c=False: self.sig_remove.emit(self._path))
+        lay.addWidget(btn)
+
+    def enterEvent(self, event):
+        self.hover_in.emit(self._path)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hover_out.emit()
+        super().leaveEvent(event)
 
 # 历史文件位置（跟随配置目录）
 _HISTORY_PATH = ai_config._config_dir() / "chat_history.json"
+_SESSIONS_DIR = ai_config._config_dir() / "sessions"
 
 
 def _history_load():
@@ -69,23 +146,50 @@ def _history_load():
     return []
 
 
-def _history_save(messages):
-    """存历史。带图消息只存文字部分（base64 图片体积大且含隐私，不落盘）。"""
+def _plain_messages(messages):
+    """压平成落盘/存档用列表：role/content 必留，assistant 消息保留 tokens。"""
     plain = []
     for m in messages[-HISTORY_LIMIT:]:
         c = m.get("content")
         if isinstance(c, list):
             text = "".join(p.get("text", "") for p in c
                            if isinstance(p, dict) and p.get("type") == "text")
-            plain.append({"role": m.get("role"), "content": text})
+            entry = {"role": m.get("role"), "content": text}
         else:
-            plain.append({"role": m.get("role"), "content": c})
+            entry = {"role": m.get("role"), "content": c}
+        if m.get("role") == "assistant" and isinstance(m.get("tokens"), dict):
+            entry["tokens"] = dict(m["tokens"])
+        plain.append(entry)
+    return plain
+
+
+def _history_save(messages):
+    """存历史。带图/带文件消息只存文字部分（附件体积大且含隐私，不落盘）。"""
+    plain = _plain_messages(messages)
     _HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     temp_path = _HISTORY_PATH.with_suffix(".json.tmp")
     temp_path.write_text(
         json.dumps(plain, ensure_ascii=False, indent=1),
         encoding="utf-8")
     temp_path.replace(_HISTORY_PATH)
+
+
+def _archive_session(messages):
+    """把当前对话存档到 sessions 目录，返回存档文件路径（无内容返回 None）。"""
+    plain = _plain_messages(messages)
+    if not plain:
+        return None
+    import time
+    _SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = _SESSIONS_DIR / ("chat-%s.json" % stamp)
+    n = 1
+    while path.exists():
+        n += 1
+        path = _SESSIONS_DIR / ("chat-%s-%d.json" % (stamp, n))
+    path.write_text(json.dumps(plain, ensure_ascii=False, indent=1),
+                    encoding="utf-8")
+    return path
 
 
 def _history_clear():
@@ -95,14 +199,152 @@ def _history_clear():
         pass
 
 
+# ---------------- 对话历史（多会话）----------------
+# chat_sessions.json：{"version", "active_id", "sessions": [
+#   {"id", "title", "title_set_by"(user/auto), "persona_prompt"(None=继承全局),
+#    "created", "updated", "messages": [...]}]}
+# chat_history.json 继续作为"当前会话消息"的实时快照（_history_save 语义不变），
+# 会话切换/新建/退出时把消息刷回 sessions 对应项。
+
+_SESSIONS_PATH = ai_config._config_dir() / "chat_sessions.json"
+
+
+def _new_session_dict(messages=None, title="", brain=None):
+    import time
+    import uuid
+    now = time.time()
+    # 新会话默认大脑：无角色扮演的基础奶龙（人设空）；迁移旧档时显式传入
+    d = {"id": "s-%s" % uuid.uuid4().hex[:10],
+         "title": title or "",
+         "title_set_by": "user" if title else "",
+         "persona_prompt": "",
+         "persona_label": "",          # AI 总结的人设标签，如「傲娇奶龙」
+         "brain": dict(brain) if brain else {"persona_prompt": ""},
+         "created": now, "updated": now,
+         "messages": _plain_messages(messages or [])}
+    d["persona_prompt"] = d["brain"].get("persona_prompt") or ""
+    return d
+
+
+def _sessions_load():
+    """读会话表；不存在/损坏时从旧数据迁移（chat_history.json + sessions 目录）。"""
+    if _SESSIONS_PATH.exists():
+        try:
+            data = json.loads(_SESSIONS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+                data.setdefault("version", 1)
+                data.setdefault("active_id", None)
+                return data
+        except Exception:
+            pass
+    # 首次运行：迁移旧数据——当前对话 + 历次「新聊天」存档文件。
+    # 旧"继承全局"语义 → 人设快照全局现值（迁入会话独立大脑）。
+    g = ai_config.load_config()
+    legacy_brain = {"persona_prompt": (g.get("persona_prompt") or "")}
+    sessions = []
+    try:
+        legacy = _history_load()
+        if legacy:
+            sessions.append(_new_session_dict(
+                legacy, title="历史对话", brain=dict(legacy_brain)))
+    except Exception:
+        pass
+    try:
+        if _SESSIONS_DIR.is_dir():
+            for p in sorted(_SESSIONS_DIR.glob("chat-*.json")):
+                try:
+                    msgs = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(msgs, list) and msgs:
+                    sessions.append(_new_session_dict(
+                        [m for m in msgs if isinstance(m, dict) and m.get("role")],
+                        title="存档对话 " + p.stem.replace("chat-", ""),
+                        brain=dict(legacy_brain)))
+    except Exception:
+        pass
+    if not sessions:
+        sessions.append(_new_session_dict())
+    return {"version": 1, "active_id": sessions[0]["id"], "sessions": sessions}
+
+
+def _sessions_save(data):
+    _SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = _SESSIONS_PATH.with_suffix(".json.tmp")
+    temp_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temp_path.replace(_SESSIONS_PATH)
+
+
+def _clean_title(text, limit=20):
+    """把模型输出清洗成对话标题：去引号/前缀/句号，超长截断。"""
+    import re
+    t = (text or "").strip()
+    t = re.sub(r"^#+\s*", "", t)                     # markdown 标题符
+    t = re.sub(r"^标题\s*[：:]\s*", "", t)            # "标题：xxx"
+    t = t.strip(" \t\"'“”‘’「」『』《》。．.!?！？")
+    if len(t) > limit:
+        t = t[:limit]
+    return t.strip()
+
+
+def _clean_label(text, limit=12):
+    """清洗模型输出的形象标签：去掉「第一行：」等前缀与引号，
+    非「…奶龙」结尾且不长时自动补齐（「傲娇」→「傲娇奶龙」）。"""
+    import re
+    t = (text or "").strip()
+    t = re.sub(r"^(?:第[一二两1-2]行|标签)\s*[:：]\s*", "", t)
+    t = _clean_title(t, limit=limit)
+    if not t:
+        return ""
+    if not t.endswith("奶龙") and len(t) <= 6:
+        t += "奶龙"
+    return t
+
+
+def _clean_desc(text, limit=12):
+    """清洗模型输出的人设简介：去掉「第二行：」等前缀与引号。"""
+    import re
+    t = (text or "").strip()
+    t = re.sub(r"^(?:第[一二两1-2]行|简介)\s*[:：]\s*", "", t)
+    return _clean_title(t, limit=limit)
+
+
+def _estimate_tokens(text):
+    """没有服务端 usage 时的粗略估算：中文 ≈0.6 token/字，其余 ≈0.25/字符。"""
+    text = text or ""
+    zh = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - zh
+    return max(1, int(zh * 0.6 + other * 0.25))
+
+
+def _usage_to_tokens(usage, reply_text):
+    """服务端 usage 优先；缺失时按回复文本粗估（estimated=True）。"""
+    if isinstance(usage, dict) and (usage.get("total_tokens")
+                                    or usage.get("completion_tokens")):
+        return {"prompt": int(usage.get("prompt_tokens") or 0),
+                "completion": int(usage.get("completion_tokens") or 0),
+                "total": int(usage.get("total_tokens")
+                             or (usage.get("prompt_tokens") or 0)
+                             + (usage.get("completion_tokens") or 0)),
+                "estimated": False}
+    est = _estimate_tokens(reply_text)
+    return {"prompt": 0, "completion": est, "total": est, "estimated": True}
+
+
 def _flatten_for_model(msg):
-    """把消息压成纯文本形式（发给模型的历史用）：vision 数组 -> 只留文字。"""
+    """把消息压成纯文本形式（发给模型的历史用）：vision 数组 -> 只留文字。
+
+    必须只返回 {"role","content"}：历史 dict 上可能挂界面专用字段
+    （如 images），ChatClient 会把 history 原样放进 API 请求体，
+    多余字段会导致部分 OpenAI 兼容后端报 400。
+    """
     c = msg.get("content")
     if isinstance(c, list):
         text = "".join(p.get("text", "") for p in c
                        if isinstance(p, dict) and p.get("type") == "text")
         return {"role": msg.get("role"), "content": text}
-    return msg
+    return {"role": msg.get("role"), "content": c}
 
 
 # ================= 轻量 Markdown → HTML（渲染助手回复用） =================
@@ -112,6 +354,26 @@ def _flatten_for_model(msg):
 def _esc_html(s):
     return (s.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;"))
+
+
+def _display_width(s):
+    """字符串显示宽度：全角（CJK/全角标点等）算 2，其它算 1。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
+               for ch in s)
+
+
+def _fit_display_width(s, budget):
+    """按显示宽度截断：超预算时砍尾留省略号，保证总宽不超 budget。"""
+    if _display_width(s) <= budget:
+        return s
+    out, w = "", 0
+    for ch in s:
+        cw = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        if w + cw > budget - 1:          # 给省略号留 1 单位
+            break
+        out += ch
+        w += cw
+    return out + "…"
 
 
 _MATH_SYMBOLS = {
@@ -310,7 +572,7 @@ def _md_inline(s):
                 end = i + run + match.start()
                 flush()
                 parts.append(protect('<code style="font-family:Menlo,Consolas,monospace; '
-                                     'background:transparent;">%s</code>' % s[i + run:end]))
+                                     'background-color:#f2f3f5;">%s</code>' % s[i + run:end]))
                 i = end + run
                 continue
         delimiter = None
@@ -377,25 +639,65 @@ def _split_row(line):
     return [c.strip() for c in s.split("|")]
 
 
-def _table_html(header, rows):
-    import re
-    ths = "".join('<th>%s</th>'
-                  % _md_inline(_esc_html(c)) for c in header)
+def _table_aligns(sep_line):
+    """从分隔行解析每列对齐：:--- 左（默认）/ :---: 中 / ---: 右。"""
+    aligns = []
+    for c in _split_row(sep_line):
+        left = c.startswith(":")
+        right = c.endswith(":")
+        if left and right:
+            aligns.append("center")
+        elif right:
+            aligns.append("right")
+        else:
+            aligns.append("left")
+    return aligns
+
+
+def _table_html(header, rows, aligns=None):
+    """Markdown 表格 -> QTextDocument 兼容的带边框整齐 HTML。
+
+    Qt 富文本对 CSS 支持有限，表格必须用旧式 HTML 属性（已逐项实证）：
+    border + bordercolor（网格线及颜色）、cellspacing/cellpadding（间距）、
+    th 的 bgcolor（表头底色；th 自带加粗与居中）、td 的 align（列对齐）、
+    td/th 的 style font-size（单元格字号，table 上的字号不可靠继承）。
+    单元格数量对表头补齐/截断，保证每行列数一致。
+    """
+    aligns = list(aligns or [])
+    while len(aligns) < len(header):
+        aligns.append("left")
+
+    def _cell(tag, content, align, head=False):
+        style = ' style="font-size:12px;"'
+        bg = ' bgcolor="#f7efdc"' if head else ""
+        if align in ("center", "right"):
+            return ('<%s align="%s"%s%s>%s</%s>'
+                    % (tag, align, bg, style, content, tag))
+        return "<%s%s%s>%s</%s>" % (tag, bg, style, content, tag)
+
+    ths = "".join(_cell("th", _md_inline(_esc_html(c)), "center", True)
+                  for c in header)
     trs = ""
     for r in rows:
-        tds = "".join("<td>%s</td>" % _md_inline(_esc_html(c)) for c in r)
+        cells = (list(r) + [""] * len(header))[:len(header)]
+        tds = "".join(_cell("td", _md_inline(_esc_html(c)), aligns[k])
+                      for k, c in enumerate(cells))
         trs += "<tr>%s</tr>" % tds
-    return ('<table width="100%%" border="0" cellspacing="0" cellpadding="4" '
-            'style="border:0; border-collapse:collapse; '
-            'font-size:12px; margin:4px 0;">'
+    return ('<table width="100%%" border="1" bordercolor="#d9c9a0" '
+            'cellspacing="0" cellpadding="4" '
+            'style="font-size:12px; margin:4px 0;">'
             '<tr>%s</tr>%s</table>' % (ths, trs))
 
 
 _LIST_RE = None   # 惰性编译（chat_window 不在 import 期做重活）
 
 
-def _md_html(text):
-    """把助手回复的 Markdown 渲染成 Qt 可显示的 HTML 片段。"""
+def _md_html(text, code_key=None, code_sink=None):
+    """把助手回复的 Markdown 渲染成 Qt 可显示的 HTML 片段。
+
+    code_key/code_sink：提供时每个围栏代码块登记进 sink，并在语言标签行
+    生成 `copy:<key>:<idx>` 复制链接（sink[idx] = 代码文本）。
+    """
     import re
     global _LIST_RE
     if _LIST_RE is None:
@@ -446,30 +748,50 @@ def _md_html(text):
             i += 1
             continue
 
-        # 围栏代码块
+        # 围栏代码块（豆包式：灰底代码 + 语言标签 + 复制链接）。
+        # 用单格表格而非 <pre>：td 内默认折行（长行不触发横向滚动），
+        # 缩进以 &nbsp; 保留；<pre> 在容器内不折行会溢出（实验实证）。
         if stripped.startswith("```"):
+            lang = stripped[3:].strip()
             code = []
             i += 1
             while i < n and not lines[i].strip().startswith("```"):
                 code.append(lines[i])
                 i += 1
             i += 1                       # 跳过收尾 ```（流式没收到时也兜住）
-            out.append('<pre style="font-family:Menlo,Consolas,monospace; '
-                       'font-size:12px; background:transparent; '
-                       'border:0; border-radius:6px; '
-                       'padding:6px 8px; margin:4px 0;">%s</pre>'
-                       % _esc_html("\n".join(code)))
+            code_text = "\n".join(code)
+            copy_link = ""
+            if code_sink is not None:
+                idx = len(code_sink)
+                code_sink.append(code_text)
+                if code_key:
+                    copy_link = (' &nbsp;<a href="copy:%s:%d" '
+                                 'style="color:#3b6ff0; font-size:10px; '
+                                 'text-decoration:none;">复制代码</a>'
+                                 % (code_key, idx))
+            code_html = _esc_html(code_text).replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;")
+            code_html = re.sub(r"  +",
+                               lambda m: "&nbsp;" * len(m.group()), code_html)
+            code_html = code_html.replace("\n", "<br>")
+            out.append('<div style="font-size:10px; color:#8a919c; '
+                       'margin:4px 0 0 0;">%s%s</div>'
+                       '<table width="100%%" cellspacing="0" cellpadding="6" '
+                       'border="1" bordercolor="#e3e6ea" bgcolor="#f6f8fa">'
+                       '<tr><td style="font-family:Menlo,monospace; '
+                       'font-size:12px;">%s</td></tr></table>'
+                       % (_esc_html(lang or "代码"), copy_link, code_html))
             continue
 
         # 表格：表头行 + 分隔行
         if "|" in line and i + 1 < n and _is_table_sep(lines[i + 1]):
             header = _split_row(line)
+            aligns = _table_aligns(lines[i + 1])
             i += 2
             rows = []
             while i < n and "|" in lines[i] and lines[i].strip():
                 rows.append(_split_row(lines[i]))
                 i += 1
-            out.append(_table_html(header, rows))
+            out.append(_table_html(header, rows, aligns))
             continue
 
         # 标题 # ## ###
@@ -543,17 +865,27 @@ class ChatWindow(QWidget):
         apply_nailong_style(self)
         self.setWindowTitle("和奶龙聊天")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setMinimumSize(430, 520)
+        self.setMinimumSize(470, 520)
         self.resize(460, 560)
         self.setAcceptDrops(True)     # 支持拖图片进窗口
 
+        self._sidebar = None         # 对话历史侧栏（布局阶段创建）
         self._client = None          # 当前 ChatClient
         self._full_reply = ""        # 正在流式拼接的回复
-        self._history = []           # [{"role","content"}]
+        self._history = []           # [{"role","content","images"?,"files"?}]
+        self._session = None         # 当前会话 dict（见 _sessions_load 注释）
+        self._sessions_data = None   # 会话表 {"version","active_id","sessions"}
+        self._title_client = None    # 自动标题生成线程
+        self._label_client = None    # 人设标签（傲娇奶龙）生成线程
         self._reply_history_indices = {}
-        self._selected_reply_ids = set()
-        self._cfg = {}
+        self._code_blocks = {}       # 消息 id -> [代码块文本]（供「复制代码」链接）
+        self._thumb_cache = {}       # (path, mtime_ns, size) -> data URL
+        self._cfg = ai_config.load_config()
         self._pending_images = []    # 待发送的本地图片路径列表
+        self._pending_files = []     # 待发送的文档文件路径列表
+        self._attach_hrefs = {}      # "attach:N" -> 本地路径（chip 悬停预览）
+        self._attach_hrefs_seq = 0
+        self._hover_preview = None   # 悬停附件 chip 时的浮动预览窗（懒创建）
         self._stream_timer = QTimer(self)
         self._stream_timer.setSingleShot(True)
         self._stream_timer.timeout.connect(self._flush_streaming_bubble)
@@ -564,17 +896,30 @@ class ChatWindow(QWidget):
         self._stream_placeholder = False
         self._stream_trailing_cr = False
         self._stream_generation = 0
+        self._stream_view_index = None   # 流式占位在 _history_view_messages 的下标
         self._chat_drag_offset = None
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(2, 2, 2, 10)
+        # 外层：左侧对话历史侧栏（可收起为窄条） + 右侧聊天主体
+        from .sessions_panel import SessionsSidebar
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(2, 2, 2, 10)
+        outer.setSpacing(0)
+        self._sidebar = SessionsSidebar(None, self)
+        self._sidebar.setFixedWidth(SessionsSidebar.WIDTH_COLLAPSED)
+        outer.addWidget(self._sidebar)
+
+        right = QWidget()
+        root = QVBoxLayout(right)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        outer.addWidget(right, 1)
 
         # 标题栏
         bar = TitleBar("💬 和奶龙聊天")
         btn_close = QPushButton("✕")
         btn_close.setFixedSize(28, 28)
         btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.setToolTip("关闭聊天窗口")
         btn_close.clicked.connect(self.close)
         bar.add_button(btn_close)
         root.addWidget(bar)
@@ -585,13 +930,10 @@ class ChatWindow(QWidget):
         body_lay.setSpacing(8)
         root.addWidget(body, 1)
 
-        # 消息区
-        self._view = KatexChatView()
-        self._view.setMinimumHeight(120)
-        body_lay.addWidget(self._view, 1)
+        # 消息区：Qt 原生 QTextBrowser（公式以高清图片内嵌，单一显示模式）
         self._history_view_messages = []
-        self._view.ready.connect(self._sync_katex_messages)
-        self._view.selection_changed.connect(self._on_reply_selection_changed)
+        self._body_lay = body_lay
+        self._build_view()
 
         # 图片预览条（待发送的缩略图）
         self._preview_row = QHBoxLayout()
@@ -604,53 +946,227 @@ class ChatWindow(QWidget):
         # 输入区
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
-        self._btn_image = QPushButton("🖼")
+        self._btn_image = QPushButton("📎")
         self._btn_image.setFixedSize(44, 64)
-        self._btn_image.setToolTip("添加图片（也可直接把图片拖进窗口）")
+        self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口）")
         self._btn_image.setCursor(Qt.PointingHandCursor)
-        self._btn_image.clicked.connect(self._pick_images)
+        self._btn_image.clicked.connect(self._pick_files)
         input_row.addWidget(self._btn_image)
         self._input = QPlainTextEdit()
         self._input.setPlaceholderText(
             "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行，可配图片）")
         self._input.setFixedHeight(64)
+        # 输入框同样拒收拖放（同 _view）：QPlainTextEdit 也是
+        # QAbstractScrollArea，外壳和 viewport 都要关，拖到输入框上的
+        # 文件才能上抛到窗口 dropEvent → _add_attachments。
+        self._input.setAcceptDrops(False)
+        self._input.viewport().setAcceptDrops(False)
         self._input.installEventFilter(self)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
         self._btn_send.setFixedSize(76, 64)
+        self._btn_send.setToolTip("发送消息；生成中点它可停止回复")
         self._btn_send.clicked.connect(self.send)
         input_row.addWidget(self._btn_send)
         body_lay.addLayout(input_row)
 
-        # 工具行
+        # 工具行（新建对话入口在侧栏；按钮固定高度防垂直挤压。
+        # 高度 28：QSS padding 上下各 6px + 13px 字体行高 ≈27px，24 会裁掉文字底部）
         tools = QHBoxLayout()
         tools.setSpacing(6)
         self._btn_brain = QPushButton("🧠 大脑设置")
         self._btn_brain.setProperty("role", "ghost")
-        self._btn_brain.setToolTip("调整奶龙的智能大脑：Key、人设、随机度…")
+        self._btn_brain.setFixedHeight(28)
+        self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
         self._btn_brain.clicked.connect(self.open_brain)
         tools.addWidget(self._btn_brain)
-
-        self._btn_delete_selected = QPushButton("删除已选")
-        self._btn_delete_selected.setProperty("role", "ghost")
-        self._btn_delete_selected.setEnabled(False)
-        self._btn_delete_selected.setToolTip("删除所选奶龙回复及对应提问")
-        self._btn_delete_selected.clicked.connect(self._delete_selected_replies)
-        tools.addWidget(self._btn_delete_selected)
-        self._lbl_selected = QLabel("")
-        self._lbl_selected.setProperty("role", "hint")
-        tools.addWidget(self._lbl_selected)
-
-        btn_clear = QPushButton("🗑 清空")
-        btn_clear.setProperty("role", "ghost")
-        btn_clear.setToolTip("清空聊天记录")
-        btn_clear.clicked.connect(self._clear_history)
-        tools.addWidget(btn_clear)
+        # 认真模式开关：先联网查证再回答，回复带 [n] 编号来源（技术栈方案）
+        self._btn_serious = QPushButton("🎯 认真模式")
+        self._btn_serious.setProperty("role", "ghost")
+        self._btn_serious.setFixedHeight(28)
+        self._btn_serious.setCursor(Qt.PointingHandCursor)
+        # 必须可点选：clicked 信号靠 checked 在开/关间切换；
+        # 非 checkable 按钮恒发 checked=False，认真模式将永远开不起来。
+        self._btn_serious.setCheckable(True)
+        self._btn_serious.setToolTip(
+            "认真模式：先联网查证再回答，回答末尾附可点击的来源链接。\n"
+            "适合事实/时效性问题；闲聊建议切回普通模式（更活泼也省 token）")
+        self._btn_serious.clicked.connect(self._on_serious_clicked)
+        tools.addWidget(self._btn_serious)
+        self._sync_serious_btn()
         tools.addStretch(1)
         self._lbl_status = QLabel("")
         self._lbl_status.setProperty("role", "hint")
+        # 状态长文本不参与宽度分配，避免挤压截断左侧按钮；全文放 tooltip
+        self._lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         tools.addWidget(self._lbl_status)
+        # 会话累计 token（常驻右侧；学 new-api 仪表盘的客户端微缩版）
+        self._lbl_tokens = QLabel("")
+        self._lbl_tokens.setProperty("role", "hint")
+        self._lbl_tokens.setToolTip("本会话所有回复累计消耗的 tokens")
+        tools.addWidget(self._lbl_tokens)
         body_lay.addLayout(tools)
+
+        # 会话初始化：载入上次对话（或迁移旧数据/新建），渲染欢迎语。
+        self._session_init()
+
+    # ================= 消息区视图 =================
+    def _build_view(self):
+        """创建消息区视图（QTextBrowser 原生渲染，单一模式）。"""
+        self._view = QTextBrowser()
+        self._view.setFrameShape(QFrame.NoFrame)
+        self._view.setOpenLinks(False)
+        self._view.setOpenExternalLinks(False)
+        # 消息区拒收拖放：QTextBrowser 是 QAbstractScrollArea，真正接收
+        # 拖放事件的是 viewport（外壳 setAcceptDrops(False) 管不到它，
+        # 真机实测仍拖不进文件）——两层都要关，事件才能上抛到窗口。
+        self._view.setAcceptDrops(False)
+        self._view.viewport().setAcceptDrops(False)
+        self._view.setStyleSheet(
+            "QTextBrowser{background:transparent; border:none;}")
+        self._body_lay.addWidget(self._view, 1)
+        self._view.anchorClicked.connect(self._on_anchor_clicked)
+        # 悬停在附件 chip 上弹浮动预览（highlighted：进链接发 href、
+        # 离开发空串，正好对应「显示/隐藏预览」两个动作）
+        self._view.highlighted.connect(self._on_link_hovered)
+        self._ensure_avatar_resource()
+
+    def _ensure_avatar_resource(self):
+        """注册气泡发送者行头像（奶龙 + 我），56px 原图按 28px 显示（高分屏更清晰）。"""
+        try:
+            doc = self._view.document()
+        except RuntimeError:
+            return
+        # 奶龙：从待机精灵图切的圆角头像
+        url = QUrl("nailong-avatar")
+        existing = doc.resource(QTextDocument.ImageResource, url)
+        if existing is None or existing.isNull():
+            doc.addResource(QTextDocument.ImageResource, url,
+                            avatar_mod.load_avatar(56))
+        # 「我」：代码绘制的蓝底人形头像（与奶龙同风格对称）
+        url_u = QUrl("user-avatar")
+        existing_u = doc.resource(QTextDocument.ImageResource, url_u)
+        if existing_u is None or existing_u.isNull():
+            doc.addResource(QTextDocument.ImageResource, url_u,
+                            avatar_mod.load_user_avatar(56))
+
+    def _view_is_built(self):
+        return getattr(self, "_view", None) is not None
+
+    def _on_anchor_clicked(self, url):
+        """轻量模式链接：copy: 复制代码块 / copymsg: 复制整条回复 /
+        delmsg: 删除回复及提问 / retry: 重试失败回复 / file: 打开文件。"""
+        if url.scheme() == "attach":
+            return          # 附件 chip：悬停即预览，点击不导航
+        if url.scheme() == "copy":
+            # 复制代码块（copy:<消息id>:<块下标>）
+            key, _, idx_s = url.toString()[len("copy:"):].partition(":")
+            blocks = self._code_blocks.get(key) or []
+            try:
+                idx = int(idx_s.split("#")[0])
+                code_text = blocks[idx]
+            except (ValueError, IndexError):
+                return
+            QApplication.clipboard().setText(code_text)
+            self._flash_feedback("代码已复制")
+        elif url.scheme() == "copymsg":
+            # 复制整条 AI 回复的原文（Markdown 源文本，非渲染后的 HTML）
+            mid = url.toString()[len("copymsg:"):].split("#")[0]
+            mapping = self._reply_history_indices.get(mid)
+            idx = mapping.get("assistant") if mapping else None
+            if not isinstance(idx, int) or not (0 <= idx < len(self._history)):
+                return
+            content = self._history[idx].get("content")
+            if isinstance(content, list):
+                content = _flatten_for_model(self._history[idx]).get(
+                    "content", "")
+            QApplication.clipboard().setText(str(content or ""))
+            self._flash_feedback("已复制到剪贴板")
+        elif url.scheme() == "delmsg":
+            # 删除这条回复 + 它对应的提问（一对）
+            self._delete_reply_pair(
+                url.toString()[len("delmsg:"):].split("#")[0])
+        elif url.scheme() == "retry":
+            self._retry_failed(
+                url.toString()[len("retry:"):].split("#")[0])
+        elif url.scheme() == "file":
+            path = Path(url.toLocalFile())
+            if path.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        elif url.scheme() in ("http", "https"):
+            # 认真模式来源链接：系统浏览器打开
+            QDesktopServices.openUrl(url)
+
+    # ================= 附件 chip 悬停预览 =================
+    def _on_link_hovered(self, link):
+        """鼠标悬停消息区链接：attach: 开头 = 附件 chip → 弹浮动预览；
+        悬停其它链接或移开（发空串）→ 收起预览。"""
+        s = str(link or "")
+        path = self._attach_hrefs.get(s) if s.startswith("attach:") else None
+        if path and Path(path).exists():
+            self._show_attach_preview(path)
+        else:
+            self._hide_attach_preview()
+
+    def _show_attach_preview(self, path):
+        """在鼠标附近弹出无边框小窗：图片显示大图，文件显示信息卡。"""
+        p = Path(path)
+        if self._hover_preview is None:
+            lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
+                         | Qt.WindowStaysOnTopHint)
+            lbl.setStyleSheet(
+                "QLabel{background:#ffffff; border:1px solid #d8d4c8;"
+                " border-radius:8px; padding:8px; color:#333333;}")
+            self._hover_preview = lbl
+        lbl = self._hover_preview
+        if p.suffix.lower() in IMAGE_EXTS:
+            pm = QPixmap(str(p))
+            if pm.isNull():
+                self._hide_attach_preview()
+                return
+            pm = pm.scaled(280, 280, Qt.KeepAspectRatio,
+                           Qt.SmoothTransformation)
+            lbl.setPixmap(pm)
+            lbl.resize(pm.size() + QSize(16, 16))   # QSS padding 8px 四周
+        else:
+            try:
+                meta = describe_file(str(p))
+            except Exception:
+                meta = {"icon": "📄", "name": p.name, "kind": "",
+                        "size": ""}
+            size = meta.get("size") or ""
+            lbl.setText('<div style="font-size:26px;">%s</div>'
+                        '<div style="font-size:14px;"><b>%s</b></div>'
+                        '<div style="font-size:12px; color:#888888;">%s%s</div>'
+                        % (meta.get("icon", "📄"),
+                           _esc_html(meta.get("name") or p.name),
+                           _esc_html(str(meta.get("kind") or "").upper()),
+                           (" · " + size) if size else ""))
+            lbl.adjustSize()
+        # 显示在鼠标附近并整体收进屏幕内
+        g = QCursor.pos()
+        screen = QApplication.screenAt(g) or QApplication.primaryScreen()
+        if screen is not None:
+            av = screen.availableGeometry()
+            x = max(min(g.x() + 18, av.right() - lbl.width() - 4),
+                    av.left() + 4)
+            y = max(min(g.y() + 18, av.bottom() - lbl.height() - 4),
+                    av.top() + 4)
+            lbl.move(x, y)
+        lbl.show()
+        lbl.raise_()
+
+    def _hide_attach_preview(self):
+        if self._hover_preview is not None and self._hover_preview.isVisible():
+            self._hover_preview.hide()
+
+    def _flash_feedback(self, text):
+        """操作反馈：状态栏 + 鼠标附近气泡双保险（状态栏可能被忽略）。"""
+        self._set_status(text)
+        try:
+            QToolTip.showText(QCursor.pos(), text, self)
+        except RuntimeError:
+            pass
 
     # ================= 聊天窗口拖动 =================
     def _drag_chat_window(self, x, y):
@@ -671,11 +1187,9 @@ class ChatWindow(QWidget):
     def show_chat(self):
         """打开窗口。配置刚被改过（比如刚登录）时重新加载。"""
         was_logged = bool(self._cfg.get("api_key"))
-        self._cfg = ai_config.load_config()
+        self._cfg = self._effective_cfg()
+        self._sync_serious_btn()   # 认真模式按钮跟随最新配置
         if ai_config.is_logged_in(self._cfg):
-            if not self._history and self._cfg.get("remember", False):
-                self._history = _history_load()
-                self._render_history()
             if not was_logged and not self._history:
                 self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
             self._set_status("")
@@ -686,91 +1200,189 @@ class ChatWindow(QWidget):
         self.activateWindow()
         self._input.setFocus()
 
-    # ================= 图片输入 =================
-    def _pick_images(self):
-        if len(self._pending_images) >= MAX_IMAGES_PER_MSG:
-            self._set_status("一次最多带 %d 张图哦" % MAX_IMAGES_PER_MSG)
+    # ================= 附件输入（图片 + 文件） =================
+    def _pick_files(self):
+        if self._attachment_count() >= MAX_ATTACHMENTS:
+            self._set_status("一次最多带 %d 个附件哦" % MAX_ATTACHMENTS)
             return
-        room = MAX_IMAGES_PER_MSG - len(self._pending_images)
+        room = MAX_ATTACHMENTS - self._attachment_count()
         paths, _f = QFileDialog.getOpenFileNames(
-            self, "选择图片（可多选）", "",
-            "图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp)")
-        self._add_images(paths[:room])
+            self, "选择图片或文件（可多选）", "",
+            "常用文件 (*.png *.jpg *.jpeg *.webp *.gif *.bmp "
+            "*.md *.markdown *.txt *.log *.csv *.json *.xml *.yml *.yaml "
+            "*.py *.js *.ts *.jsx *.tsx *.java *.c *.h *.cpp *.hpp *.cs "
+            "*.go *.rs *.rb *.php *.sh *.sql *.html *.css *.ipynb "
+            "*.docx *.pptx *.xlsx *.pdf *.rtf *.doc *.odt);;"
+            "所有文件 (*)")
+        self._add_attachments(paths[:room])
 
-    def _add_images(self, paths):
+    def _attachment_count(self):
+        return len(self._pending_images) + len(self._pending_files)
+
+    def _add_attachments(self, paths):
+        """把拖入/选择的文件分流：图片进 _pending_images，文档进 _pending_files。"""
         added = 0
+        unsupported = []
         for p in paths:
-            if len(self._pending_images) >= MAX_IMAGES_PER_MSG:
-                self._set_status("一次最多带 %d 张图哦" % MAX_IMAGES_PER_MSG)
+            if not p:
+                continue
+            if self._attachment_count() >= MAX_ATTACHMENTS:
+                self._set_status("一次最多带 %d 个附件哦" % MAX_ATTACHMENTS)
                 break
-            if not p or Path(p).suffix.lower() not in IMAGE_EXTS:
+            path = Path(p)
+            if not path.is_file():
                 continue
-            if not Path(p).is_file():
+            suffix = path.suffix.lower()
+            if suffix in IMAGE_EXTS:
+                pending, dup = self._pending_images, (p in self._pending_images)
+            elif suffix in _SUPPORTED_EXTS:
+                pending, dup = self._pending_files, (p in self._pending_files)
+            else:
+                unsupported.append(path.name)
                 continue
-            if p in self._pending_images:
+            if dup:
                 continue
-            self._pending_images.append(p)
+            pending.append(str(p))
             added += 1
         if added:
             self._refresh_preview()
-            self._set_status("")
-        elif paths:
-            self._set_status("这些文件不是支持的图片格式（png/jpg/webp/gif/bmp）")
+            if unsupported:
+                self._set_status("已添加 %d 个附件；「%s」类型暂不支持"
+                                 % (added, "、".join(unsupported[:3])))
+            else:
+                self._set_status("")
+        elif unsupported:
+            self._set_status("暂不支持「%s」这类文件（图片/md/docx/pptx/xlsx/pdf/代码等可以）"
+                             % "、".join(unsupported[:3]))
+
+    def _file_meta(self, path):
+        return describe_file(path)
 
     def _refresh_preview(self):
-        # 清掉旧缩略图
+        # 清掉旧 chip
         while self._preview_row.count():
             item = self._preview_row.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
+        # 与对话气泡同款胶囊 chip：图标 + 文件名 + ✕，悬停出预览
         for p in self._pending_images:
-            thumb = self._make_thumb(p)
-            if thumb is None:
-                continue
-            lbl = QLabel()
-            lbl.setPixmap(thumb)
-            lbl.setToolTip(Path(p).name + "（点击 ✕ 移除）")
-            self._preview_row.addWidget(lbl)
-            # 移除小按钮
-            btn = QPushButton("✕")
-            btn.setFixedSize(18, 18)
-            btn.setStyleSheet(
-                "QPushButton{background:#ffffffaa;border:1px solid #e0b53f;"
-                "border-radius:9px;font-size:10px;color:#8a5a12;padding:0;}")
-            btn.clicked.connect(lambda _c=False, pp=p: self._remove_image(pp))
-            self._preview_row.addWidget(btn)
-        self._preview_widget.setVisible(bool(self._pending_images))
+            self._preview_row.addWidget(self._make_input_chip(p, True))
+        for p in self._pending_files:
+            self._preview_row.addWidget(self._make_input_chip(p, False))
+        self._preview_widget.setVisible(self._attachment_count() > 0)
 
-    def _make_thumb(self, path, side=56):
+    def _make_input_chip(self, path, is_image):
+        """输入区附件胶囊（与气泡 chip 同风格）：浅灰圆角底 +
+        图标 + 文件名 + ✕ 移除按钮；悬停弹出与气泡一致的预览窗。
+        """
+        chip = _InputChip(path, is_image)
+        chip.sig_remove.connect(
+            lambda p=path: self._remove_attachment(p))
+        chip.hover_in.connect(self._show_attach_preview)
+        chip.hover_out.connect(self._hide_attach_preview)
+        return chip
+
+    def _thumb_data_url(self, path, side=320):
+        """聊天页内嵌预览：缩略图转 base64 data URL（按文件缓存）。"""
+        path = str(path)
+        try:
+            st = Path(path).stat()
+            key = (str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return ""
+        cached = self._thumb_cache.get(key)
+        if cached is not None:
+            return cached
+        url = ""
         pm = QPixmap(path)
-        if pm.isNull():
-            return None
-        return pm.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if not pm.isNull():
+            scaled = pm.scaled(side, side, Qt.KeepAspectRatio,
+                               Qt.SmoothTransformation)
+            buf = QBuffer()
+            buf.open(QIODevice.WriteOnly)
+            scaled.save(buf, "PNG")
+            url = "data:image/png;base64," + base64.b64encode(
+                bytes(buf.data())).decode("ascii")
+        self._thumb_cache[key] = url
+        return url
 
-    def _remove_image(self, path):
+    def _remove_attachment(self, path):
         if path in self._pending_images:
             self._pending_images.remove(path)
-            self._refresh_preview()
+        if path in self._pending_files:
+            self._pending_files.remove(path)
+        self._refresh_preview()
 
     def _clear_pending_images(self):
         self._pending_images = []
         self._refresh_preview()
 
+    def _clear_pending_attachments(self):
+        self._pending_images = []
+        self._pending_files = []
+        self._refresh_preview()
+
+    # ---- 拖放观测：真机拖不进时靠 [DND] 日志定位事件是否到达 Qt 层 ----
+    @staticmethod
+    def _dnd_log(msg):
+        try:
+            import sys as _sys
+            print("[DND] %s" % msg, file=_sys.stderr, flush=True)
+        except Exception:
+            pass
+
     def dragEnterEvent(self, e: QDragEnterEvent):
+        md = e.mimeData()
+        self._dnd_log("dragEnter urls=%s formats=%s"
+                      % (md.hasUrls(), [f for f in md.formats()][:5]))
+        if md.hasUrls():
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e: QDragMoveEvent):
+        # 技术栈方案关键坑（macOS/Qt）：dragEnterEvent 与 dragMoveEvent
+        # 必须同时放行——拖拽悬停期间 Qt 持续发 QDragMoveEvent，只在
+        # enter 里接受的话，macOS 上移动一下鼠标投放就被判定为拒绝，
+        # dropEvent 永远不触发（此前拖不进的真因）。
+        # 不打日志：悬停期间高频触发，会刷爆日志文件。
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
+        else:
+            e.ignore()
 
     def dropEvent(self, e: QDropEvent):
         paths = [u.toLocalFile() for u in e.mimeData().urls()
                  if u.isLocalFile()]
-        self._add_images(paths)
+        self._dnd_log("drop %d 个文件: %s" % (len(paths), paths[:3]))
+        if paths:
+            self._add_attachments(paths)
+        e.acceptProposedAction()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # macOS/Qt5 保险：个别场景下窗口显示前设置的 acceptDrops 对应的
+        # NSView 拖放注册会在显示时被重置——显示后再确认一次（幂等）。
+        if not self.acceptDrops():
+            self._dnd_log("show 后 acceptDrops 被重置，重新开启")
+            self.setAcceptDrops(True)
+        # macOS 原生拖放桥（幂等）：Qt 的 pasteboard 转换在新系统上对
+        # Finder 拖拽读不到内容（详见 dnd_bridge 模块注释）——桥在
+        # ObjC 层直接接管 QNSView 拖放回调并回调 _add_attachments。
+        try:
+            from . import dnd_bridge
+            dnd_bridge.set_logger(self._dnd_log)
+            dnd_bridge.install_for_window(self, self._add_attachments)
+        except Exception as exc:
+            self._dnd_log("原生桥安装异常: %s" % exc)
 
     # ================= 发送 =================
     def send(self):
         text = self._input.toPlainText().strip()
         images = list(self._pending_images)
-        if not text and not images:
+        files = list(self._pending_files)
+        if not text and not images and not files:
             return
         if (self._stream_start is not None or
                 (self._client is not None and self._client.isRunning())):
@@ -783,29 +1395,70 @@ class ChatWindow(QWidget):
             self._set_status("上一条请求仍在停止，请稍后再试")
             return
 
+        # 提取文件文本，作为附件块拼进消息（模型即可读到文档内容）
+        files_meta = []
+        file_blocks = []
+        failed = []
+        for p in files:
+            meta = self._file_meta(p)
+            body, note = extract_text(p)
+            if body is None:
+                failed.append("%s（%s）" % (meta["name"], note))
+                continue
+            header = "[附件文件 %s · %s]%s" % (
+                meta["name"], meta["kind"].upper(),
+                (" " + note) if note else "")
+            file_blocks.append("%s\n%s\n[/附件结束]" % (header, body))
+            files_meta.append(meta)
+        if failed:
+            self._set_status("这些文件无法读取，已跳过：%s" % "；".join(failed[:2]))
+        if files_meta and not text and not images and not file_blocks:
+            return
+        file_text = "\n\n".join(file_blocks)
+        full_text = text
+        if file_text:
+            full_text = (text + "\n\n" + file_text) if text else file_text
+
         # 组装消息：有图 -> vision 数组；无图 -> 纯文本
         if images:
             try:
-                content = build_image_content(text, images)
+                content = build_image_content(full_text, images)
             except ChatError as e:
                 self._set_status(str(e))
                 return
         else:
-            content = text
+            content = full_text
 
         # 在创建新消息前刷新配置，避免人设变化重绘时抹掉流式气泡。
         self.refresh_config()
         self._input.clear()
-        self._clear_pending_images()
-        self._append_bubble("user", text, image_paths=images)
-        self._history.append({"role": "user", "content": content})
+        self._clear_pending_attachments()
+        # 纯文件消息不再把文件名重复进文字——文件以 chip 胶囊展示
+        bubble_text = text or ""
+        self._append_bubble("user", bubble_text, image_paths=images,
+                            files=files_meta)
+        user_entry = {"role": "user", "content": content}
+        if images:
+            user_entry["images"] = [str(p) for p in images]
+        if files_meta:
+            user_entry["files"] = files_meta
+        self._history.append(user_entry)
         self._trim_history()
-        if self._cfg.get("remember", False):
+        if self._cfg.get("remember", True):
             try:
                 _history_save(self._history)
             except OSError as exc:
                 self._set_status("保存聊天记录失败：%s" % exc)
+        self._session_sync()
         self._sync_reply_history_indices()
+        self._launch_request(content)
+
+    def _launch_request(self, content):
+        """对当前 _history（末尾应是一条 user 消息）发起新一轮请求。
+
+        send() 与错误气泡的「↻ 重试」共用：挂 pending 气泡、构建
+        模型历史、启动 ChatClient、把发送按钮切为「■ 停止」。
+        """
         self._full_reply = ""
         self._stream_generation += 1
         generation = self._stream_generation
@@ -825,6 +1478,9 @@ class ChatWindow(QWidget):
             lambda full: self._on_done(full) if generation == self._stream_generation else None)
         self._client.sig_failed.connect(
             lambda msg: self._on_failed(msg) if generation == self._stream_generation else None)
+        # 认真模式过程透明：🔍 正在搜索 / 📖 正在读取网页 → 状态栏
+        self._client.sig_status.connect(
+            lambda msg: self._set_status(msg) if generation == self._stream_generation else None)
         self._btn_send.setText("■ 停止")
         try:
             self._btn_send.clicked.disconnect()
@@ -847,10 +1503,6 @@ class ChatWindow(QWidget):
         if not piece or self._stream_start is None:
             return
         self._full_reply += piece
-        if isinstance(self._view, KatexChatView):
-            self._history_view_messages[self._stream_start]["text"] = self._full_reply
-            self._sync_katex_messages()
-            return
         self._stream_pending_text += piece
         if not self._stream_timer.isActive():
             self._stream_timer.start(30)
@@ -864,25 +1516,46 @@ class ChatWindow(QWidget):
     def _on_failed(self, msg):
         if self._stream_start is None:
             return
-        reply_view_index = self._stream_start
+        reply_view_index = self._stream_view_index
         err = "⚠️ " + msg
         self._replace_pending_bubble(err, error=True)
         self._history.append({"role": "assistant", "content": err})
         self._trim_history()
         self._sync_reply_history_indices()
         self._register_reply_message(reply_view_index)
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except OSError:
+                pass
+        self._session_sync()
         self._reset_send_button()
 
     def _finish_reply(self):
-        reply_view_index = self._stream_start
-        self._replace_pending_bubble(self._full_reply)
-        self._history.append({"role": "assistant",
-                              "content": self._full_reply})
+        reply_view_index = self._stream_view_index
+        usage = self._client.usage if self._client is not None else None
+        tokens = _usage_to_tokens(usage, self._full_reply)
+        # 认真模式：本次回答引用的来源（气泡底部可点击链接）
+        sources = list(getattr(self._client, "sources", []) or []) \
+            if self._client is not None else []
+        self._replace_pending_bubble(self._full_reply, tokens=tokens,
+                                     sources=sources)
+        entry = {"role": "assistant", "content": self._full_reply,
+                 "tokens": tokens}
+        if sources:
+            # 历史里保留来源元数据（重开会话引用仍可点）；
+            # _flatten_for_model 发给模型时只留 role/content，不膨胀
+            entry["sources"] = sources
+        self._history.append(entry)
         self._trim_history()
         self._sync_reply_history_indices()
         self._register_reply_message(reply_view_index)
-        if self._cfg.get("remember", False):
+        if self._cfg.get("remember", True):
             _history_save(self._history)
+        self._session_sync()
+        self._ensure_title()
+        self._ensure_persona_label()
+        self._update_token_total()
         self._reset_send_button()
 
     def _reset_send_button(self):
@@ -894,6 +1567,56 @@ class ChatWindow(QWidget):
         self._btn_send.clicked.connect(self.send)
         # QThread 留到退出后再释放，避免运行中的线程被销毁。
         self._input.setFocus()
+
+    def _retry_failed(self, mid):
+        """错误气泡上的「↻ 重试」：撤掉失败回复，对原提问重新请求。
+
+        学 one-api/gpt-load 的失败容错思想，但重试决定权交给用户：
+        失败回复（红色气泡）删除后保留原提问，直接对现有历史再发起
+        一轮请求——不重复追加提问气泡。
+        """
+        busy = self._stream_start is not None or (
+            self._client is not None and self._client.isRunning())
+        if busy:
+            self._set_status("奶龙还在回复中，稍后再试")
+            return
+        mapping = self._reply_history_indices.get(mid)
+        if not mapping:
+            return
+        a_idx = mapping.get("assistant")
+        if not isinstance(a_idx, int) or not (0 <= a_idx < len(self._history)):
+            return
+        view_idx = next(
+            (i for i, m in enumerate(self._history_view_messages)
+             if m.get("id") == mid), None)
+        if view_idx is None or not self._history_view_messages[view_idx].get("error"):
+            return
+        last = self._history[a_idx - 1] if a_idx > 0 else None
+        if not isinstance(last, dict) or last.get("role") != "user":
+            self._set_status("找不到这条回复对应的提问，无法重试")
+            return
+        if not ai_config.is_logged_in(self._cfg):
+            self.open_brain()
+            return
+        if not self._cleanup_client():
+            self._set_status("上一条请求仍在停止，请稍后再试")
+            return
+        # 撤掉失败回复（历史 + 视图），原提问保留在历史末尾
+        del self._history[a_idx]
+        del self._history_view_messages[view_idx]
+        self._sync_reply_history_indices()
+        self._render_native_history()
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except OSError as exc:
+                self._set_status("保存聊天记录失败：%s" % exc)
+        self._session_sync()
+        # 直接重发原提问的 content（纯文本或 vision 数组均可）
+        content = last.get("content")
+        if isinstance(content, list):
+            content = _flatten_for_model(last).get("content", content)
+        self._launch_request(content)
 
     def _cleanup_client(self):
         """在主线程安全地收尾旧 client（等线程退出、再丢弃引用）。"""
@@ -909,80 +1632,190 @@ class ChatWindow(QWidget):
     def _esc(self, s):
         return _esc_html(s)
 
+    def _attachment_chip_html(self, path, is_image=False, meta=None):
+        """附件 chip：浅灰小胶囊（图标 + 文件名 + 类型），内嵌在消息
+        文字流里，视觉宽度基本固定（约三分之一对话区）。
+
+        文件名按显示宽度（全角=2 半角=1）截断出固定预算，末尾固定
+        带「[类型]」后缀。悬停弹预览：包在 <a href="attach:N"> 里，
+        highlighted 信号拿到 href 后查 _attach_hrefs 找到本地路径。
+        QTextBrowser 的 HTML 子集不支持圆角/内边距，用 &nbsp; 撑出
+        胶囊感。
+        """
+        path = str(path or "")
+        meta = meta or {}
+        name = meta.get("name") or (Path(path).name if path else "图片")
+        kind = (meta.get("kind") or Path(path).suffix.lstrip(".")
+                or ("图片" if is_image else "文件")).upper()
+        body_budget = 14                       # 显示宽度预算（半角单位）
+        shown = _fit_display_width(name, body_budget)
+        shown = "%s[%s]" % (shown, kind[:6])   # 末尾固定显示类型
+        if is_image and path:
+            icon = ('<img src="%s" width="16" height="16">'
+                    % Path(path).as_posix())
+        else:
+            icon = meta.get("icon") or ("🖼" if is_image else "📄")
+        href = "attach:%d" % self._attach_hrefs_seq
+        self._attach_hrefs[href] = path
+        self._attach_hrefs_seq += 1
+        return ('<a href="%s" style="color:#1c1c1e; '
+                'background-color:#ececee;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
+                % (href, icon, _esc_html(shown)))
+
     def _bubble_html(self, role, text, pending=False, error=False,
-                     image_paths=None):
-        who = "🐲 奶龙" if role == "assistant" else "🧑 我"
+                     image_paths=None, files=None, message_id=None,
+                     tokens=None, sources=None):
+        # 发送者行：奶龙用圆角头像图；「我」右侧显示人形头像
         if role == "assistant":
+            who = ('<img src="nailong-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">奶龙</span>')
             color = "#c0392b" if error else "#6b4a00"
         else:
+            who = ('<img src="user-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">我</span>')
             color = "#2c4a6b"
-        # 流式期间显示纯文本，完成后再一次性渲染 Markdown。
+        # 流式期间显示纯文本，完成后再一次性渲染 Markdown + 公式图片。
+        code_sink = [] if (role == "assistant" and not error
+                           and not pending) else None
         if role == "assistant" and not error and not pending:
-            # 助手回复（已完成）：Markdown 渲染，块级气泡
-            shown = _md_html(text or "")
+            # 助手回复（已完成）：Markdown 渲染（代码块登记供「复制代码」）
+            shown = self._math_markdown_html(
+                text or "", code_key=message_id, code_sink=code_sink)
+            if message_id:
+                self._code_blocks[message_id] = code_sink
+        elif role == "user" and not error:
+            # 用户消息：纯文本排版，但同样渲染闭合公式
+            shown = self._math_plain_html(text or "")
         else:
-            # 用户消息 / 错误提示 / 流式中的助手消息：纯文本 + 换行
+            # 错误提示 / 流式中的助手消息：纯文本 + 换行
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
             shown += '<span style="color:#c98f1b;">▍</span>'
-        img_html = ""
+        # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流，
+        # 悬停出预览（attach: 链接 + highlighted 信号）。
+        chips = []
         for p in (image_paths or []):
-            img_html += ('<img src="%s" width="96" style="border-radius:8px;'
-                         ' margin:4px 4px 0 0;">' % Path(p).as_posix())
+            chips.append(self._attachment_chip_html(p, is_image=True))
+        for f in (files or []):
+            chips.append(self._attachment_chip_html(
+                f.get("path") or "", is_image=False, meta=f))
+        chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
+        # 气泡：奶龙回复=白色卡片容器靠左；我=浅蓝卡片容器靠右
+        # （豆包式；表格 align="right" 实证生效 → QTextTableFormat 对齐）。
+        # 流式/错误=色块（流式受 UTF-16 位置追踪限制，不能包表格）。
         if role == "assistant" and not error and not pending:
-            body = img_html + (
-                '<div style="background:transparent; border:0; color:%s;'
-                ' border-radius:10px; padding:8px 10px; margin:2px 0;'
-                ' line-height:normal;">%s</div>'
-            ) % (color, shown)
+            body = ('<table width="100%%" cellspacing="0" cellpadding="8" '
+                    'border="1" bordercolor="#e7e3d8" bgcolor="#ffffff">'
+                    '<tr><td>%s%s</td></tr></table>') % (chip_html, shown)
+        elif role == "user" and not error:
+            body = ('<table align="right" width="72%%" cellspacing="0" '
+                    'cellpadding="8" border="1" bordercolor="#d8e4f2" '
+                    'bgcolor="#f0f6fd"><tr><td><span style="color:%s;">'
+                    '%s%s</span></td></tr></table>') % (color, chip_html,
+                                                        shown)
         else:
-            body = img_html
-            if shown:
-                body += ('<span style="background:transparent; border:0;'
-                         ' color:%s; border-radius:10px; padding:6px 10px;'
-                         ' display:inline-block;">%s</span>'
-                         ) % (color, shown)
-            if not body:
-                body = ('<span style="background:transparent; border:0;'
-                        ' color:%s; border-radius:10px; padding:6px 10px;">🖼 图片</span>'
-                        ) % (color)
-        return (
-            '<div style="margin:6px 0;">'
-            '<span style="font-size:11px; color:#b08d4f;">%s</span><br>'
-            '%s</div>'
-        ) % (who, body)
-
-    def _sync_katex_messages(self):
-        self._update_selection_controls()
-        self._view.set_chat_html(self._history_view_messages)
+            bg = "#fdecec" if error else "#fdf6e0"
+            body = ('<span style="background-color:%s; color:%s;">%s%s</span>'
+                    ) % (bg, color, chip_html, shown)
+        if not body.strip():
+            body = ('<span style="background-color:#fdf6e0; color:%s;">'
+                    '🖼 图片</span>') % (color,)
+        # 本次回复的 token 消耗（气泡下方小字）
+        if role == "assistant" and not pending and not error and tokens:
+            try:
+                total = int(tokens.get("total") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if total > 0:
+                if tokens.get("estimated"):
+                    tip = "⚡ 本次回复约消耗 %d tokens" % total
+                else:
+                    tip = ("⚡ 本次消耗 %d tokens（提问 %d + 回复 %d）"
+                           % (total, int(tokens.get("prompt") or 0),
+                              int(tokens.get("completion") or 0)))
+                body += ('<div style="font-size:10px; color:#b0a08a;'
+                         ' margin-top:2px;">%s</div>' % tip)
+        # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开
+        if (sources and role == "assistant" and not pending
+                and not error):
+            cite = []
+            for i, s in enumerate(sources[:8]):
+                if not isinstance(s, dict) or not (s.get("url") or ""):
+                    continue
+                title = str(s.get("title") or s.get("url") or "来源")
+                t = title if len(title) <= 34 else title[:33] + "…"
+                cite.append('<a href="%s" style="color:#3b6ff0;'
+                            ' font-size:11px;">[%d] %s</a>'
+                            % (_esc_html(str(s.get("url"))), i + 1,
+                               _esc_html(t)))
+            if cite:
+                body += ('<div style="margin-top:4px; color:#9a9aa0;'
+                         ' font-size:11px;">来源：%s</div>'
+                         % "&nbsp;".join(cite))
+        # 动作行：独立小按钮（复制 / 删除 / 失败重试）。
+        # 删除=连着上面的提问一起删（一对）；多选模式已按需求移除。
+        if message_id:
+            links = []
+            if role == "assistant" and not error and not pending:
+                links.append('<a href="copymsg:%s" style="color:#7a6216;'
+                             ' background:#faf5e6; border:1px solid #e8dcc0;'
+                             ' font-size:11px; text-decoration:none;">'
+                             '⧉ 复制</a>' % message_id)
+            if role == "assistant" and error:
+                links.append('<a href="retry:%s" style="color:#c0392b;'
+                             ' background:#fdf0ee; border:1px solid #ecc8c2;'
+                             ' font-size:11px; text-decoration:none;">'
+                             '↻ 重试</a>' % message_id)
+            links.append('<a href="delmsg:%s" style="color:#a2402c;'
+                         ' background:#faf1ee; border:1px solid #e8cfc6;'
+                         ' font-size:11px; text-decoration:none;">'
+                         '🗑 删除</a>' % message_id)
+            body += ('<div style="margin-top:3px;">%s</div>'
+                     % '&nbsp;&nbsp;'.join(links))
+        # 发送者行：奶龙靠左；我靠右。注意 append() 会丢弃 div 的
+        # align/text-align（实验实证），所以右对齐用无边框小表格实现。
+        if role == "assistant":
+            head = ('<div><span style="font-size:11px; color:#b08d4f;">'
+                    '%s</span></div>') % who
+        else:
+            head = ('<table align="right" border="0" cellspacing="0" '
+                    'cellpadding="0"><tr><td><span style="font-size:11px; '
+                    'color:#b08d4f;">%s</span></td></tr></table>') % who
+        return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
 
     def _append_bubble(self, role, text, pending=False, error=False,
-                       image_paths=None):
-        if isinstance(self._view, KatexChatView):
-            if not pending and self._stream_start is not None:
-                self._flush_streaming_bubble()
-            message = {"role": role, "text": text or "", "error": bool(error)}
-            if role == "assistant" and not pending:
-                message["id"] = uuid.uuid4().hex
-            self._history_view_messages.append(message)
-            self._sync_katex_messages()
-            if pending:
-                self._stream_start = len(self._history_view_messages) - 1
-            self._scroll_bottom()
-            return
+                       image_paths=None, files=None, ghost=False):
+        """ghost=True 表示不进入 _history 的提示气泡（欢迎语等），
+        不参与「回复 <-> 历史」配对，也不会被删除操作命中。"""
         if not pending and self._stream_start is not None:
             self._flush_streaming_bubble()
+        # 公共：维护逻辑消息列表
+        message = {"role": role, "text": text or "", "error": bool(error)}
+        # ghost 气泡（欢迎语等）不分配 id：不显示“选择删除”入口
+        if role == "assistant" and not pending and not ghost:
+            message["id"] = uuid.uuid4().hex
+        if ghost:
+            message["ghost"] = True
+        paths = [str(p) for p in (image_paths or [])]
+        if paths:
+            message["images"] = paths
+            message["thumbs"] = [self._thumb_data_url(p) for p in paths]
+        if files:
+            message["files"] = list(files)
+        self._history_view_messages.append(message)
+        if pending:
+            self._stream_view_index = len(self._history_view_messages) - 1
+
+        # 写入 QTextDocument
+        self._ensure_image_resources(paths)
         doc = self._view.document()
-        for p in (image_paths or []):
-            if doc.resource(QTextDocument.ImageResource, QUrl(Path(p).as_posix())).isNull():
-                doc.addResource(QTextDocument.ImageResource,
-                                QUrl(Path(p).as_posix()), QImage(p))
         cursor = QTextCursor(doc)
         cursor.movePosition(QTextCursor.End)
         previous_end = cursor.position()
         was_empty = doc.isEmpty()
-        self._view.append(self._bubble_html(role, text, pending, error,
-                                            image_paths))
+        self._view.append(self._bubble_html(
+            role, text, pending, error, paths, files,
+            message_id=None if pending else message.get("id")))
         if pending:
             cursor.movePosition(QTextCursor.End)
             self._stream_bubble_start = previous_end + (0 if was_empty else 1)
@@ -991,6 +1824,93 @@ class ChatWindow(QWidget):
                 (text + "▍").encode("utf-16-le")) // 2
             self._stream_placeholder = True
         self._scroll_bottom()
+
+    def _ensure_image_resources(self, paths):
+        """把本地图片注册进 QTextDocument 供 <img> 显示。"""
+        doc = self._view.document()
+        for p in (paths or []):
+            if doc.resource(QTextDocument.ImageResource,
+                            QUrl(Path(p).as_posix())).isNull():
+                doc.addResource(QTextDocument.ImageResource,
+                                QUrl(Path(p).as_posix()), QImage(p))
+
+    # ---------------- 公式渲染（MathJax SVG -> 高清图片内嵌） ----------------
+    def _math_max_width(self):
+        """公式图片最大显示宽度（跟随视图宽度，带下限兜底）。"""
+        try:
+            w = self._view.viewport().width()
+        except RuntimeError:
+            w = 0
+        return max(220, w - 48) if w and w > 300 else 324
+
+    def _math_segment_html(self, kind, content, color):
+        """单个公式片段 -> 内嵌高清 <img>；渲染失败回退原始 LaTeX 文本。"""
+        display = (kind == "block")
+        result = math_render.render_png(content, color=color, display=display)
+        if result is None:
+            # 回退：保留原始 LaTeX（便于复制，也不丢信息）
+            raw = ("$$%s$$" % content.strip()) if kind == "block" \
+                else ("$%s$" % content)
+            return ('<span style="font-family:Menlo,Consolas,monospace; '
+                    'font-size:12px; color:#8a6d1f;">%s</span>'
+                    % _esc_html(raw))
+        png, w, h = result
+        doc = self._view.document()
+        img = QImage.fromData(png)
+        url = "math:" + math_render.cache_key(content, display, color)
+        doc.addResource(QTextDocument.ImageResource, QUrl(url), img)
+        max_w = self._math_max_width()
+        if w > max_w:
+            h = max(1, round(h * max_w / w))
+            w = max_w
+        if kind == "block":
+            return ('<div align="center" style="margin:4px 0;">'
+                    '<img src="%s" width="%d" height="%d"></div>'
+                    % (url, w, h))
+        return ('<img src="%s" width="%d" height="%d" '
+                'style="vertical-align:middle;">' % (url, w, h))
+
+    @staticmethod
+    def _has_math(segments):
+        return any(kind != "text" for kind, _ in segments)
+
+    def _math_markdown_html(self, text, code_key=None, code_sink=None):
+        """已完成助手回复：公式占位 -> Markdown 渲染 -> 占位替换为公式图片。
+
+        占位符方案保证公式内容不会被 Markdown 规则（转义/加粗/表格）
+        破坏，也保证代码块内的 $ 不会被误判（split_math 已处理）。
+        """
+        segments = math_render.split_math(text)
+        if not self._has_math(segments):
+            return _md_html(text, code_key=code_key, code_sink=code_sink)
+        pieces, table = [], {}
+        for idx, (kind, content) in enumerate(segments):
+            if kind == "text":
+                pieces.append(content)
+                continue
+            ph = "\x02MATH%d\x03" % idx
+            pieces.append(ph)
+            table[ph] = self._math_segment_html(
+                kind, content, math_render.COLOR_ASSISTANT)
+        joined = _md_html("".join(pieces), code_key=code_key,
+                          code_sink=code_sink)
+        for ph, html in table.items():
+            joined = joined.replace(ph, html)
+        return joined
+
+    def _math_plain_html(self, text):
+        """用户消息（纯文本排版）中同样支持公式。"""
+        segments = math_render.split_math(text)
+        if not self._has_math(segments):
+            return _esc_html(text or "").replace("\n", "<br>")
+        parts = []
+        for kind, content in segments:
+            if kind == "text":
+                parts.append(_esc_html(content).replace("\n", "<br>"))
+            else:
+                parts.append(self._math_segment_html(
+                    kind, content, math_render.COLOR_USER))
+        return "".join(parts)
 
     def _update_streaming_bubble(self):
         """兼容旧调用：把待刷新的增量排入定时器。"""
@@ -1030,46 +1950,44 @@ class ChatWindow(QWidget):
             self._stream_timer.stop()
         self._stream_pending_text = ""
         self._stream_start = None
+        self._stream_view_index = None
         self._stream_end = None
         self._stream_bubble_start = None
         self._stream_placeholder = False
         self._stream_trailing_cr = False
 
-    def _replace_pending_bubble(self, text, error=False):
+    def _replace_pending_bubble(self, text, error=False, tokens=None,
+                                sources=None):
         if self._stream_start is None:
             return
-        if isinstance(self._view, KatexChatView):
-            message = {"role": "assistant", "text": text or "", "error": bool(error)}
-            if not error:
-                message["id"] = uuid.uuid4().hex
-            self._history_view_messages[self._stream_start] = message
-            self._sync_katex_messages()
-            self._reset_stream_pending()
-            self._scroll_bottom()
-            return
+        # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
+        idx = self._stream_view_index
+        self._history_view_messages[idx] = {
+            "role": "assistant", "text": text or "", "error": bool(error),
+            "id": uuid.uuid4().hex}
+        if tokens and not error:
+            self._history_view_messages[idx]["tokens"] = dict(tokens)
+        if sources:
+            self._history_view_messages[idx]["sources"] = list(sources)
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
         cursor = QTextCursor(self._view.document())
-        cursor.setPosition(self._stream_start)
+        cursor.setPosition(self._stream_bubble_start)
         cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
-        if error:
-            cursor.insertHtml('<span style="color:#c0392b;">%s</span>' %
-                              _esc_html(text).replace("\n", "<br>"))
-        else:
-            cursor.insertHtml('<div style="color:#6b4a00;">%s</div>' %
-                              _md_html(text))
+        cursor.removeSelectedText()
         self._reset_stream_pending()
+        m = self._history_view_messages[idx]
+        self._view.append(self._bubble_html(
+            "assistant", m["text"], error=bool(error),
+            message_id=m["id"],
+            tokens=m.get("tokens")))
         sb.setValue(sb.maximum() if at_bottom else old_value)
 
     def _remove_pending_bubble(self):
         if self._stream_start is None:
             return
-        if isinstance(self._view, KatexChatView):
-            del self._history_view_messages[self._stream_start]
-            self._sync_katex_messages()
-            self._reset_stream_pending()
-            return
+        del self._history_view_messages[self._stream_view_index]
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         cursor = QTextCursor(self._view.document())
@@ -1081,10 +1999,11 @@ class ChatWindow(QWidget):
 
     def _render_history(self):
         self._reset_stream_pending()
-        self._selected_reply_ids.clear()
         self._reply_history_indices.clear()
         if not self._history:
-            self._history_view_messages = [{"role": "assistant", "text": self._greeting_text()}]
+            self._history_view_messages = [
+                {"role": "assistant", "text": self._greeting_text(),
+                 "ghost": True}]
         else:
             self._history_view_messages = []
             pending_users = []
@@ -1094,30 +2013,65 @@ class ChatWindow(QWidget):
                 if isinstance(content, list):
                     content = _flatten_for_model(history_message).get("content", "")
                 message = {"role": role, "text": content}
+                # 错误回复（_on_failed 写入时带 ⚠️ 前缀）：重建视图时
+                # 保留错误标记，重开后仍渲染成红色气泡 + 重试链接，
+                # 否则会被当成正常回复走白卡 Markdown 渲染。
+                if (role == "assistant" and isinstance(content, str)
+                        and content.startswith("⚠️")):
+                    message["error"] = True
+                paths = history_message.get("images") or []
+                if paths:
+                    message["images"] = [str(p) for p in paths]
+                    message["thumbs"] = [self._thumb_data_url(p)
+                                         for p in paths]
+                file_meta = history_message.get("files") or []
+                if file_meta:
+                    message["files"] = list(file_meta)
                 if role == "user":
                     pending_users.append(index)
                 elif role == "assistant":
                     message_id = uuid.uuid4().hex
                     message["id"] = message_id
+                    if isinstance(history_message.get("tokens"), dict):
+                        message["tokens"] = dict(history_message["tokens"])
                     self._reply_history_indices[message_id] = {
                         "assistant": index,
                         "users": pending_users[:],
                     }
                     pending_users.clear()
                 self._history_view_messages.append(message)
-        self._update_selection_controls()
-        self._view.set_chat_html(self._history_view_messages)
+        self._render_native_history()
+
+    def _render_native_history(self):
+        """按逻辑消息列表重画 QTextDocument。"""
+        self._view.clear()
+        self._ensure_avatar_resource()   # clear() 会顺带清掉文档资源缓存
+        self._code_blocks.clear()        # 重画后各消息重新登记自己的代码块
+        self._attach_hrefs.clear()       # 重画后各 chip 重新登记悬停预览路径
+        for m in self._history_view_messages:
+            paths = [str(p) for p in (m.get("images") or [])]
+            self._ensure_image_resources(paths)
+            mid = m.get("id")
+            deletable = (m.get("role") == "assistant"
+                         and not m.get("ghost") and mid)
+            self._view.append(self._bubble_html(
+                m.get("role"), m.get("text", ""),
+                error=bool(m.get("error")),
+                image_paths=paths, files=m.get("files") or [],
+                message_id=mid if deletable else None,
+                tokens=m.get("tokens"), sources=m.get("sources")))
+        self._update_token_total()
+        self._scroll_bottom()
 
     def _sync_reply_history_indices(self):
         """Rebuild stable reply mappings after history trimming or appending."""
         assistant_views = [m for m in self._history_view_messages
-                           if m.get("role") == "assistant" and m.get("id")]
+                           if m.get("role") == "assistant"
+                           and m.get("id") and not m.get("ghost")]
         history_assistants = [i for i, m in enumerate(self._history)
                               if m.get("role") == "assistant"]
-        # An initial greeting is displayed but is not part of conversation history.
-        offset = max(0, len(assistant_views) - len(history_assistants))
         mapping = {}
-        for view, index in zip(assistant_views[offset:], history_assistants):
+        for view, index in zip(assistant_views, history_assistants):
             users = []
             for prior in range(index - 1, -1, -1):
                 if self._history[prior].get("role") == "assistant":
@@ -1135,41 +2089,24 @@ class ChatWindow(QWidget):
             return
         self._sync_reply_history_indices()
 
-    def _on_reply_selection_changed(self, message_id, selected):
-        if message_id not in self._reply_history_indices:
-            return
-        if selected:
-            self._selected_reply_ids.add(message_id)
-        else:
-            self._selected_reply_ids.discard(message_id)
-        self._update_selection_controls()
+    def _delete_reply_pair(self, mid):
+        """删除一条回复及它对应的提问（一对）。多选模式已移除。
 
-    def _update_selection_controls(self):
-        count = len(self._selected_reply_ids)
-        busy = self._stream_start is not None or (
-            self._client is not None and self._client.isRunning())
-        self._btn_delete_selected.setEnabled(count > 0 and not busy)
-        self._btn_delete_selected.setToolTip(
-            "正在生成回复时无法删除" if busy else "删除所选奶龙回复及对应提问")
-        self._lbl_selected.setText("已选 %d 条" % count if count else "")
-
-    def _delete_selected_replies(self):
+        mid：消息视图 id（错误回复同样支持——失败记录也没必要留）。
+        """
         if self._stream_start is not None or (
                 self._client is not None and self._client.isRunning()):
             self._set_status("请等奶龙回复完成后再删除")
             return
-        selected = [self._reply_history_indices[mid]
-                    for mid in self._selected_reply_ids
-                    if mid in self._reply_history_indices]
-        if not selected:
+        mapping = self._reply_history_indices.get(mid)
+        if not mapping:
             return
-        remove_indices = set()
-        for item in selected:
-            remove_indices.add(item["assistant"])
-            remove_indices.update(item["users"])
-        updated = [m for i, m in enumerate(self._history) if i not in remove_indices]
+        remove_indices = {mapping["assistant"]}
+        remove_indices.update(mapping.get("users") or [])
+        updated = [m for i, m in enumerate(self._history)
+                   if i not in remove_indices]
         try:
-            if self._cfg.get("remember", False):
+            if self._cfg.get("remember", True):
                 _history_save(updated)
             else:
                 _history_clear()
@@ -1177,8 +2114,9 @@ class ChatWindow(QWidget):
             self._set_status("保存删除结果失败，聊天记录未更改：%s" % exc)
             return
         self._history = updated
+        self._session_sync()
         self._render_history()
-        self._set_status("已删除 %d 组对话" % len(selected))
+        self._flash_feedback("已删除这组提问和回复")
 
     def _greeting_text(self):
         """空历史时的欢迎语：从人设提取名字，提不到就用通用问候。"""
@@ -1195,10 +2133,6 @@ class ChatWindow(QWidget):
         return "嗨！有什么想聊的尽管说～（也可以发图片给我看）"
 
     def _scroll_bottom(self):
-        if isinstance(self._view, KatexChatView):
-            # WebEngine 的消息更新及滚动由页面内的 setChat() 完成；
-            # QWebEngineView 并不提供 QTextBrowser 的 verticalScrollBar()。
-            return
         sb = self._view.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -1208,61 +2142,609 @@ class ChatWindow(QWidget):
 
     # ================= 工具 =================
     def refresh_config(self):
-        """重新读取 AI 配置（人设/参数改过后调用），下一条消息即生效。
+        """重读全局配置并按当前会话大脑合并（send 前调用，无副作用）。
 
-        人设变了会清空内存里的对话历史：旧对话都是旧人设下的语境，
-        不清掉的话模型会跟着历史继续演旧角色，新人设压不住。
+        人设/随机度等"大脑"参数是会话独立的（brain 优先），全局配置只
+        提供缺省值与连接层（Key/服务商/搜索引擎）。改全局不再清空对话。
         """
-        old_prompt = (self._cfg.get("persona_prompt") or "").strip()
-        self._cfg = ai_config.load_config()
-        new_prompt = (self._cfg.get("persona_prompt") or "").strip()
-        if old_prompt != new_prompt and self._history:
-            if self._stream_start is not None:
-                self.stop()
-            self._history = []
-            self._history_view_messages = []
-            _history_clear()
-            self._render_history()
-            self._set_status("人设已更新，对话已重新开始～")
+        self._cfg = self._effective_cfg()
+        if getattr(self, "_btn_serious", None) is not None:
+            self._sync_serious_btn()
+
+    # ================= 认真模式开关 =================
+    def _on_serious_clicked(self, checked):
+        """切换认真模式：写全局配置（读-改-存，不碰会话 brain 键）。"""
+        cfg = ai_config.load_config()
+        cfg["serious_mode"] = bool(checked)
+        ai_config.save_config(cfg)
+        self.refresh_config()
+        self._set_status(
+            "认真模式已开启：事实问题会先联网查证，回答带来源编号"
+            if checked else "已切回闲聊模式")
+
+    def _sync_serious_btn(self):
+        """按当前配置同步认真模式按钮的选中态与外观。"""
+        on = bool(self._cfg.get("serious_mode"))
+        self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
+        self._btn_serious.setText("🎯 认真中" if on else "🎯 认真模式")
+        self._btn_serious.setStyleSheet(
+            "QPushButton{background:#3b6ff0; color:#ffffff; border:none;"
+            " border-radius:6px; padding:0 10px; font-weight:600;}"
+            if on else "")
+
+    # 测试可替换的大脑对话框类（None=用真实的 BrainDialog）
+    _brain_dialog_cls = None
+
+    def _open_brain_dialog(self, brain, persona_locked=False):
+        """打开大脑对话框；brain 为 dict 时是会话模式，None 时全局模式。
+
+        persona_locked：会话模式下人设是否只读（已创建的对话锁定，
+        新建对话可填写）。
+        """
+        from .login_dialog import BrainDialog
+        # getattr：实例属性（测试替身）与类属性均可覆盖
+        cls = getattr(self, "_brain_dialog_cls", None) or BrainDialog
+        return cls(self, session_brain=brain, persona_locked=persona_locked)
 
     def open_brain(self):
-        """打开「奶龙的智能大脑」。放在这里方便测试；PetWindow 也会调。"""
-        from .login_dialog import BrainDialog
-        dlg = BrainDialog(self)
+        """打开「这个奶龙的大脑」（会话独立人设/参数；Key/服务商仍全局）。
+
+        已创建的对话人设只读（创建时定好），其余参数可调。
+        未登录时对话框先显示登录页（Key 存全局，所有奶龙共用连接）。
+        """
+        if self._session is None:
+            dlg = self._open_brain_dialog(None)
+            dlg.exec_()
+            if dlg.config_changed:
+                self.refresh_config()
+            return
+        brain = self._session_brain_of(self._session)
+        before = dict(brain)
+        dlg = self._open_brain_dialog(brain, persona_locked=True)
         dlg.exec_()
-        if dlg.config_changed:
-            self.refresh_config()
-        if not ai_config.is_logged_in(self._cfg):
-            self._set_status("未登录：去大脑设置里填 API Key 就能聊啦")
+        if dlg.config_changed and brain != before:
+            # 参数变了：写回会话；人设已锁定不会变，仅参数调整时
+            # 不必重总结人设标签
+            self._session["brain"] = dict(brain)
+            self._session["persona_prompt"] = brain.get("persona_prompt") or ""
+            self._session_sync()
+            self._cfg = self._effective_cfg()
+            self._refresh_sidebar()
+        elif dlg.config_changed:
+            self.refresh_config()            # 只动了全局（如登录 Key）
 
     def _set_status(self, text):
         self._lbl_status.setText(text)
+        self._lbl_status.setToolTip(text or "")   # 被截断时悬停可看全文
 
-    def _clear_history(self):
-        ret = QMessageBox.question(
-            self, "清空聊天记录", "确定要忘掉所有聊天内容吗？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if ret != QMessageBox.Yes:
-            return
-        self._stream_generation += 1
-        if self._stream_start is not None and self._client is not None:
-            self._client.cancel()
+    def _update_token_total(self):
+        """刷新工具行的会话累计 token（学 new-api 仪表盘的微缩版）。
+
+        数据源：_history 里各 assistant 消息落盘的 tokens.total
+        （服务端 usage 优先、本地估算兜底），删除/清空/切换会话后
+        会随重画自动刷新。
+        """
+        total = 0
+        for m in self._history:
+            if m.get("role") != "assistant":
+                continue
+            tokens = m.get("tokens")
+            if not isinstance(tokens, dict):
+                continue
+            try:
+                total += int(tokens.get("total") or 0)
+            except (TypeError, ValueError):
+                continue
+        if total > 0:
+            self._lbl_tokens.setText("⚡ 累计 %s tokens" % format(total, ","))
+        else:
+            self._lbl_tokens.setText("")
+
+    # ================= 对话历史（多会话）=================
+    def _session_init(self):
+        """载入会话表：恢复上次对话（含各自人设），或迁移/新建。"""
+        try:
+            data = _sessions_load()
+        except Exception:
+            data = {"version": 1, "active_id": None, "sessions": []}
+        sessions = [s for s in data.get("sessions") or []
+                    if isinstance(s, dict) and s.get("id")]
+        active = next((s for s in sessions
+                       if s.get("id") == data.get("active_id")), None)
+        if active is None and sessions:
+            active = max(sessions, key=lambda s: s.get("updated") or 0)
+        if active is None:
+            active = _new_session_dict()
+            sessions.insert(0, active)
+        self._sessions_data = {"version": 1,
+                               "active_id": active["id"],
+                               "sessions": sessions}
+        self._session = active
+        self._apply_session(active)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+
+    def _effective_persona(self):
+        """当前生效人设：会话级优先，未设置则用全局配置。"""
+        p = (self._session or {}).get("persona_prompt")
+        if p is None:
+            p = self._cfg.get("persona_prompt") or ""
+        return p
+
+    def _persona_enabled(self):
+        """当前会话是否开启人设：会话 brain 优先，未设置回落全局。"""
+        brain = (self._session or {}).get("brain") or {}
+        v = brain.get("persona_enabled")
+        if v is None:
+            v = self._cfg.get("persona_enabled", True)
+        return bool(v)
+
+    def _apply_session(self, session):
+        """把指定会话载入界面：消息、独立大脑、视图重置。"""
+        self._session = session
+        self._session_brain_of(session)      # 旧会话无 brain 时迁移（原地写回）
         self._history = []
-        self._full_reply = ""
+        if self._cfg.get("remember", True):
+            self._history = [dict(m) for m in (session.get("messages") or [])]
+        self._cfg = self._effective_cfg()    # 会话大脑优先，缺省回落全局
+        self._history_view_messages = []
+        self._reply_history_indices.clear()
         self._reset_stream_pending()
-        self._reset_send_button()
-        _history_clear()
         self._render_history()
-        self._set_status("")
+        # 有专属人设但还没有标签时，让 AI 总结一个「傲娇奶龙」式标签
+        self._ensure_persona_label()
+
+    # ================= 会话独立大脑 =================
+    def _session_brain_of(self, session):
+        """取会话的大脑 dict；旧会话（无 brain 字段）自动迁移并原地写回。
+
+        旧语义 persona_prompt=None 表示"继承全局"；迁移时快照全局现值，
+        从此人设完全归会话所有（全局改动不再影响已有奶龙）。
+        persona_prompt 镜像字段同步维护（persona_label/侧栏沿用）。
+        """
+        brain = dict(session.get("brain") or {})
+        if "persona_prompt" not in brain:
+            p = session.get("persona_prompt")
+            if p is None:
+                p = ai_config.load_config().get("persona_prompt") or ""
+            brain["persona_prompt"] = p or ""
+            session["brain"] = dict(brain)
+        session["persona_prompt"] = brain.get("persona_prompt") or ""
+        return brain
+
+    def _effective_cfg(self):
+        """全局配置 + 当前会话大脑合并（brain 里有的键优先）。"""
+        cfg = ai_config.load_config()
+        brain = (self._session or {}).get("brain") or {}
+        for k in ("persona_enabled", "persona_prompt", "temperature",
+                  "max_tokens", "history_limit", "web_search"):
+            v = brain.get(k)
+            if v is not None:
+                cfg[k] = v
+        return cfg
+
+    def _session_sync(self):
+        """把当前消息刷回会话表（remember=False 时只记元数据）。
+
+        updated 只在消息内容真的变化时刷新（条数 + 末条摘要指纹）：
+        点开/切换对话不会把「最后活动时间」顶成打开时刻。
+        """
+        if self._session is None or self._sessions_data is None:
+            return
+        import time
+        if self._cfg.get("remember", True):
+            self._session["messages"] = _plain_messages(self._history)
+        else:
+            self._session["messages"] = []
+        fp = self._session_fingerprint()
+        if fp != self._session.get("_sync_fp"):
+            self._session["_sync_fp"] = fp
+            self._session["updated"] = time.time()
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+
+    def _session_fingerprint(self):
+        """消息内容指纹：「条数|末条内容前 80 字」。
+
+        必须是纯字符串：tuple 经 JSON 落盘再读回会变 list，
+        `tuple != list` 恒为真，导致每次点开对话都把时间刷成打开时刻。
+        """
+        if not self._history:
+            return "0|"
+        last = self._history[-1]
+        content = last.get("content")
+        if isinstance(content, list):
+            content = _flatten_for_model(last).get("content", "")
+        return "%d|%s" % (len(self._history), str(content)[:80])
+
+    def _switch_session(self, sid):
+        """切换到指定会话（当前消息先刷回）。流式进行中禁止切换。"""
+        if self._stream_start is not None or (
+                self._client is not None and self._client.isRunning()):
+            self._set_status("奶龙还在说话呢，等回复完成再切换对话")
+            return False
+        if self._session is None or sid == self._session.get("id"):
+            return True
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return False
+        self._session_sync()
+        self._apply_session(target)
+        self._sessions_data["active_id"] = sid
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        # 保持 chat_history.json 快照与当前会话一致
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except Exception:
+                pass
+        else:
+            _history_clear()
+        self._refresh_sidebar()
+        self._set_status("已切换到「%s」" % (target.get("title") or "未命名对话"))
+        return True
+
+    def _rename_session_with(self, sid, name):
+        """设置会话名（侧栏行内编辑入口；name 空 = 恢复自动命名）。"""
+        name = (name or "").strip()[:30]
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return
+        target["title"] = name
+        target["title_set_by"] = "user" if name else "auto"
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        if self._session and self._session.get("id") == sid:
+            self._set_status("对话已改名" if name else "已恢复自动命名")
+
+    def _session_title_of(self, sid):
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        return (target or {}).get("title") or ""
+
+    def _sidebar_delete(self, sid):
+        # 确认改在侧栏按钮上做两段式点击（本项目真机弹窗不可靠）；
+        # 这里直接删除并给出反馈。
+        self._delete_session_direct(sid)
+
+    def _delete_session_direct(self, sid):
+        """删除会话（无确认框；删除当前会话时自动切到最近的一个）。"""
+        sessions = self._sessions_data.get("sessions", [])
+        target = next((s for s in sessions if s.get("id") == sid), None)
+        if target is None:
+            return
+        name = target.get("title") or "未命名对话"
+        sessions.remove(target)
+        if self._session and self._session.get("id") == sid:
+            if sessions:
+                nxt = max(sessions, key=lambda s: s.get("updated") or 0)
+            else:
+                nxt = _new_session_dict()
+                sessions.append(nxt)
+            self._apply_session(nxt)
+            self._sessions_data["active_id"] = nxt["id"]
+            if self._cfg.get("remember", True):
+                try:
+                    _history_save(self._history)
+                except Exception:
+                    pass
+            else:
+                _history_clear()
+        else:
+            self._sessions_data.setdefault("active_id", None)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        self._set_status("已删除「%s」" % name)
+
+    def _refresh_sidebar(self):
+        """按创建时间正序刷侧栏列表（稳定排序，不随点击/更新改变）。"""
+        if self._sidebar is None or self._sessions_data is None:
+            return
+        sessions = sorted(self._sessions_data.get("sessions", []),
+                          key=lambda s: s.get("created") or 0)
+        self._sidebar.refresh(
+            sessions, active_id=(self._session or {}).get("id"))
+
+    def _sidebar_resized(self):
+        """侧栏展开/收起时同步窗口宽度（保证右侧工具行不被挤压）。"""
+        from .sessions_panel import SessionsSidebar
+        expanded = self._sidebar.is_expanded()
+        self._sidebar.setFixedWidth(
+            SessionsSidebar.WIDTH_EXPANDED if expanded
+            else SessionsSidebar.WIDTH_COLLAPSED)
+        if expanded:
+            # 展开需要更宽的窗口：不足则加宽，且不低于舒适宽度
+            self.resize(max(720, self.width() + SessionsSidebar.WIDTH_EXPANDED
+                            - SessionsSidebar.WIDTH_COLLAPSED),
+                        self.height())
+        else:
+            self.resize(max(470, self.width()
+                            - (SessionsSidebar.WIDTH_EXPANDED
+                               - SessionsSidebar.WIDTH_COLLAPSED)),
+                        self.height())
+
+    def _sidebar_new(self):
+        self._new_chat(confirm=True)     # 新建先进入「这个奶龙的大脑」
+        self._refresh_sidebar()
+
+    def _sidebar_switch(self, sid):
+        if self._switch_session(sid):
+            self._refresh_sidebar()
+
+    def _sidebar_rename(self, sid, name):
+        self._rename_session_with(sid, name)
+        self._refresh_sidebar()
+
+    # ---- 自动标题：首轮回复完成后，AI 总结对话生成；可手动改名覆盖 ----
+    def _ensure_title(self):
+        if self._session is None or self._session.get("title_set_by") == "user":
+            return
+        if self._session.get("title"):
+            return
+        if self._title_client is not None and self._title_client.isRunning():
+            return
+        msgs = [m for m in self._history
+                if m.get("role") in ("user", "assistant")
+                and isinstance(m.get("content"), str)
+                and m["content"].strip()
+                and not m["content"].startswith("⚠️")]
+        if not msgs:
+            return
+        transcript = "\n".join(
+            "%s：%s" % ("用户" if m["role"] == "user" else "奶龙",
+                        m["content"][:200])
+            for m in msgs[:4])
+        title_cfg = dict(self._cfg)
+        title_cfg["persona_prompt"] = "你只输出标题本身。"
+        self._title_client = ChatClient(
+            title_cfg, [],
+            "为下面的对话生成一个不超过12字的简短标题，直接输出标题，"
+            "不要引号、句号或任何解释：\n\n" + transcript)
+        self._title_client.sig_done.connect(self._on_title_done)
+        self._title_client.sig_failed.connect(lambda *_: self._on_title_failed())
+        self._title_client.start()
+
+    def _on_title_done(self, full):
+        title = _clean_title(full)
+        if not title:
+            self._on_title_failed()
+            return
+        if self._session is None or self._session.get("title_set_by") == "user":
+            return
+        self._session["title"] = title
+        self._session["title_set_by"] = "auto"
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        self._set_status("对话标题：%s" % title)
+
+    def _on_title_failed(self):
+        """AI 标题失败时兜底：取首条用户消息开头当标题。"""
+        if self._session is None or self._session.get("title_set_by") == "user":
+            return
+        first = next((m["content"] for m in self._history
+                      if m.get("role") == "user"
+                      and isinstance(m.get("content"), str)
+                      and m["content"].strip()), "")
+        title = _clean_title(first.replace("\n", " "), limit=12)
+        if title:
+            self._session["title"] = title
+            self._session["title_set_by"] = "auto"
+            try:
+                _sessions_save(self._sessions_data)
+            except Exception:
+                pass
+            self._refresh_sidebar()
+
+    # ---- AI 人设标签：有专属人设的会话总结成「傲娇奶龙」式短标签 ----
+    def _ensure_persona_label(self):
+        if self._session is None or self._sessions_data is None:
+            return
+        if self._persona_enabled():
+            persona = (self._session.get("persona_prompt") or "").strip()
+        else:
+            persona = ""        # 未开启人设：固定「奶龙」标签，不发 AI 请求
+        if not persona:
+            # 默认（无角色扮演）：固定标签+简介，不发 AI 请求
+            changed = False
+            if not self._session.get("persona_label"):
+                self._session["persona_label"] = (
+                    "奶龙" if not self._persona_enabled() else "经典奶龙")
+                changed = True
+            if not self._session.get("persona_desc"):
+                self._session["persona_desc"] = (
+                    "本体模式·无特定性格" if not self._persona_enabled()
+                    else "温顺可爱的基础款")
+                changed = True
+            if changed:
+                try:
+                    _sessions_save(self._sessions_data)
+                except Exception:
+                    pass
+                self._refresh_sidebar()
+            return
+        if self._session.get("persona_label") and \
+                self._session.get("persona_desc"):
+            return
+        if self._label_client is not None and self._label_client.isRunning():
+            return
+        sid = self._session.get("id")           # 回调时按 id 写回，防切换竞态
+        label_cfg = dict(self._cfg)
+        label_cfg["persona_prompt"] = "你只输出要求的内容。"
+        need_label = not self._session.get("persona_label")
+        need_desc = not self._session.get("persona_desc")
+        if need_label and need_desc:
+            mode = "both"
+            ask = ("根据下面的人设描述，输出两行内容，不要编号、引号或任何解释：\n"
+                   "第一行：形象标签，格式为「XX奶龙」"
+                   "（2~4个字＋奶龙）。命名规则：如果人设里出现了代表性的身份/角色"
+                   "名词（例如初恋女友、小猫侦探、老师、程序员），就用那个名词＋奶龙"
+                   "命名（例：女友奶龙、侦探奶龙、老师奶龙）；没有这类名词时才用性格"
+                   "形容词（例：傲娇奶龙、羞涩奶龙）。\n"
+                   "第二行：6 个字左右的人设性格简介（一句话，不加句号）。\n\n")
+        elif need_label:
+            mode = "label"
+            ask = ("根据下面的人设描述，给这个奶龙起一个形象标签，格式为「XX奶龙」"
+                   "（2~4个字＋奶龙）。命名规则：如果人设里出现了代表性的身份/角色"
+                   "名词（例如初恋女友、小猫侦探、老师、程序员），就用那个名词＋奶龙"
+                   "命名（例：女友奶龙、侦探奶龙、老师奶龙）；没有这类名词时才用性格"
+                   "形容词（例：傲娇奶龙、羞涩奶龙）。"
+                   "只输出标签本身，不要引号或任何解释：\n\n")
+        else:
+            mode = "desc"
+            ask = ("根据下面的人设描述，写一句 6 个字左右的人设性格简介，"
+                   "只输出这一句，不要句号、引号或任何解释：\n\n")
+        self._label_client = ChatClient(
+            label_cfg, [], ask + persona[:300])
+        self._label_client.sig_done.connect(
+            lambda full, m=mode, s=sid: self._on_label_done(s, full, m))
+        self._label_client.sig_failed.connect(
+            lambda *_, m=mode, s=sid: self._on_label_failed(s, m))
+        self._label_client.start()
+
+    def _on_label_done(self, sid, full, mode="label"):
+        target = next((s for s in (self._sessions_data or {}).get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return
+        lines = [ln.strip() for ln in (full or "").strip().splitlines()
+                 if ln.strip()]
+        if not lines:
+            self._on_label_failed(sid, mode)
+            return
+        if mode == "desc":
+            desc = _clean_desc(lines[0])
+            if not desc:
+                self._on_label_failed(sid, mode)
+                return
+            target["persona_desc"] = desc
+        elif mode == "label":
+            label = _clean_label(lines[0])
+            if not label:
+                self._on_label_failed(sid, mode)
+                return
+            target["persona_label"] = label
+        else:                                   # both：第一行标签 + 第二行简介
+            label = _clean_label(lines[0])
+            desc = _clean_desc(lines[1]) if len(lines) > 1 else ""
+            if not label:
+                self._on_label_failed(sid, mode)
+                return
+            target["persona_label"] = label
+            if desc:
+                target["persona_desc"] = desc
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        if self._session and self._session.get("id") == sid:
+            self._set_status("奶龙人设：%s" % target.get("persona_label"))
+        self._ensure_persona_label()     # 生成中切走的会话：链式补齐
+
+    def _on_label_failed(self, sid, mode="label"):
+        """AI 标签失败时兜底：取人设前两个字拼「XX奶龙」。"""
+        target = next((s for s in (self._sessions_data or {}).get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return
+        persona = (target.get("persona_prompt") or "").strip()
+        if not persona:
+            return
+        if not target.get("persona_label") or \
+                target.get("persona_label") == "经典奶龙":
+            # 标签缺失，或仍是「经典奶龙」默认标签（带人设的会话不该保留
+            # 默认标签）→ 用人设前两个字拼「XX奶龙」兜底
+            target["persona_label"] = persona.replace("\n", " ").strip()[:2] + "奶龙"
+        if not target.get("persona_desc"):
+            target["persona_desc"] = "个性鲜明的小龙"
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        self._ensure_persona_label()     # 兜底写完继续补其他缺失会话
+
+    def _new_chat(self, confirm=True):
+        """新建聊天：先进入「这个奶龙的大脑」（预填默认无角色扮演人设），
+        保存后创建独立大脑的新会话；取消则不创建。
+
+        confirm=False（程序内部调用）不弹窗，直接用全局默认大脑创建。
+        """
+        if self._stream_start is not None or (
+                self._client is not None and self._client.isRunning()):
+            self._set_status("奶龙还在说话呢，等回复完成再开新聊天")
+            return False
+        self._session_sync()
+        g = ai_config.load_config()
+        brain = {"persona_prompt": "",          # 默认：无角色扮演的基础奶龙
+                 "temperature": g.get("temperature", 0.8),
+                 "max_tokens": g.get("max_tokens", 1024),
+                 "history_limit": g.get("history_limit", 20),
+                 "web_search": g.get("web_search", True)}
+        if confirm:
+            dlg = self._open_brain_dialog(brain)
+            dlg.exec_()
+            if not dlg.config_changed:          # 取消 / 没保存 → 不新建
+                self._set_status("已取消新建对话")
+                return False
+        fresh = _new_session_dict()
+        fresh["brain"] = dict(brain)
+        fresh["persona_prompt"] = brain.get("persona_prompt") or ""
+        self._sessions_data["sessions"].insert(0, fresh)
+        self._sessions_data["active_id"] = fresh["id"]
+        self._apply_session(fresh)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        _history_clear()
+        self._refresh_sidebar()
+        self._set_status("已开始新聊天（这个奶龙有独立的大脑）")
+        return True
 
     def show_bubble(self, text):
         """兼容外部调用（PetWindow.show_bubble 同名不同义，这里就是聊天气泡）。"""
-        self._append_bubble("assistant", text)
+        self._append_bubble("assistant", text, ghost=True)
 
     # ================= 事件 =================
     def eventFilter(self, obj, event):
         from PyQt5.QtCore import QEvent
         if obj is self._input and event.type() == QEvent.KeyPress:
+            # ⌘V（macOS Command = Qt.MetaModifier）兜底入口：剪贴板里是
+            # 文件时直接加附件。拖放依赖 macOS 拖拽会话（本应用真机一直
+            # 不触发），剪贴板链路完全独立、可靠——Finder 里 ⌘C 复制
+            # 文件后到这里 ⌘V 即可。剪贴板没有文件则放行走默认文本粘贴。
+            if event.key() == Qt.Key_V and \
+                    event.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
+                try:
+                    md = QApplication.clipboard().mimeData()
+                    if md.hasUrls():
+                        paths = [u.toLocalFile() for u in md.urls()
+                                 if u.isLocalFile()]
+                        if paths:
+                            self._add_attachments(paths)
+                            return True
+                except Exception:
+                    pass
             if event.key() in (Qt.Key_Return, Qt.Key_Enter) and \
                     not event.modifiers() & Qt.ShiftModifier:
                 self.send()

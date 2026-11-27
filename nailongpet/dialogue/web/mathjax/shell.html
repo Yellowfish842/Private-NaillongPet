@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8">
+<script>
+window.MathJax = {
+  tex: {inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']]},
+  svg: {fontCache: 'none', exFactor: 0.5},
+  startup: {typeset: false}
+};
+</script>
+<script src="tex-svg.js"></script>
+</head><body><div id="out"></div>
+<script>
+// Qt 的 runJavaScript 不支持 Promise 返回值：
+// startTex 发起渲染并把结果存入 __texResults，Python 侧轮询 popTex 取回。
+// SVG 为自包含（fontCache:'none'，字形全部内嵌为 path，无字体/外部引用），
+// 交由 QSvgRenderer 离屏渲染成高清位图插入聊天文档。
+window.__texResults = {};
+window.__texSeq = 0;
+window.startTex = function(id, latex, display, color) {
+  MathJax.tex2svgPromise(latex, {display: !!display}).then(function(node) {
+    var svg = node.querySelector('svg');
+    // MathJax 对非法 TeX 会渲染红色 merror 而不是 reject：转成失败让上层回退原文
+    if (svg.querySelector('[data-mjx-error]')) {
+      var err = svg.querySelector('[data-mjx-error]');
+      window.__texResults[id] = {ok: false,
+                                 error: err.getAttribute('data-mjx-error') || 'tex error'};
+      return;
+    }
+    var wex = parseFloat(svg.getAttribute('width'));
+    var hex = parseFloat(svg.getAttribute('height'));
+    var va = 0;
+    var m = (svg.getAttribute('style') || '').match(/vertical-align:\s*(-?[\d.]+)ex/);
+    if (m) va = parseFloat(m[1]);
+    svg.removeAttribute('style');
+    svg.setAttribute('width', String(wex));
+    svg.setAttribute('height', String(hex));
+    svg.setAttribute('fill', color);
+    var html = new XMLSerializer().serializeToString(svg);
+    html = html.replace(/currentColor/g, color);
+    window.__texResults[id] = {ok: true, wex: wex, hex: hex, va: va, svg: html};
+  }).catch(function(e) {
+    window.__texResults[id] = {ok: false, error: String(e && e.message || e)};
+  });
+};
+window.popTex = function(id) {
+  var r = window.__texResults[id] || null;
+  if (r) delete window.__texResults[id];
+  return r;
+};
+</script>
+</body></html>

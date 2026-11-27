@@ -124,9 +124,13 @@ class PetWindow(QWidget):
         """弹出四个入口菜单（右键 / 双击都能调）。"""
         menu = QMenu(self)
         menu.setStyleSheet(
-            "QMenu{background:#fffdf5;border:1px solid #e8c96a;border-radius:8px;padding:4px;}"
-            "QMenu::item{padding:6px 22px;border-radius:4px;}"
+            "QMenu{background:#fffdf5;border:1px solid #e3c878;border-radius:12px;padding:6px;}"
+            "QMenu::item{padding:7px 26px 7px 12px;border-radius:8px;font-size:13px;"
+            "  color:#4a3212;}"
             "QMenu::item:selected{background:#ffe9a8;}"
+            "QMenu::item:pressed{background:#f7c948;}"
+            "QMenu::separator{height:1px;background:#f0e2b6;margin:5px 10px;}"
+            "QMenu::icon{padding-left:8px;}"
         )
         acts = [
             ("📅  课表", self.sig_open_schedule),

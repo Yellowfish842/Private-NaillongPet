@@ -28,6 +28,16 @@ from pathlib import Path
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QApplication
 
+# QtWebEngineWidgets 必须在 QApplication 创建之前完成首次导入（Qt 官方要求）。
+# 聊天窗口是懒加载的（pet_window._ensure_chat 在点开"对话"菜单时才 import
+# dialogue），那时 QApplication 早已存在，会导致 math_render 顶层的 WebEngine
+# 导入失败、公式静默退化为纯文本。提前导入一次进 sys.modules 即永久安全；
+# main() 里的 AA_ShareOpenGLContexts 再兜底其他导入顺序。
+try:
+    from PyQt5 import QtWebEngineWidgets  # noqa: F401
+except ImportError:
+    pass
+
 if __package__ in (None, ""):
     # 直跑 main.py：自举成包导入。
     # 优先按 "仓库根/nailongpet/desktop/main.py" 的布局找仓库根；
@@ -56,6 +66,8 @@ TMP_DIR = Path(tempfile.gettempdir())
 def main():
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    # 兜底：WebEngine 在 QApplication 之后才被懒加载导入时也允许补导入。
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
 

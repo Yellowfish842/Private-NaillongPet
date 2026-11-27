@@ -7,9 +7,10 @@
     client.sig_failed.connect(...)  # 出错（人话错误信息）
     client.cancel()                 # 停止本次回复
 
-联网搜索走 OpenAI function calling：给模型注册 web_search 工具，
-由模型自己决定是否搜索、用什么关键词（可多轮）；本地执行 Bing
-搜索后把结果作为 tool 消息回传，模型再据此作答。
+联网搜索走 OpenAI function calling：给模型注册 web_search（联网搜索）
+与 read_webpage（打开结果链接读正文）两个工具，由模型自己决定是否
+搜索、用什么关键词（可多轮）；摘要缺具体数据时模型会自己打开网页
+读取。本地执行搜索/抓页后把结果作为 tool 消息回传，模型再据此作答。
 
 底层 _stream() 是纯生成器，脱离 Qt 也能单测。
 
@@ -33,6 +34,7 @@ except ImportError:          # 缺库时推迟到调用时报人话错误
 
 CONNECT_TIMEOUT = 15   # 秒
 READ_TIMEOUT = 60      # 秒：模型思考/输出间隔上限
+RETRY_BACKOFF_SECONDS = 0.8   # 自动重试前的短暂退避
 
 
 class ChatError(Exception):
@@ -80,6 +82,42 @@ def error_message(resp, status, text):
     return head + ("：" + detail if detail else "")
 
 
+def list_models(cfg):
+    """拉取服务商可用模型列表（OpenAI 兼容接口 GET /v1/models）。
+
+    返回排序去重后的模型 id 字符串列表；失败抛 ChatError（人话信息）。
+    """
+    if requests is None:
+        raise ChatError("缺少 requests 库，无法获取模型列表")
+    base = normalize_base(cfg.get("api_base")).rsplit(
+        "/chat/completions", 1)[0]
+    url = base + "/models"
+    headers = {"Authorization": "Bearer " + (cfg.get("api_key") or "").strip()}
+    try:
+        resp = requests.get(url, headers=headers, timeout=(8, 15))
+    except requests.Timeout:
+        raise ChatError("连接超时，请检查 API 地址或网络")
+    except requests.ConnectionError:
+        raise ChatError("网络连接失败，请检查 API 地址或网络")
+    if resp.status_code != 200:
+        raise ChatError(error_message(resp, resp.status_code, resp.text))
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ChatError("模型列表返回的不是有效数据")
+    items = data.get("data") if isinstance(data, dict) else data
+    models = []
+    if isinstance(items, list):
+        for it in items:
+            mid = it.get("id") if isinstance(it, dict) else it
+            if isinstance(mid, str) and mid.strip():
+                models.append(mid.strip())
+    models = sorted(set(models))
+    if not models:
+        raise ChatError("服务商没有返回可用模型")
+    return models
+
+
 class _RoundState:
     """累积一轮流式响应：正文增量 + 工具调用碎片 + finish_reason。
 
@@ -91,6 +129,7 @@ class _RoundState:
 
     def __init__(self):
         self.finish_reason = None
+        self.usage = None       # 流末尾服务端的 token 统计（部分网关没有）
         self._tool_calls = {}   # index → {"id","type","function":{"name","arguments"}}
 
     def feed_payload(self, payload):
@@ -101,6 +140,9 @@ class _RoundState:
             raise ChatError("服务返回了无法解析的数据")
         if not isinstance(obj, dict):
             return ""
+        usage = obj.get("usage")          # OpenAI 风格：最后一个 chunk 带统计
+        if isinstance(usage, dict):
+            self.usage = usage
         err = obj.get("error")
         if err:
             if isinstance(err, dict):
@@ -143,12 +185,25 @@ class _RoundState:
         return text
 
     def finish_event(self):
-        """流结束时产出的事件：完整 tool_calls 列表 + finish_reason。"""
+        """流结束时产出的事件：完整 tool_calls 列表 + finish_reason + usage。"""
         calls = [self._tool_calls[i] for i in sorted(self._tool_calls)]
         for n, tc in enumerate(calls):     # 个别网关不回 id，补一个
             if not tc.get("id"):
                 tc["id"] = "call_%d" % n
-        return {"finish_reason": self.finish_reason, "tool_calls": calls}
+        return {"finish_reason": self.finish_reason, "tool_calls": calls,
+                "usage": self.usage}
+
+
+def _merge_usage(acc, usage):
+    """把一轮流式响应的 usage 累加进总计（字段缺省按 0，非数字忽略）。"""
+    if not isinstance(usage, dict):
+        return acc
+    acc = dict(acc or {})
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        v = usage.get(k)
+        if isinstance(v, (int, float)):
+            acc[k] = int(acc.get(k, 0)) + int(v)
+    return acc
 
 
 def _safe_temperature(raw, model=""):
@@ -188,6 +243,11 @@ def _stream_round(payload, stop_event):
     stop_event 被 set 后尽快停止（可能带 requests.exceptions 的
     "chunked encoding" 噪音异常，调用方按中断处理即可）。
     payload 可带 "tools"（OpenAI function calling 工具定义）。
+
+    网络容错（学 one-api「失败自动重试」的客户端对应物）：连接失败/
+    超时/HTTP 5xx 这类瞬时故障在「还没吐出任何正文」时自动重试一次
+    （短暂退避）；4xx（鉴权/额度/参数）与已开始流式后的中断不重试，
+    直接抛 ChatError 交给上层。
     """
     if requests is None:
         raise ChatError("缺少 requests 库，请先安装：pip install requests")
@@ -209,50 +269,70 @@ def _stream_round(payload, stop_event):
     }
     if payload.get("tools"):
         body["tools"] = payload["tools"]
-    try:
-        resp = requests.post(url, headers=headers, json=body, stream=True,
-                             timeout=(CONNECT_TIMEOUT, READ_TIMEOUT))
-    except requests.exceptions.Timeout:
-        raise ChatError("连接超时了，检查一下网络或 API 地址")
-    except requests.exceptions.ConnectionError as e:
-        raise ChatError("连不上服务器：%s" % (e.__str__() or "网络错误"))
-    except requests.exceptions.RequestException as e:
-        raise ChatError("网络异常：%s" % e)
-
-    acc = _RoundState()
-    with resp:
-        if resp.status_code != 200:
-            try:
-                text = resp.text
-            except Exception:
-                text = ""
-            raise ChatError(error_message(resp, resp.status_code, text))
-
-        buf = b""
-        for chunk in resp.iter_content(chunk_size=None):
-            if stop_event.is_set():
-                return
-            if not chunk:
+    attempt = 0
+    while True:
+        # 还没重试过（此刻一定尚未吐出正文）；用户是否已按停止
+        # 在每个重试决策点现查——停止可能发生在请求挂起期间。
+        can_retry = attempt == 0
+        try:
+            resp = requests.post(url, headers=headers, json=body, stream=True,
+                                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT))
+        except requests.exceptions.Timeout:
+            if can_retry and not stop_event.is_set():
+                attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            buf += chunk
-            while b"\n" in buf:
-                line_b, buf = buf.split(b"\n", 1)
-                piece = _handle_line(line_b, acc)
+            raise ChatError("连接超时了，检查一下网络或 API 地址")
+        except requests.exceptions.ConnectionError as e:
+            if can_retry and not stop_event.is_set():
+                attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS)
+                continue
+            raise ChatError("连不上服务器：%s" % (e.__str__() or "网络错误"))
+        except requests.exceptions.RequestException as e:
+            raise ChatError("网络异常：%s" % e)
+
+        acc = _RoundState()
+        with resp:
+            if resp.status_code != 200:
+                # 5xx 多为网关瞬时故障，还没开始流式 → 值得再试一次；
+                # 4xx 是鉴权/额度/参数问题，重试也不会好。
+                if (resp.status_code >= 500 and can_retry
+                        and not stop_event.is_set()):
+                    attempt += 1
+                    time.sleep(RETRY_BACKOFF_SECONDS)
+                    continue
+                try:
+                    text = resp.text
+                except Exception:
+                    text = ""
+                raise ChatError(error_message(resp, resp.status_code, text))
+
+            buf = b""
+            for chunk in resp.iter_content(chunk_size=None):
+                if stop_event.is_set():
+                    return
+                if not chunk:
+                    continue
+                buf += chunk
+                while b"\n" in buf:
+                    line_b, buf = buf.split(b"\n", 1)
+                    piece = _handle_line(line_b, acc)
+                    if piece is _STOP:
+                        if not stop_event.is_set():
+                            yield acc.finish_event()
+                        return
+                    if piece:
+                        yield {"text": piece}
+            if buf.strip() and not stop_event.is_set():
+                piece = _handle_line(buf, acc)
                 if piece is _STOP:
-                    if not stop_event.is_set():
-                        yield acc.finish_event()
+                    yield acc.finish_event()
                     return
                 if piece:
                     yield {"text": piece}
-        if buf.strip() and not stop_event.is_set():
-            piece = _handle_line(buf, acc)
-            if piece is _STOP:
+            if not stop_event.is_set():
                 yield acc.finish_event()
-                return
-            if piece:
-                yield {"text": piece}
-        if not stop_event.is_set():
-            yield acc.finish_event()
 
 
 _STOP = object()
@@ -304,18 +384,24 @@ def build_image_content(text, image_paths):
 
 
 def build_system_prompt(config):
-    """组装 system prompt：底座身份 + 人设卡 + 扮演规则 + 能力层。
+    """组装 system prompt。
 
-    底座（你是奶龙）与能力边界固定不可改；用户在「奶龙的智能大脑」里
-    编辑的 persona_prompt 是完整角色卡（身份/性格/口吻），奶龙会完全
-    扮演这个角色，同时保持 AI 助手的回答质量。
+    认真模式（config["serious_mode"]）：底座身份 + 严谨工作守则 +
+    能力层——不注入任何性格卡，语气专业；要求先查证再回答并用 [n]
+    标注来源（见技术栈方案）。
+    闲聊模式：底座身份 + 人设卡（可选）+ 扮演规则 + 能力层。
     """
     from . import ai_config
+    if config.get("serious_mode"):
+        parts = [ai_config.FIXED_IDENTITY, ai_config.SERIOUS_RULES,
+                 ai_config.CAPABILITY_PROMPT]
+        return "\n\n".join(parts)
     parts = [ai_config.FIXED_IDENTITY]
-    persona = (config.get("persona_prompt") or "").strip() \
-        or ai_config.DEFAULT_PERSONA   # 没写人设 = 默认奶龙本体
-    parts.append(ai_config.PERSONA_HEADER + persona)
-    parts.append(ai_config.PERSONA_RULES)
+    if config.get("persona_enabled", True):
+        persona = (config.get("persona_prompt") or "").strip() \
+            or ai_config.DEFAULT_PERSONA   # 没写人设 = 默认奶龙本体
+        parts.append(ai_config.PERSONA_HEADER + persona)
+        parts.append(ai_config.PERSONA_RULES)
     parts.append(ai_config.CAPABILITY_PROMPT)
     return "\n\n".join(parts)
 
@@ -446,7 +532,11 @@ def _search_tavily(query, key, max_results):
 
 
 def _search_bing(query, max_results):
-    """免费兜底：抓 cn.bing.com 搜索页，只拿得到标题和链接（无摘要）。"""
+    """免费兜底：抓 cn.bing.com 搜索页，取标题、链接和摘要。
+
+    按 <li class="b_algo"> 结果块解析：块内 h2>a 是标题+链接，
+    b_caption/b_lineclamp 的 <p> 是摘要（2026-11 实测存在，10/页）。
+    """
     headers = {
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -468,21 +558,103 @@ def _search_bing(query, max_results):
     import re
     from urllib.parse import unquote
     text = resp.text
+
+    def _strip_tags(html):
+        return _html_to_text(html or "")
+
     items = []
-    for m in re.finditer(r'<h2><a[^>]+href="(http[^"]+)"[^>]*>(.*?)</a></h2>',
-                         text):
+    for block in re.finditer(r'<li class="b_algo".*?</li>', text, re.S):
+        frag = block.group(0)
+        # 标题 + 链接（h2 内首个链接）
+        m = re.search(r"<h2[^>]*>\s*<a[^>]+href=\"(http[^\"]+)\"[^>]*>"
+                      r"(.*?)</a>", frag, re.S)
+        if not m:
+            continue
         url = m.group(1)
-        title = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        title = _strip_tags(m.group(2))
         if "bing.com/ck" in url:      # 跳转链接解包
-            um = re.search(r"uddg=([^&]+)", url) or re.search(r"[?&]u=([^&]+)", url)
+            um = (re.search(r"uddg=([^&]+)", url)
+                  or re.search(r"[?&]u=([^&]+)", url))
             if um:
                 url = unquote(um.group(1))
+        # 摘要：b_caption 内的 <p>（b_lineclamp 行截断样式），取最长段
+        snippet = ""
+        for pm in re.finditer(
+                r'class="[^"]*(?:b_lineclamp|b_caption[^"]*)"[^>]*>(.*?)</p>',
+                frag, re.S):
+            s = _strip_tags(pm.group(1))
+            if len(s) > len(snippet):
+                snippet = s
         if not title:
             continue
-        items.append({"title": title, "url": url, "snippet": ""})
+        items.append({"title": title, "url": url, "snippet": snippet})
         if len(items) >= max_results:
             break
     return _format_results(items)
+
+
+def _html_to_text(html):
+    """HTML → 纯正文文本：去 script/style、去标签、实体解码、空白归一。
+
+    去标签时英文单词边界补空格防粘连；中文边界不留空格
+    （搜索摘要的高亮 <b> 标签常把中文词拆散）。纯函数（不联网）。
+    """
+    import re
+    _ascii = re.compile(r"[A-Za-z0-9]")
+    html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1\s*>",
+                  " ", html, flags=re.S | re.I)
+    m = re.search(r"<body[^>]*>(.*)</body\s*>", html, re.S | re.I)
+    if m:
+        html = m.group(1)
+
+    def _tag_sub(m):
+        s, e = m.span()
+        prev = html[s - 1] if s > 0 else " "
+        nxt = html[e] if e < len(html) else " "
+        if _ascii.match(prev) and _ascii.match(nxt):
+            return " "
+        return ""
+
+    text = re.sub(r"<[^>]+>", _tag_sub, html)
+    text = (text.replace("&nbsp;", " ").replace("&ensp;", " ")
+                .replace("&emsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", '"').replace("&#0183;", "·")
+                .replace("&#183;", "·"))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _fetch_page_text(url, max_chars=3000):
+    """抓取网页正文文字（供模型读具体数据：温度/价格/比分等）。
+
+    失败抛 ChatError（人话）；成功返回截断后的正文纯文本。
+    """
+    if requests is None:
+        raise ChatError("缺少 requests 库，无法读取网页")
+    if not url.startswith(("http://", "https://")):
+        raise ChatError("不是有效的网页链接")
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/120.0 Safari/537.36"),
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=(5, 10))
+    except requests.exceptions.RequestException as e:
+        raise ChatError("网页打开失败：%s" % e)
+    if resp.status_code != 200:
+        raise ChatError("网页返回错误（HTTP %d）" % resp.status_code)
+    if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
+        # 中文页 header 常缺 charset：按内容嗅探，避免乱码
+        try:
+            resp.encoding = resp.apparent_encoding
+        except Exception:
+            pass
+    text = _html_to_text(resp.text)
+    if not text:
+        raise ChatError("这个页面没有可读的正文文字")
+    return text[:max_chars]
 
 
 # 提供给模型的联网搜索工具（OpenAI function calling 格式）。
@@ -509,7 +681,44 @@ WEB_SEARCH_TOOLS = [{
     },
 }]
 
-MAX_SEARCH_ROUNDS = 3   # 一次回复里模型最多自主搜索的轮数（防死循环）
+# 读网页工具：搜索摘要不够用时，模型自己打开结果链接读正文
+# （天气数值、价格、比分等具体数据常只在页面里）。
+READ_WEBPAGE_TOOLS = [{
+    "type": "function",
+    "function": {
+        "name": "read_webpage",
+        "description": (
+            "打开一个网页并读取它的正文文字。当搜索结果的摘要里没有"
+            "你需要的具体数据（如温度数值、价格、比分、课程表、详细"
+            "内容）时，用搜索结果里的链接调用它获取页面全文。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "要读取的网页链接（http/https 开头）",
+                },
+            },
+            "required": ["url"],
+        },
+    },
+}]
+
+MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里模型最多自主调用工具的轮数
+
+
+def _extract_sources(result_text, cap=8):
+    """从格式化搜索结果文本里提取 [{title, url}]（气泡来源区用）。"""
+    import re
+    sources = []
+    for m in re.finditer(r"^\s*\d+\.\s*(.*?)（(https?://[^）]+)）",
+                         result_text, re.M):
+        sources.append({"title": m.group(1).strip(),
+                        "url": m.group(2).strip()})
+        if len(sources) >= cap:
+            break
+    return sources
 
 
 class ChatClient(QThread):
@@ -524,21 +733,24 @@ class ChatClient(QThread):
     sig_delta = pyqtSignal(str)     # 增量文本
     sig_done = pyqtSignal(str)      # 完整回复
     sig_failed = pyqtSignal(str)    # 错误信息（人话）
+    sig_status = pyqtSignal(str)    # 过程状态（🔍 正在搜索: …）
 
     def __init__(self, config, history, user_text, parent=None):
         super().__init__(parent)
         messages = []
-        # system prompt：固定身份（奶龙）+ 用户风格 + 能力层
+        # system prompt：认真模式=严谨守则；闲聊=人设（可选）+ 能力层
         messages.append({"role": "system", "content": build_system_prompt(config)})
         messages.extend(history)
         messages.append({"role": "user", "content": user_text})
         self._payload = {"config": dict(config), "messages": messages}
         self._stop = threading.Event()
+        self.usage = None               # 全部轮次合计的 token 用量（可能为 None）
+        self.sources = []               # 认真模式：本次回答引用的来源列表
 
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
 
-        永不抛异常：搜索失败也转成文字反馈，让模型自己降级回答。
+        永不抛异常：搜索/读网页失败也转成文字反馈，让模型自己降级回答。
         """
         fn = tool_call.get("function") or {}
         name = fn.get("name") or ""
@@ -548,30 +760,62 @@ class ChatClient(QThread):
                 args = {}
         except ValueError:
             args = {}
-        query = str(args.get("query") or "").strip()
-        if name != "web_search" or not query:
-            return "工具调用参数无效，请直接凭已有知识回答。"
-        try:
-            result = web_search(query, self._payload["config"])
-        except ChatError as e:
-            return "搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e
-        except Exception as e:
-            return "搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e
-        if not result:
-            return "没有搜到相关结果。可以换个关键词再试一次，或凭已有知识回答。"
-        return "【%s 的网络搜索结果】\n%s" % (time.strftime("%Y-%m-%d"), result)
+        if name == "web_search":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return "工具调用参数无效，请直接凭已有知识回答。"
+            self.sig_status.emit("🔍 正在搜索: %s" % query[:24])
+            try:
+                result = web_search(query, self._payload["config"])
+            except (ChatError, Exception) as e:
+                return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。"
+                        % e)
+            if not result:
+                return ("没有搜到相关结果。可以换个关键词再试一次，"
+                        "或凭已有知识回答。")
+            found = _extract_sources(result)
+            for s in found:            # 收集来源（去重）
+                if all(s.get("url") != old.get("url")
+                       for old in self.sources):
+                    self.sources.append(s)
+            return "【%s 的网络搜索结果】\n%s" % (
+                time.strftime("%Y-%m-%d"), result)
+        if name == "read_webpage":
+            url = str(args.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return "链接无效。请用搜索结果里 http/https 开头的完整链接。"
+            self.sig_status.emit("📖 正在读取网页正文…")
+            try:
+                text = _fetch_page_text(url)
+            except (ChatError, Exception) as e:
+                return ("网页读取失败（%s）。可以依据搜索摘要回答，"
+                        "或换一个结果链接再试。" % e)
+            return "【网页内容 %s】\n%s" % (url, text)
+        return "工具调用参数无效，请直接凭已有知识回答。"
 
     def run(self):
         cfg = self._payload["config"]
+        serious = bool(cfg.get("serious_mode"))
+        if serious:
+            # 认真模式预设：低随机度 + 专用回答长度（技术栈方案 4.1）
+            cfg = dict(cfg)
+            cfg["temperature"] = cfg.get("serious_temperature", 0.3)
+            cfg["max_tokens"] = cfg.get("serious_max_tokens", 2048)
+            self._payload["config"] = cfg
+        max_rounds = (int(cfg.get("max_tool_rounds", 6)) if serious
+                      else MAX_SEARCH_ROUNDS)
         messages = list(self._payload["messages"])
-        use_tools = bool(cfg.get("web_search", True))
+        # 认真模式的定义就是「先查证」：即使全局/会话关了闲聊搜索，
+        # 也强制启用工具（用户手动开认真模式即表示要联网查证）
+        use_tools = bool(cfg.get("web_search", True)) or serious
         searches = 0
         chunks = []
+        usage_total = None
         try:
             while True:
                 payload = {"config": cfg, "messages": messages}
-                if use_tools and searches < MAX_SEARCH_ROUNDS:
-                    payload["tools"] = WEB_SEARCH_TOOLS
+                if use_tools and searches < max_rounds:
+                    payload["tools"] = WEB_SEARCH_TOOLS + READ_WEBPAGE_TOOLS
                 round_text = []
                 tool_calls = []
                 try:
@@ -584,6 +828,8 @@ class ChatClient(QThread):
                             self.sig_delta.emit(ev["text"])
                         elif "tool_calls" in ev:
                             tool_calls = ev["tool_calls"]
+                            usage_total = _merge_usage(
+                                usage_total, ev.get("usage"))
                 except ChatError:
                     # 个别网关不支持 tools 参数：第一轮就失败时，
                     # 降级为不带工具重试一次（鉴权/网络错误会再次失败并上报）
@@ -616,6 +862,7 @@ class ChatClient(QThread):
             if not self._stop.is_set():
                 self.sig_failed.emit("网络异常：%s" % e)
             return
+        self.usage = usage_total
         if not self._stop.is_set():
             self.sig_done.emit("".join(chunks))
 

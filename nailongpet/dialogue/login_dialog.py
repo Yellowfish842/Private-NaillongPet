@@ -36,6 +36,27 @@ PRESETS = [
 ]
 
 
+class _ModelListWorker(QThread):
+    """后台拉取服务商可用模型列表（GET /v1/models）。"""
+
+    sig_ok = pyqtSignal(list)
+    sig_fail = pyqtSignal(str)
+
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self._config = config
+
+    def run(self):
+        try:
+            from .ai_client import list_models
+        except ImportError:
+            from ai_client import list_models
+        try:
+            self.sig_ok.emit(list_models(self._config))
+        except Exception as e:
+            self.sig_fail.emit(str(e))
+
+
 class _TestWorker(QThread):
     """后台「测试连接」：拿小 prompt 请求一次。"""
 
@@ -68,15 +89,32 @@ class _TestWorker(QThread):
 
 
 class BrainDialog(QDialog):
-    """奶龙的智能大脑。"""
+    """奶龙的智能大脑。
 
-    def __init__(self, parent=None):
+    session_brain=None  → 全局模式：编辑全局配置（Key/服务商/对话细节）；
+    session_brain=dict  → 会话模式：编辑某个奶龙（会话）的独立大脑——
+        人设/随机度/回复长度/记忆条数/联网开关写回传入的 dict（不写全局
+        配置）；API 连接（Key/服务商）与搜索引擎、记住记录仍属全局，
+        相关行隐藏。
+    persona_locked=True → 会话模式下人设只读（创建后锁定，仅可查看；
+        其余参数仍可调整）。新建对话时传 False 允许填写人设。
+    """
+
+    # 会话大脑拥有的键（其余设置仍为全局）
+    _BRAIN_KEYS = ("persona_enabled", "persona_prompt", "temperature",
+                   "max_tokens", "history_limit", "web_search")
+
+    def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
         apply_nailong_style(self)
-        self.setWindowTitle("奶龙的智能大脑")
+        self._session_brain = session_brain          # None=全局模式
+        self._persona_locked = bool(persona_locked)  # 会话模式：人设只读
+        self.setWindowTitle(
+            "这个奶龙的大脑" if session_brain is not None else "奶龙的智能大脑")
         self.setModal(False)
         self.setMinimumWidth(520)
         self._test_worker = None
+        self._models_worker = None
         self.config_changed = False   # 对外：保存后是否真的改过配置
 
         self._cfg = ai_config.load_config()
@@ -87,10 +125,12 @@ class BrainDialog(QDialog):
 
         # 自定义标题栏（无边框窗口可拖动）
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        bar = TitleBar("奶龙的智能大脑")
+        bar = TitleBar(
+            "这个奶龙的大脑" if session_brain is not None else "奶龙的智能大脑")
         btn_close = QPushButton("✕")
         btn_close.setFixedSize(28, 28)
         btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.setToolTip("关闭窗口")
         btn_close.clicked.connect(self.close)
         bar.add_button(btn_close)
         root.addWidget(bar)
@@ -103,7 +143,10 @@ class BrainDialog(QDialog):
         body_lay.setSpacing(12)
 
         # 顶部龙龙标语
-        banner = QLabel("🐲 我的智能大脑·连接设置")
+        banner_text = ("🐲 这个奶龙的大脑·人设与参数（每个奶龙独立）"
+                       if session_brain is not None
+                       else "🐲 我的智能大脑·连接设置")
+        banner = QLabel(banner_text)
         banner.setProperty("role", "title")
         body_lay.addWidget(banner)
 
@@ -137,6 +180,7 @@ class BrainDialog(QDialog):
 
         lab_provider = QLabel("服务商")
         self._cb_provider = QComboBox()
+        self._cb_provider.setToolTip("选择 AI 服务商，选中后会自动填入地址和默认模型")
         for name, _, _ in PRESETS:
             self._cb_provider.addItem(name)
         self._cb_provider.currentIndexChanged.connect(self._on_provider_changed)
@@ -147,6 +191,7 @@ class BrainDialog(QDialog):
         lab_base = QLabel("API 地址")
         self._ed_base = QLineEdit()
         self._ed_base.setPlaceholderText("https://api.deepseek.com")
+        self._ed_base.setToolTip("AI 服务的接口地址，用服务商默认值即可；中转站可填自定义地址")
         self._ed_base.textEdited.connect(self._on_base_edited)
         grid.addWidget(lab_base, row, 0)
         grid.addWidget(self._ed_base, row, 1, 1, 2)
@@ -156,9 +201,11 @@ class BrainDialog(QDialog):
         self._ed_key = QLineEdit()
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（保存后存在本机，不上传）")
+        self._ed_key.setToolTip("在服务商官网申请的密钥；只保存在本机，不会上传")
         btn_eye = QPushButton("👁")
         btn_eye.setFixedSize(34, 28)
         btn_eye.setCursor(Qt.PointingHandCursor)
+        btn_eye.setToolTip("显示 / 隐藏 API Key")
         btn_eye.clicked.connect(self._toggle_key_visible)
         grid.addWidget(lab_key, row, 0)
         grid.addWidget(self._ed_key, row, 1)
@@ -168,8 +215,16 @@ class BrainDialog(QDialog):
         lab_model = QLabel("模型")
         self._cb_model = QComboBox()
         self._cb_model.setEditable(True)
+        self._cb_model.setToolTip("要调用的模型；可点右侧 ⟳ 拉取列表后选择，也可手动输入")
         grid.addWidget(lab_model, row, 0)
-        grid.addWidget(self._cb_model, row, 1, 1, 2)
+        grid.addWidget(self._cb_model, row, 1)
+        self._btn_models = QPushButton("⟳")
+        self._btn_models.setFixedSize(34, 28)
+        self._btn_models.setCursor(Qt.PointingHandCursor)
+        self._btn_models.setToolTip(
+            "拉取这个服务商当前所有可用的模型，点模型框选择")
+        self._btn_models.clicked.connect(self._fetch_models)
+        grid.addWidget(self._btn_models, row, 2)
         row += 1
 
         grid.setColumnMinimumWidth(1, 260)
@@ -183,10 +238,12 @@ class BrainDialog(QDialog):
         btns = QHBoxLayout()
         btns.addStretch(1)
         self._btn_test = QPushButton("测试连接")
+        self._btn_test.setToolTip("用当前填的配置发一条小消息，验证能不能连通")
         self._btn_test.clicked.connect(self._test_connection)
         btns.addWidget(self._btn_test)
         self._btn_login = QPushButton("登录")
         self._btn_login.setDefault(True)
+        self._btn_login.setToolTip("保存当前配置，完成接入")
         self._btn_login.clicked.connect(self._save_login)
         btns.addWidget(self._btn_login)
         lay.addLayout(btns)
@@ -218,6 +275,7 @@ class BrainDialog(QDialog):
         acc_lay.addStretch(1)
         btn_logout = QPushButton("退出登录")
         btn_logout.setProperty("role", "ghost")
+        btn_logout.setToolTip("忘掉这把 API Key（对话细节设置会保留）")
         btn_logout.clicked.connect(self._logout)
         acc_lay.addWidget(btn_logout)
         lay.addWidget(acc)
@@ -232,10 +290,33 @@ class BrainDialog(QDialog):
         grid.setVerticalSpacing(8)
         row = 0
 
-        # 人设（奶龙将完全扮演的角色卡）
-        lab_prompt = QLabel("人设（奶龙将扮演的角色：身份·性格·口吻）")
+        # 人设（开关 + 预设 + 角色卡）
+        self._ck_persona = QCheckBox("开启人设（不勾选 = 奶龙本体直接回答，无特定性格）")
+        self._ck_persona.setToolTip(
+            "开启后奶龙会完全扮演下面的人设角色；不开启则没有性格设定，"
+            "只以「奶龙」这个名字正常回答问题")
+        grid.addWidget(self._ck_persona, row, 1)
+        row += 1
+
+        # 预设人设：选中即自动填充下方角色卡，可再手动修改（=自定义）
+        self._lab_preset = QLabel("人设预设")
+        self._cb_persona_preset = QComboBox()
+        self._cb_persona_preset.setToolTip(
+            "选择一个现成人设自动填充角色卡；填完还能直接改，改成什么样就扮演什么样")
+        self._cb_persona_preset.addItem("自定义（直接编辑下方角色卡）", "")
+        for name, card in ai_config.PERSONA_PRESETS:
+            self._cb_persona_preset.addItem(name, card)
+        self._cb_persona_preset.currentIndexChanged.connect(
+            self._on_preset_changed)
+        grid.addWidget(self._lab_preset, row, 0)
+        grid.addWidget(self._cb_persona_preset, row, 1)
+        row += 1
+
+        lab_prompt = QLabel("人设卡（奶龙将扮演的角色：身份·性格·口吻）")
         self._ed_prompt = QPlainTextEdit(self._cfg.get("persona_prompt", ""))
         self._ed_prompt.setFixedHeight(110)
+        self._ed_prompt.setToolTip(
+            "写一张角色卡：身份、性格、口癖、示例台词——写得越具体，奶龙演得越像")
         self._ed_prompt.setPlaceholderText(
             "写一张角色卡，奶龙会完全扮演它。写得越具体越像，例：\n"
             "你是「星尘」，一只来自喵星的小猫侦探，说话神秘兮兮，"
@@ -245,16 +326,39 @@ class BrainDialog(QDialog):
         grid.addWidget(lab_prompt, row, 0, Qt.AlignTop)
         grid.addWidget(self._ed_prompt, row, 1)
         row += 1
+        self._lab_prompt = lab_prompt
+        self._ck_persona.toggled.connect(self._on_persona_toggled)
 
         # 联网搜索
         self._ck_web = QCheckBox("联网搜索（AI 自主决定是否搜索及搜什么关键词）")
         self._ck_web.setChecked(bool(self._cfg.get("web_search", True)))
+        self._ck_web.setToolTip("允许 AI 自己决定要不要上网搜资料来回答")
         grid.addWidget(QLabel("联网"), row, 0)
         grid.addWidget(self._ck_web, row, 1)
         row += 1
 
-        # 搜索引擎后端（专业搜索质量远好于免费 Bing）
+        # 回答模式（认真模式）：全局策略，与聊天窗口「🎯 认真模式」按钮
+        # 读写同一配置键；这里实时显示当前状态，点按立即生效并变色。
+        self._lab_mode = QLabel("回答模式")
+        self._btn_serious = QPushButton("🎯 认真模式")
+        self._btn_serious.setCheckable(True)
+        self._btn_serious.setFixedHeight(28)
+        self._btn_serious.setCursor(Qt.PointingHandCursor)
+        self._btn_serious.setToolTip(
+            "认真模式：先联网查证再回答，回答末尾附可点击的来源链接。\n"
+            "开启后人设口吻暂歇、语气转专业，人设卡与闲聊历史中的"
+            "说话习惯都不带入；适合事实/时效性问题。\n"
+            "点按立即保存生效，并同步聊天窗口的按钮状态。")
+        self._btn_serious.clicked.connect(self._on_serious_toggled)
+        grid.addWidget(self._lab_mode, row, 0)
+        grid.addWidget(self._btn_serious, row, 1)
+        row += 1
+
+        # 搜索引擎后端（专业搜索质量远好于免费 Bing）——全局设置，
+        # 会话（奶龙）模式下隐藏（搜索服务账号所有奶龙共用）
+        self._lab_search = QLabel("搜索引擎")
         self._cb_search = QComboBox()
+        self._cb_search.setToolTip("联网搜索用的后端；免费 Bing 不需要 Key")
         self._cb_search.addItem("免费 Bing（无需 Key，质量一般）", "bing")
         self._cb_search.addItem("博查 Bocha（国内直连，带 AI 摘要）", "bocha")
         self._cb_search.addItem("智谱 web-search-pro（国内直连）", "zhipu")
@@ -262,10 +366,11 @@ class BrainDialog(QDialog):
         self._ed_search_key = QLineEdit()
         self._ed_search_key.setPlaceholderText(
             "搜索服务 API Key（选免费 Bing 可不填）")
+        self._ed_search_key.setToolTip("搜索服务的 API Key；选免费 Bing 时可不填")
         se = QHBoxLayout()
         se.addWidget(self._cb_search, 1)
         se.addWidget(self._ed_search_key, 2)
-        grid.addWidget(QLabel("搜索引擎"), row, 0)
+        grid.addWidget(self._lab_search, row, 0)
         grid.addLayout(se, row, 1)
         row += 1
 
@@ -273,6 +378,7 @@ class BrainDialog(QDialog):
         lab_temp = QLabel("随机度 temperature")
         self._sl_temp = QSlider(Qt.Horizontal)
         self._sl_temp.setRange(1, 10)          # 0.1 ~ 1.0（实测更高会长回复漂移出乱码）
+        self._sl_temp.setToolTip("回复的活泼程度：低=稳重准确，高=跳脱有创意")
         self._lbl_temp_val = QLabel()
         self._sl_temp.valueChanged.connect(
             lambda v: self._lbl_temp_val.setText("%.1f" % (v / 10.0)))
@@ -293,6 +399,7 @@ class BrainDialog(QDialog):
         self._sp_tokens = QSpinBox()
         self._sp_tokens.setRange(64, 8192)
         self._sp_tokens.setSingleStep(64)
+        self._sp_tokens.setToolTip("单条回复最多生成多少 token")
         grid.addWidget(lab_tokens, row, 0)
         grid.addWidget(self._sp_tokens, row, 1)
         row += 1
@@ -301,22 +408,45 @@ class BrainDialog(QDialog):
         lab_hist = QLabel("记忆条数（带上多少条历史）")
         self._sp_hist = QSpinBox()
         self._sp_hist.setRange(2, 100)
+        self._sp_hist.setToolTip("每次对话带上最近多少条历史消息")
         grid.addWidget(lab_hist, row, 0)
         grid.addWidget(self._sp_hist, row, 1)
         row += 1
 
-        # 记住聊天记录
+        # 记住聊天记录（全局策略；会话模式下隐藏）
         self._ck_remember = QCheckBox("重启后保留聊天记录")
+        self._ck_remember.setToolTip("重启电脑后是否保留聊天记录")
         grid.addWidget(self._ck_remember, row, 1)
         row += 1
 
         grid.setColumnMinimumWidth(1, 280)
         lay.addLayout(grid)
 
+        # 会话（奶龙）模式：搜索引擎行仍显示（全局账号所有奶龙共用，
+        # 但在哪里都能配）；「记住聊天记录」为全局策略仍隐藏
+        if self._session_brain is not None:
+            self._ck_remember.hide()
+            if self._persona_locked:
+                # 人设创建后锁定：开关/预设/角色卡全部只读
+                self._ck_persona.setEnabled(False)
+                self._cb_persona_preset.setEnabled(False)
+                lab_prompt.setText("人设卡（已锁定，仅可查看）")
+                self._ed_prompt.setReadOnly(True)
+                self._ed_prompt.setStyleSheet(
+                    "QPlainTextEdit { background-color:#f3eee2; color:#6f6557; }")
+                lab_lock = QLabel(
+                    "🔒 人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
+                    "其余参数仍可随时调整。")
+                lab_lock.setProperty("role", "hint")
+                lab_lock.setWordWrap(True)
+                grid.addWidget(lab_lock, row, 1)
+                row += 1
+
         # 高级：换服务商 / 换 Key
         adv = QHBoxLayout()
         self._btn_edit_account = QPushButton("更换服务商 / Key")
         self._btn_edit_account.setProperty("role", "ghost")
+        self._btn_edit_account.setToolTip("回到登录页修改 API 地址或 Key")
         self._btn_edit_account.clicked.connect(self._show_login_page)
         adv.addWidget(self._btn_edit_account)
         adv.addStretch(1)
@@ -327,6 +457,7 @@ class BrainDialog(QDialog):
         btns = QHBoxLayout()
         self._btn_save = QPushButton("保存")
         self._btn_save.setDefault(True)
+        self._btn_save.setToolTip("保存当前设置")
         self._btn_save.clicked.connect(self._save_settings)
         btns.addStretch(1)
         btns.addWidget(self._btn_save)
@@ -357,8 +488,21 @@ class BrainDialog(QDialog):
         self._cb_model.addItem(model or "deepseek-chat")
 
         # 设置页
-        self._ed_prompt.setPlainText(cfg.get("persona_prompt") or "")
-        self._ck_web.setChecked(bool(cfg.get("web_search", True)))
+        brain = self._session_brain
+        if brain is None:
+            persona_enabled = bool(cfg.get("persona_enabled", True))
+            self._ed_prompt.setPlainText(cfg.get("persona_prompt") or "")
+            self._ck_web.setChecked(bool(cfg.get("web_search", True)))
+        else:
+            # 会话大脑：人设等按会话读（缺省回落全局现值）
+            persona_enabled = bool(brain.get(
+                "persona_enabled", cfg.get("persona_enabled", True)))
+            self._ed_prompt.setPlainText(
+                str(brain.get("persona_prompt") or ""))
+            self._ck_web.setChecked(bool(brain.get(
+                "web_search", cfg.get("web_search", True))))
+        self._ck_persona.setChecked(persona_enabled)
+        self._sync_persona_widgets()
         # 搜索引擎后端
         sp = (cfg.get("search_provider") or "bing").strip().lower()
         idx_s = self._cb_search.findData(sp)
@@ -373,8 +517,50 @@ class BrainDialog(QDialog):
         self._lbl_temp_val.setText("%.1f" % temp)
         self._sp_tokens.setValue(int(cfg.get("max_tokens", 1024)))
         self._sp_hist.setValue(int(cfg.get("history_limit", 20)))
-        self._ck_remember.setChecked(bool(cfg.get("remember", False)))
+        self._ck_remember.setChecked(bool(cfg.get("remember", True)))
+        if brain is not None:
+            try:
+                temp = min(max(float(brain.get(
+                    "temperature", cfg.get("temperature", 0.8))), 0.1), 1.0)
+            except (TypeError, ValueError):
+                temp = 0.8
+            self._sl_temp.setValue(int(round(temp * 10)))
+            self._lbl_temp_val.setText("%.1f" % temp)
+            self._sp_tokens.setValue(int(brain.get(
+                "max_tokens", cfg.get("max_tokens", 1024))))
+            self._sp_hist.setValue(int(brain.get(
+                "history_limit", cfg.get("history_limit", 20))))
         self._lbl_account.setText(self._mask_key(key))
+        # 回答模式（认真模式）实时状态：打开设置即反映最新配置
+        self._sync_serious_btn()
+
+    # ================= 回答模式（认真模式）状态 =================
+    def _sync_serious_btn(self):
+        """按当前配置同步认真模式按钮：开启=蓝底白字，关闭=默认灰。"""
+        on = bool(self._cfg.get("serious_mode"))
+        self._btn_serious.blockSignals(True)
+        self._btn_serious.setChecked(on)
+        self._btn_serious.blockSignals(False)
+        self._btn_serious.setText(
+            "🎯 认真模式·已开启" if on else "🎯 认真模式·未开启")
+        # 与聊天窗口 _sync_serious_btn 同一套蓝色高亮，视觉语言一致
+        self._btn_serious.setStyleSheet(
+            "QPushButton{background:#3b6ff0; color:#ffffff; border:none;"
+            " border-radius:6px; padding:0 10px; font-weight:600;}"
+            if on else "")
+
+    def _on_serious_toggled(self, checked):
+        """点按立即写全局配置并变色（不等「保存」按钮）。
+
+        config_changed 置位后，聊天窗口在对话框关闭时会 refresh_config
+        同步它自己的「🎯 认真模式」按钮。
+        """
+        cfg = ai_config.load_config()
+        cfg["serious_mode"] = bool(checked)
+        ai_config.save_config(cfg)
+        self._cfg.update(cfg)
+        self.config_changed = True
+        self._sync_serious_btn()
 
     @staticmethod
     def _mask_key(key):
@@ -446,6 +632,43 @@ class BrainDialog(QDialog):
         self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
         self._lbl_test.setText("❌ %s" % msg)
 
+    # ================= 模型列表 =================
+    def _fetch_models(self):
+        data = self._collect_login()
+        if not data["api_key"]:
+            self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+            self._lbl_test.setText("⚠️ 先填 API Key 再获取模型列表哦")
+            return
+        self._btn_models.setEnabled(False)
+        self._btn_models.setText("…")
+        self._models_worker = _ModelListWorker(data)
+        self._models_worker.sig_ok.connect(self._on_models_ok)
+        self._models_worker.sig_fail.connect(self._on_models_fail)
+        self._models_worker.start()
+
+    def _on_models_ok(self, models):
+        self._btn_models.setEnabled(True)
+        self._btn_models.setText("⟳")
+        current = self._cb_model.currentText().strip()
+        self._cb_model.clear()
+        self._cb_model.addItems(models)
+        if current:
+            idx = self._cb_model.findText(current)
+            self._cb_model.setCurrentIndex(idx if idx >= 0 else 0)
+            self._cb_model.setCurrentText(current)
+        else:
+            self._cb_model.setCurrentIndex(0)
+        self._lbl_test.setStyleSheet("color:#2e7d32; font-size:12px;")
+        self._lbl_test.setText(
+            "✅ 已拉取 %d 个可用模型，点模型框选择（也可手动输入）"
+            % len(models))
+
+    def _on_models_fail(self, msg):
+        self._btn_models.setEnabled(True)
+        self._btn_models.setText("⟳")
+        self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+        self._lbl_test.setText("❌ 获取模型失败：%s" % msg)
+
     def _save_login(self):
         data = self._collect_login()
         if not data["api_key"]:
@@ -465,6 +688,7 @@ class BrainDialog(QDialog):
     # ================= 设置页行为 =================
     def _collect_settings(self):
         return {
+            "persona_enabled": self._ck_persona.isChecked(),
             "persona_prompt": self._ed_prompt.toPlainText().strip(),
             "web_search": self._ck_web.isChecked(),
             "search_provider": self._cb_search.currentData() or "bing",
@@ -475,21 +699,63 @@ class BrainDialog(QDialog):
             "remember": self._ck_remember.isChecked(),
         }
 
+    # ================= 人设开关 / 预设联动 =================
+    def _on_persona_toggled(self, on):
+        self._sync_persona_widgets()
+
+    def _sync_persona_widgets(self):
+        """按「开启人设」开关显隐预设下拉、启停角色卡编辑（锁定时全部只读）。"""
+        on = self._ck_persona.isChecked() and not self._persona_locked
+        self._lab_preset.setVisible(on)
+        self._cb_persona_preset.setVisible(on)
+        self._ed_prompt.setEnabled(on)
+        self._lab_prompt.setEnabled(on)
+
+    def _on_preset_changed(self, idx):
+        """选预设 → 自动填充角色卡；选「自定义」不动文本框。"""
+        if not self._ck_persona.isChecked():
+            return
+        card = self._cb_persona_preset.itemData(idx)
+        if card:
+            self._ed_prompt.setPlainText(str(card))
+
     # 模型大概率会拒绝扮演的贬义/侮辱性词汇（保存时提醒，不强制阻止）
     _NEGATIVE_WORDS = ("傻子", "蠢", "白痴", "笨蛋", "废物", "垃圾", "低智")
 
     def _save_settings(self):
-        self._cfg.update(self._collect_settings())
-        prompt = self._cfg.get("persona_prompt") or ""
-        hit = next((w for w in self._NEGATIVE_WORDS if w in prompt), None)
-        if hit:
-            ret = QMessageBox.warning(
-                self, "人设可能无效",
-                "人设描述里包含贬义词汇「%s」，AI 大概率会拒绝配合，\n"
-                "扮演会退回默认奶龙。\n\n仍要保存吗？" % hit,
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if ret != QMessageBox.Yes:
-                return
+        data = self._collect_settings()
+        if data.get("persona_enabled"):
+            prompt = data.get("persona_prompt") or ""
+            hit = next((w for w in self._NEGATIVE_WORDS if w in prompt), None)
+            if hit:
+                ret = QMessageBox.warning(
+                    self, "人设可能无效",
+                    "人设描述里包含贬义词汇「%s」，AI 大概率会拒绝配合，\n"
+                    "扮演会退回默认奶龙。\n\n仍要保存吗？" % hit,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ret != QMessageBox.Yes:
+                    return
+        if self._session_brain is not None:
+            # 会话（奶龙）模式：只写这个奶龙的独立大脑，不碰全局对话细节
+            if self._persona_locked:
+                # 人设已锁定：忽略编辑框内容，保留原人设
+                data["persona_prompt"] = (
+                    self._session_brain.get("persona_prompt") or "")
+                data["persona_enabled"] = bool(
+                    self._session_brain.get(
+                        "persona_enabled",
+                        self._cfg.get("persona_enabled", True)))
+            for k in self._BRAIN_KEYS:
+                self._session_brain[k] = data.get(k)
+            # 搜索引擎是全局设置（所有奶龙共用），在这里改就写全局
+            self._cfg["search_provider"] = data.get(
+                "search_provider", "bing")
+            self._cfg["search_api_key"] = data.get("search_api_key", "")
+            ai_config.save_config(self._cfg)
+            self.config_changed = True
+            self.accept()          # 保存即关闭（新建对话流程据此创建会话）
+            return
+        self._cfg.update(data)
         ai_config.save_config(self._cfg)
         self.config_changed = True
         QMessageBox.information(self, "已保存", "新的对话细节已记住～")
@@ -514,4 +780,6 @@ class BrainDialog(QDialog):
     def closeEvent(self, e):
         if self._test_worker is not None and self._test_worker.isRunning():
             self._test_worker.wait(1500)
+        if self._models_worker is not None and self._models_worker.isRunning():
+            self._models_worker.wait(1500)
         super().closeEvent(e)

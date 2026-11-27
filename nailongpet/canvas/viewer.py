@@ -640,7 +640,9 @@ class Viewer(QWidget):
 
 def run_shot(outdir, offline, focus=None):
     app = QApplication(sys.argv)
-    app.setFont(QFont("Microsoft YaHei UI", 9))
+    _cjk = "PingFang SC" if sys.platform == "darwin" else (
+        "Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC")
+    app.setFont(QFont(_cjk, 9))
     w = Viewer(offline=offline, focus=focus)
     w.show()
 
@@ -686,7 +688,9 @@ def main():
         return run_shot(args.shot, args.offline, args.focus)
 
     app = QApplication(sys.argv)
-    app.setFont(QFont("Microsoft YaHei UI", 9))
+    _cjk = "PingFang SC" if sys.platform == "darwin" else (
+        "Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC")
+    app.setFont(QFont(_cjk, 9))
     w = Viewer(offline=args.offline, focus=args.focus)
     w.show()
     return app.exec_()
