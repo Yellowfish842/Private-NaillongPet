@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VIEWER_MODULE = "nailongpet.canvas.viewer"
 CACHE_SECONDS = 60      # 一分钟内重复点菜单不再联网
 MAX_ITEMS = 5           # 气泡里最多列几条作业
+QUIET_AFTER_DAYS = 7    # 过期超过这么多天就不在气泡里催（详情窗口照样能看到）
 _active_loaders = set()
 
 
@@ -143,13 +145,33 @@ class CanvasBridge(QObject):
         return "\n（{0} 处错误，数据可能不全）".format(len(errors)) if errors else ""
 
     def _to_hand_in(self, data):
-        """挑出"待交"的作业，按截止时间排序，顺带数一下过期的。"""
+        """挑出"待交"的作业，按截止时间排序，顺带数一下过期的。
+
+        过期超过 QUIET_AFTER_DAYS 天的会被过滤掉：气泡只催最近还能补救的，
+        详情窗口（viewer）走的是 api 的原始分组，所以旧作业在那里仍然看得到。
+        """
         groups, _stats = api.group_assignments(data.get("assignments") or [])
         rows = [(course, a)
                 for section, by_course in groups if section == "To hand in"
                 for course, items in by_course for a in items]
         rows.sort(key=lambda pair: pair[1].get("due_iso") or "9999")
-        return rows, sum(1 for _c, a in rows if a.get("_overdue"))
+
+        cutoff = datetime.now(timezone.utc) - timedelta(days=QUIET_AFTER_DAYS)
+        kept = []
+        for course, a in rows:
+            due = a.get("due_iso")
+            if due:
+                try:
+                    dt = datetime.fromisoformat(due)
+                except ValueError:
+                    dt = None
+                if dt is not None:
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt < cutoff:
+                        continue
+            kept.append((course, a))
+        return kept, sum(1 for _c, a in kept if a.get("_overdue"))
 
     def _show_assignments(self, data):
         rows, overdue = self._to_hand_in(data)
