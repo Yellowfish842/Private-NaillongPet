@@ -3,9 +3,10 @@ import os
 import sys
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 
 try:
-    from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
+    from PyQt5.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
     from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont
     from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QDialog,
                                  QFormLayout, QFrame, QHBoxLayout, QHeaderView,
@@ -27,12 +28,18 @@ from .api import group_assignments, group_materials
 STYLE = """
 QWidget#root { background: #f5f2ea; }
 QFrame#head { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 14px; }
+QFrame#guide { background: #fff8df; border: 1px solid #e8cf80; border-radius: 10px; }
 QLabel#title { font-size: 15pt; font-weight: 600; color: #3c321e; }
 QLabel#sub, QLabel#hint, QLabel#status { color: #8c8371; font-size: 9pt; }
+QLabel#guideTitle { color: #3c321e; font-size: 11pt; font-weight: 600; }
+QLabel#guideBody { color: #6f634c; font-size: 9pt; }
 QLabel#err { color: #a33a2a; background: #fdeeea; border: 1px solid #f3cfc6; border-radius: 8px; padding: 6px 10px; font-size: 9pt; }
 QPushButton { background: #ffe08a; color: #3c321e; border: none; border-radius: 9px; padding: 7px 18px; font-weight: 600; font-size: 9pt; }
 QPushButton:hover { background: #ffd45e; }
 QPushButton:pressed { background: #f3c440; }
+QPushButton#secondary { background: #fffdf7; border: 1px solid #d6cbb2; color: #5f543f; }
+QPushButton#secondary:hover { background: #f5eedf; }
+QPushButton:disabled { background: #eee9dd; color: #aaa18f; }
 QCheckBox { color: #6f6655; font-size: 9pt; spacing: 7px; }
 QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #d6cbb2; background: #fffdf7; }
 QCheckBox::indicator:checked { background: #ffc94a; border-color: #e0ad2b; }
@@ -52,6 +59,32 @@ QDialog { background: #f5f2ea; }
 QLineEdit { background: #fffdf7; border: 1px solid #d7cdb8; border-radius: 8px; padding: 6px 8px; font-size: 9pt; }
 QLineEdit:focus { border-color: #e0ad2b; }
 """
+
+
+def current_canvas_base():
+    """Canvas URL from the environment or the shared local config."""
+    return (os.environ.get("CANVAS_BASE_URL", "").strip()
+            or token_store.get_base()).rstrip("/")
+
+
+def current_canvas_token():
+    return (os.environ.get("CANVAS_TOKEN", "").strip()
+            or token_store.get_token())
+
+
+def normalise_canvas_base(base):
+    text = (base or "").strip().rstrip("/")
+    if text and "://" not in text:
+        text = "https://" + text
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return text
+
+
+def canvas_settings_url(base):
+    base = normalise_canvas_base(base)
+    return base + "/profile/settings" if base else ""
 
 
 class Loader(QThread):
@@ -85,18 +118,45 @@ class SettingsDialog(QDialog):
     def __init__(self, parent):
         QDialog.__init__(self, parent)
         self.setWindowTitle("Canvas settings")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(600)
         self.viewer = parent
         box = QVBoxLayout(self)
+
+        guide = QLabel(
+            "Create an access token in Canvas:\n"
+            "1. Sign in to your school's Canvas site.\n"
+            "2. Open Account > Settings > Approved Integrations.\n"
+            "3. Choose + New Access Token, give it a name, and generate it.\n"
+            "4. Copy the token right away, paste it below, then Test and Save."
+        )
+        guide.setObjectName("guideBody")
+        guide.setWordWrap(True)
+        box.addWidget(guide)
+
         form = QFormLayout()
-        self.ed_base = QLineEdit(token_store.get_base())
+        self.ed_base = QLineEdit(current_canvas_base())
+        self.ed_base.setPlaceholderText("https://your-school.instructure.com")
         self.ed_token = QLineEdit(token_store.get_token())
         self.ed_token.setEchoMode(QLineEdit.Password)
+        self.ed_token.setPlaceholderText("Paste the Canvas access token")
         form.addRow("Base URL", self.ed_base)
         form.addRow("Token", self.ed_token)
         box.addLayout(form)
-        self.msg = QLabel("Paste a new token from Canvas -> Account -> Settings")
+
+        link_row = QHBoxLayout()
+        self.open_canvas_btn = QPushButton("Open Canvas settings")
+        self.open_canvas_btn.setObjectName("secondary")
+        self.open_canvas_btn.setCursor(Qt.PointingHandCursor)
+        self.open_canvas_btn.clicked.connect(self._open_canvas_settings)
+        link_row.addWidget(self.open_canvas_btn)
+        self.open_canvas_btn.setToolTip("Open Account > Settings in Canvas to create a token")
+        link_row.addStretch(1)
+        box.addLayout(link_row)
+        self.ed_base.textChanged.connect(self._refresh_open_button)
+
+        self.msg = QLabel("The token is stored locally and can be revoked from Canvas at any time.")
         self.msg.setObjectName("hint")
+        self.msg.setWordWrap(True)
         box.addWidget(self.msg)
         row = QHBoxLayout()
         for text, slot in (("Test", self._on_test), ("Cancel", self.reject), ("Save", self._on_save)):
@@ -104,6 +164,19 @@ class SettingsDialog(QDialog):
             btn.clicked.connect(slot)
             row.addWidget(btn)
         box.addLayout(row)
+        self._refresh_open_button()
+
+    def _refresh_open_button(self):
+        self.open_canvas_btn.setEnabled(bool(canvas_settings_url(self.ed_base.text())))
+
+    def _open_canvas_settings(self):
+        url = canvas_settings_url(self.ed_base.text())
+        if not url:
+            self.msg.setText("Enter the Canvas base URL first, for example https://your-school.instructure.com")
+            return
+        if not QDesktopServices.openUrl(QUrl(url)):
+            QApplication.clipboard().setText(url)
+            self.msg.setText("Could not open a browser; the Canvas settings link was copied.")
 
     def _on_test(self):
         self.msg.setText(self.viewer.test_settings(self.ed_base.text(), self.ed_token.text())[1])
@@ -143,7 +216,7 @@ class Viewer(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(2)
         for text, name in (("Canvas data", "title"),
-                           ("Assignments, schedule and files - double-click a row to open it", "sub")):
+                           ("Assignments, schedule and files", "sub")):
             lbl = QLabel(text)
             lbl.setObjectName(name)
             titles.addWidget(lbl)
@@ -165,6 +238,8 @@ class Viewer(QWidget):
         head_box.addWidget(self.chk_offline)
         root.addWidget(head)
 
+        self.token_guide = self._make_token_guide()
+        root.addWidget(self.token_guide)
 
         self.tabs = QTabWidget()
         self.t_courses = self._make_table(["ID", "Code", "Course name"])
@@ -195,6 +270,9 @@ class Viewer(QWidget):
         root.addLayout(foot)
 
         self.reload()
+        if self._settings_pending:
+            self._settings_pending = False
+            QTimer.singleShot(0, self.open_settings)
 
 
     def _make_table(self, headers):
@@ -235,10 +313,76 @@ class Viewer(QWidget):
         """弹窗填 Canvas 地址和 token。"""
         SettingsDialog(self).exec_()
 
+    def _make_token_guide(self):
+        frame = QFrame()
+        frame.setObjectName("guide")
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(16, 12, 16, 12)
+        box.setSpacing(7)
+
+        self.guide_title = QLabel("Connect Canvas to see your details")
+        self.guide_title.setObjectName("guideTitle")
+        box.addWidget(self.guide_title)
+
+        self.guide_body = QLabel("")
+        self.guide_body.setObjectName("guideBody")
+        self.guide_body.setWordWrap(True)
+        box.addWidget(self.guide_body)
+
+        row = QHBoxLayout()
+        self.btn_guide_add = QPushButton("Add Canvas token")
+        self.btn_guide_add.setCursor(Qt.PointingHandCursor)
+        self.btn_guide_add.clicked.connect(self.open_settings)
+        row.addWidget(self.btn_guide_add)
+        self.btn_guide_open = QPushButton("Open Canvas settings")
+        self.btn_guide_open.setObjectName("secondary")
+        self.btn_guide_open.setCursor(Qt.PointingHandCursor)
+        self.btn_guide_open.clicked.connect(self._open_canvas_settings)
+        row.addWidget(self.btn_guide_open)
+        row.addStretch(1)
+        box.addLayout(row)
+        frame.hide()
+        return frame
+
+    def _show_token_guide(self, state):
+        if state == "invalid":
+            title = "Canvas token is invalid or revoked"
+            action = "Replace Canvas token"
+            body = ("Generate a new token in Canvas under Account > Settings > Approved Integrations. "
+                    "Then replace the old token here and try Refresh again.")
+        elif state == "missing_base":
+            title = "Canvas base URL is missing"
+            action = "Add Canvas token"
+            body = ("Enter the URL you use to sign in to Canvas, such as "
+                    "https://your-school.instructure.com, together with an access token.")
+        else:
+            title = "Connect Canvas to see your details"
+            action = "Add Canvas token"
+            body = ("1. Sign in to Canvas and open Account > Settings > Approved Integrations.\n"
+                    "2. Choose + New Access Token, generate it, and copy it right away.\n"
+                    "3. Choose Add Canvas token, enter your Canvas base URL, and paste the token.")
+        self.guide_title.setText(title)
+        self.guide_body.setText(body)
+        self.btn_guide_add.setText(action)
+        self.btn_guide_open.setEnabled(bool(canvas_settings_url(current_canvas_base())))
+        self.token_guide.show()
+
+    def _hide_token_guide(self):
+        self.token_guide.hide()
+
+    def _open_canvas_settings(self):
+        url = canvas_settings_url(current_canvas_base())
+        if not url:
+            self.open_settings()
+            return
+        if not QDesktopServices.openUrl(QUrl(url)):
+            QApplication.clipboard().setText(url)
+            self.lbl_status.setText("Could not open a browser; the Canvas settings link was copied.")
+
     def test_settings(self, base, token):
         """试连一次：能读到课程列表就算 token 有效。"""
         try:
-            client = CanvasClient((base or "").strip().rstrip("/"), (token or "").strip(),
+            client = CanvasClient(normalise_canvas_base(base), (token or "").strip(),
                                   cache_path=None, timeout=8.0)
             courses, _meta = client.courses()
             client.close()
@@ -249,9 +393,11 @@ class Viewer(QWidget):
     def save_settings(self, base, token):
         """写进 config.json（保留 ignore 等其它键），然后重新拉一次数据。"""
         token = (token or "").strip()
-        base = (base or "").strip().rstrip("/")
+        base = normalise_canvas_base(base)
         if not token:
             return False, "token is empty"
+        if not base:
+            return False, "Canvas base URL is empty or invalid"
         token_store.save(base_url=base, token=token)
         self.reload()
         return True, "saved to " + str(token_store.config_path())
@@ -356,13 +502,18 @@ class Viewer(QWidget):
         if self._loader is not None:
             self._pending_reload = True
             return
-        if not token_store.get_token() and not os.environ.get("CANVAS_TOKEN", "").strip():
-            self.lbl_status.setText("No token configured")
-            self.lbl_err.setText(
-                "No Canvas token. Run python setup_token.py, then press Refresh.")
-            self.lbl_err.show()
+        if not current_canvas_token():
+            self._show_token_guide("missing")
+            self.lbl_status.setText("Canvas is not connected")
+            self.lbl_err.hide()
+            return
+        if not current_canvas_base():
+            self._show_token_guide("missing_base")
+            self.lbl_status.setText("Canvas base URL is missing")
+            self.lbl_err.hide()
             return
 
+        self._hide_token_guide()
         self.btn.setEnabled(False)
         self.lbl_status.setText("Loading...")
         self.lbl_err.hide()
@@ -447,8 +598,11 @@ class Viewer(QWidget):
         if errs:
             self.lbl_err.setText("; ".join(errs[:4]))
             self.lbl_err.show()
+            if any("401" in str(err) or "revoked" in str(err).lower() for err in errs):
+                self._show_token_guide("invalid")
         else:
             self.lbl_err.hide()
+            self._hide_token_guide()
 
         self.tabs.setTabText(1, "Assignments ({0})".format(stats["total"]))
         self.tabs.setTabText(2, "Upcoming ({0})".format(self.t_upcoming.rowCount()))
@@ -458,11 +612,6 @@ class Viewer(QWidget):
         self._focus_done = False
         if self._focus:
             self._focus_done = self._select_assignment(self._focus)
-
-        if self._settings_pending:          # 由桌宠拉起时直接弹设置框
-            self._settings_pending = False
-            self.open_settings()
-
 
     def _select_assignment(self, needle):
         """Open the Assignments tab and select the first title containing needle.

@@ -1,4 +1,4 @@
-"""统一桌宠入口：Canvas、资料库和目标桌宠自带的对话。"""
+"""统一桌宠入口：课表、Canvas、资料库和目标桌宠自带的对话。"""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,7 @@ from .desktop.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
 
 MATERIALS_ROOT = Path(__file__).resolve().parent / "NailongPet_Materials"
+TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
 
 try:
     from .NailongPet_Materials.materials.panel import MaterialsPanel
@@ -35,28 +36,50 @@ except ImportError as exc:
 else:
     MATERIALS_IMPORT_ERROR = ""
 
+try:
+    from .NailongPet_Timetable.timetable.integrate import TimetableIntegration
+    from .NailongPet_Timetable.timetable.service import TimetableService
+except ImportError as exc:
+    TimetableIntegration = TimetableService = None
+    TIMETABLE_IMPORT_ERROR = str(exc)
+else:
+    TIMETABLE_IMPORT_ERROR = ""
+
 
 class UnifiedApp:
-    def __init__(self, app, service):
+    def __init__(self, app, service, timetable_service=None, auto_canvas=True):
         self.app = app
         self.service = service
+        self.timetable_service = timetable_service
         self.panel = None
+        self.timetable = None
         self.pet = PetWindow()
         self.pet.sig_quit.connect(app.quit)
-        self.bridge = CanvasBridge(self.pet)
+        # 这一层是唯一的菜单分流器，Canvas / 课表都不再覆盖 menu_handler。
+        self.bridge = CanvasBridge(self.pet, auto=auto_canvas, attach_menu=False)
+        if TimetableIntegration is not None and timetable_service is not None:
+            self.timetable = TimetableIntegration(
+                self.pet, timetable_service, announce=False, auto_attach=False)
         self.pet.menu_handler = self._on_menu
         self.pet.attach_materials_to_chat = self.attach_materials_to_chat
 
     @staticmethod
     def route(text):
-        if "资料" in text:
+        source = str(text or "")
+        lowered = source.lower()
+        if any(word in lowered for word in TIMETABLE_WORDS):
+            return "timetable"
+        if "资料" in source:
             return "materials"
-        if "对话" in text or "聊天" in text:
+        if "对话" in source or "聊天" in source:
             return "chat"
         return "canvas"
 
     def _on_menu(self, text):
         target = self.route(text)
+        if target == "timetable":
+            self.open_timetable()
+            return True
         if target == "materials":
             self.open_materials()
             return True
@@ -68,6 +91,17 @@ class UnifiedApp:
         except Exception as exc:
             self.pet.show_bubble("功能打开失败：" + str(exc)[:60], 5000)
             return True
+
+    def open_timetable(self):
+        if self.timetable is None:
+            detail = TIMETABLE_IMPORT_ERROR.strip().splitlines()[-1] if TIMETABLE_IMPORT_ERROR else "模块不可用"
+            self.pet.show_bubble("课表没加载：" + detail[:70], 6000)
+            return None
+        try:
+            return self.timetable.open_panel()
+        except Exception as exc:
+            self.pet.show_bubble("课表打开失败：" + str(exc)[:70], 6000)
+            return None
 
     def attach_materials_to_chat(self):
         if self.service is None:
@@ -134,14 +168,21 @@ class UnifiedApp:
 
     def shutdown(self):
         self.bridge.shutdown()
+        if self.timetable is not None:
+            self.timetable.shutdown()
         if self.panel is not None and not sip.isdeleted(self.panel):
             self.panel.wait_for_worker(3000)
 
     def start_selftest(self):
-        QTimer.singleShot(500, self.open_materials)
+        def open_pages():
+            self._on_menu("📅  课表")
+            self._on_menu("📚  资料")
+
+        QTimer.singleShot(500, open_pages)
         QTimer.singleShot(1200, lambda: print(
             "[NailongPet] 菜单路由:",
             {label: self.route(label) for label in ("课表", "作业", "资料", "对话", "详情")},
+            "课表面板:", self.timetable is not None and self.timetable.panel is not None,
             "资料面板:", self.panel is not None,
             flush=True,
         ))
@@ -151,6 +192,8 @@ class UnifiedApp:
 def main(argv=None):
     parser = argparse.ArgumentParser(description="奶龙桌宠统一入口")
     parser.add_argument("--db", default=None, help="资料库 SQLite 路径")
+    parser.add_argument("--timetable-data", default=None, help="课表数据目录")
+    parser.add_argument("--no-timetable-demo", action="store_true", help="不自动铺演示课表")
     parser.add_argument("--no-seed", action="store_true", help="不生成演示资料")
     parser.add_argument("--selftest", action="store_true", help="自动验证后退出")
     parser.add_argument("--debug", action="store_true", help="保留桌宠启动调试参数")
@@ -177,7 +220,16 @@ def main(argv=None):
         service = MaterialsService(db_path)
         if not args.no_seed and not args.selftest:
             service.seed_demo()
-    ui = UnifiedApp(app, service)
+
+    timetable_service = None
+    if TimetableService is not None:
+        timetable_dir = (Path(args.timetable_data) if args.timetable_data else
+                         Path(test_dir.name) / "timetable" if test_dir else None)
+        timetable_service = TimetableService(
+            data_dir=timetable_dir, allow_demo=not args.no_timetable_demo)
+
+    ui = UnifiedApp(app, service, timetable_service,
+                    auto_canvas=not args.selftest)
     app.aboutToQuit.connect(ui.shutdown)
     ui.place_and_show()
     from .launch import BackgroundControl

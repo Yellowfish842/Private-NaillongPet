@@ -39,7 +39,7 @@ class Loader(QThread):
 
 
 class CanvasBridge(QObject):
-    def __init__(self, pet, auto=True):
+    def __init__(self, pet, auto=True, attach_menu=True):
         QObject.__init__(self, pet)
         self.pet = pet
         self._loader = None
@@ -49,7 +49,8 @@ class CanvasBridge(QObject):
         self._viewer = None                 # 详情窗口的子进程
         self._requested = False
         self._shutting_down = False
-        pet.menu_handler = self._on_menu
+        if attach_menu:
+            pet.menu_handler = self._on_menu
         pet.sig_bubble_link.connect(self._on_link_clicked)
         if auto:
             QTimer.singleShot(1500, self._auto)
