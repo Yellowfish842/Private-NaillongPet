@@ -90,13 +90,8 @@ self.timetable = TimetableIntegration(self.pet, service)   # 3) 课表再包一�
 双击 `run_integrated.bat`：只启动奶龙 + 课表，**右键奶龙 → 📅 课表**，
 不会再有「（待接入）课表」的占位提示，因为课表模块接管了这个菜单项。
 
-批处理默认用本机 Python 3.13：
-
-```text
-C:\Users\85079\AppData\Local\Programs\Python\Python313\pythonw.exe
-```
-
-换电脑的话，把 `run_*.bat` 里的 `PYW` / `PY` 改成那台机器的 Python 路径，或者直接用命令行。
+Windows 批处理会优先使用项目内的 `.venv`，其次依次尝试 `py -3` 和
+`python`。如果启动失败，窗口会保留并显示错误，不再通过 `pythonw` 静默退出。
 
 ## 命令行运行
 

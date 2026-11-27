@@ -24,10 +24,10 @@ macOS 双击项目最外层的 `启动奶龙.command`，或在 `nailongpet/` 目
 ./launch.command
 ```
 
-Windows 在 `nailongpet/` 目录运行：
+Windows 双击项目最外层的 `启动奶龙.bat`，或在 `nailongpet/` 目录运行：
 
 ```bat
-launch.bat --foreground
+launch.bat
 ```
 
 启动器会优先使用项目内的 `.venv`。首次使用或虚拟环境损坏时，在项目根目录执行：
