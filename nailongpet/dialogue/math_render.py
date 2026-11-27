@@ -5,7 +5,8 @@
 - JS 侧 tex2svgPromise 渲染出**自包含 SVG**（fontCache:'none'，字形全部内嵌为
   path，无字体/外部引用），结果经 __texResults 表由 Python 轮询取回
   （Qt 的 runJavaScript 不支持 Promise 返回值）；
-- Python 侧 QSvgRenderer 按 3x 超采样渲染成透明 PNG，按显示尺寸插入聊天文档；
+- Python 侧 QSvgRenderer 按屏幕 DPI 自适应超采样渲染成透明 PNG
+  （Retina 5x，修复高清屏上公式边缘发虚），按显示尺寸插入聊天文档；
 - 同一公式的渲染结果做 LRU 缓存（键含公式、颜色、显示模式与版本）；
 - MathJax 对非法 TeX 会输出 merror 而非 reject，JS 侧检测后转为失败，
   调用方回退显示原始 LaTeX，绝不丢内容。
@@ -34,7 +35,7 @@ try:
 except Exception:
     _QTWEBENGINE = False
 
-RENDER_VERSION = 2
+RENDER_VERSION = 3
 COLOR_ASSISTANT = "#6b4a00"   # 助手气泡文字色
 COLOR_USER = "#2c4a6b"        # 用户气泡文字色
 
@@ -42,7 +43,9 @@ COLOR_USER = "#2c4a6b"        # 用户气泡文字色
 # 正文 13px，行内公式主字号约 15px、块级约 17px（修复“公式字太小”）。
 EX_PX_INLINE = 7.6
 EX_PX_BLOCK = 8.6
-PNG_SCALE = 3                 # 位图超采样倍率（显示时由 <img> 缩小，锐利）
+# 位图超采样：随屏幕 devicePixelRatio 自适应（见 _png_scale）。
+PNG_SCALE_MIN = 4              # 1x 屏也提到 4x，改善抗锯齿
+PNG_SCALE_MAX = 6              # 上限防内存失控（LRU 缓存里存的是位图）
 
 RENDER_TIMEOUT_MS = 8000
 
@@ -261,6 +264,22 @@ def _get_renderer():
     return _renderer
 
 
+def _png_scale():
+    """位图超采样倍率：跟随屏幕 devicePixelRatio。
+
+    Retina（dpr=2）→ 5x 采样，位图在 2x 物理像素下仍有 2.5 倍冗余，
+    边缘锐利（旧固定 3x 在 2x 屏只有 1.5 倍，肉眼可见发虚）。
+    """
+    try:
+        from PyQt5.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        dpr = screen.devicePixelRatio() if screen is not None else 1.0
+    except Exception:
+        dpr = 1.0
+    scale = int(round(2.5 * max(1.0, float(dpr))))
+    return max(PNG_SCALE_MIN, min(PNG_SCALE_MAX, scale))
+
+
 def _svg_to_png(res, ex_px):
     """SVG 结果 -> (png_bytes, 显示宽, 显示高)。失败返回 None。"""
     from PyQt5.QtCore import Qt, QRectF, QBuffer
@@ -271,8 +290,9 @@ def _svg_to_png(res, ex_px):
         return None
     disp_w = max(1.0, res["wex"] * ex_px)
     disp_h = max(1.0, res["hex"] * ex_px)
-    w = max(1, round(disp_w * PNG_SCALE))
-    h = max(1, round(disp_h * PNG_SCALE))
+    scale = _png_scale()
+    w = max(1, round(disp_w * scale))
+    h = max(1, round(disp_h * scale))
     img = QImage(w, h, QImage.Format_ARGB32)
     img.fill(Qt.transparent)
     painter = QPainter(img)
@@ -294,8 +314,8 @@ def _svg_to_png(res, ex_px):
 def render_png(latex, color=COLOR_ASSISTANT, display=False):
     """渲染公式，返回 (png_bytes, display_w, display_h)；失败返回 None。
 
-    同步、仅限主线程；结果 LRU 缓存。png 为 PNG_SCALE 倍超采样位图，
-    调用方按 display_w/h 缩小显示。
+    同步、仅限主线程；结果 LRU 缓存。png 为 _png_scale() 倍超采样位图
+    （随屏幕 DPI 自适应），调用方按 display_w/h 缩小显示。
     """
     latex = (latex or "").strip()
     if not latex:

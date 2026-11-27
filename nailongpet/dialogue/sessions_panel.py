@@ -48,11 +48,12 @@ class _SessionItem(QWidget):
     """
 
     def __init__(self, title, sub, active, on_rename, on_delete, label="",
-                 desc="", serious=False):
+                 desc="", serious=False, on_export=None):
         super().__init__()
         self._title_raw = (title or "").strip()
         self._on_rename = on_rename
         self._on_delete = on_delete
+        self._on_export = on_export
         self._active = bool(active)
         self._delete_armed = False
         self._sub_time = sub
@@ -122,6 +123,16 @@ class _SessionItem(QWidget):
         self._btn_delete.setToolTip("删除这个对话（点一次后 3 秒内再点确认）")
         self._btn_delete.clicked.connect(self._on_delete_clicked)
         row2.addWidget(self._btn_delete)
+        # 方案九 9.4：导出该对话为 Markdown 文件（hover 浮现，同 ✏️/🗑）
+        self._btn_export = QToolButton()
+        self._btn_export.setText("⤓")
+        self._btn_export.setAutoRaise(True)
+        self._btn_export.setCursor(Qt.PointingHandCursor)
+        self._btn_export.setFixedSize(20, 20)
+        self._btn_export.setToolTip("把这个对话导出成 Markdown 文件（下载目录）")
+        self._btn_export.setVisible(False)
+        self._btn_export.clicked.connect(self._on_export_clicked)
+        row2.addWidget(self._btn_export)
         lay.addLayout(row2)
 
         # 行内编辑框：默认隐藏
@@ -167,6 +178,12 @@ class _SessionItem(QWidget):
                 self._sub_desc if on else self._sub_time)
             self._btn_rename.setVisible(on)
             self._btn_delete.setVisible(on)
+            if self._on_export is not None:
+                self._btn_export.setVisible(on)
+
+    def _on_export_clicked(self):
+        if self._on_export is not None:
+            self._on_export()
 
     # ---------- 删除：两段式确认（无弹窗） ----------
     def _on_delete_clicked(self):
@@ -345,7 +362,10 @@ class SessionsSidebar(QStackedWidget):
                     self._chat._sidebar_delete(sid),
                 label=s.get("persona_label") or "",
                 desc=s.get("persona_desc") or "",
-                serious=bool((s.get("brain") or {}).get("serious_mode")))
+                serious=bool((s.get("brain") or {}).get("serious_mode")),
+                on_export=(lambda sid=s.get("id"):
+                           self._chat._sidebar_export(sid))
+                if hasattr(self._chat, "_sidebar_export") else None)
             self._list.setItemWidget(item, widget)
         if sessions:
             for i in range(self._list.count()):

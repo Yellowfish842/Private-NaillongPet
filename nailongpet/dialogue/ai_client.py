@@ -18,7 +18,9 @@
 ChatClient 的 user_text 传该数组即可；history 里同样存该结构。
 """
 import base64
+import hashlib
 import json
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -35,6 +37,18 @@ except ImportError:          # 缺库时推迟到调用时报人话错误
 CONNECT_TIMEOUT = 15   # 秒
 READ_TIMEOUT = 60      # 秒：模型思考/输出间隔上限
 RETRY_BACKOFF_SECONDS = 0.8   # 自动重试前的短暂退避
+
+# body 里这些键在服务端报 HTTP 400 且错误文本点名时，逐个剔除重试
+# （顺序即剔除顺序；本地/第三方网关常不认识 reasoning_effort/tools）。
+_OPTIONAL_BODY_KEYS = ("reasoning_effort", "tools")
+
+
+def _int_cfg(cfg, key, fallback, minimum):
+    """读整型配置项：坏值回退默认，且不低于 minimum（方案八）。"""
+    try:
+        return max(minimum, int(cfg.get(key, fallback)))
+    except (TypeError, ValueError):
+        return fallback
 
 
 class ChatError(Exception):
@@ -282,7 +296,10 @@ def _stream_round(payload, stop_event):
         can_retry = attempt == 0
         try:
             resp = requests.post(url, headers=headers, json=body, stream=True,
-                                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT))
+                                 timeout=(_int_cfg(cfg, "connect_timeout_s",
+                                                   CONNECT_TIMEOUT, 5),
+                                          _int_cfg(cfg, "read_timeout_s",
+                                                   READ_TIMEOUT, 10)))
         except requests.exceptions.Timeout:
             if can_retry and not stop_event.is_set():
                 attempt += 1
@@ -302,7 +319,9 @@ def _stream_round(payload, stop_event):
         with resp:
             if resp.status_code != 200:
                 # 5xx 多为网关瞬时故障，还没开始流式 → 值得再试一次；
-                # 4xx 是鉴权/额度/参数问题，重试也不会好。
+                # 4xx 是鉴权/额度/参数问题，重试也不会好——例外：HTTP 400
+                # 且错误文本点名了可选参数（本地/第三方网关不认识
+                # reasoning_effort/tools 等）→ 剔除该键重发（方案八）。
                 if (resp.status_code >= 500 and can_retry
                         and not stop_event.is_set()):
                     attempt += 1
@@ -312,26 +331,44 @@ def _stream_round(payload, stop_event):
                     text = resp.text
                 except Exception:
                     text = ""
+                if resp.status_code == 400 and can_retry:
+                    dropped = None
+                    for key in _OPTIONAL_BODY_KEYS:
+                        if key in body and key in text:
+                            dropped = key
+                            break
+                    if dropped is not None:
+                        body = {k: v for k, v in body.items()
+                                if k != dropped}
+                        attempt += 1
+                        continue      # 剔除该键后重发（用掉唯一一次重试）
                 raise ChatError(error_message(resp, resp.status_code, text))
 
             buf = b""
-            for chunk in resp.iter_content(chunk_size=None):
+            try:
+                for chunk in resp.iter_content(chunk_size=None):
+                    if stop_event.is_set():
+                        return
+                    if not chunk:
+                        continue
+                    buf += chunk
+                    while b"\n" in buf:
+                        line_b, buf = buf.split(b"\n", 1)
+                        piece, reasoning = _handle_line(line_b, acc)
+                        if piece is _STOP:
+                            if not stop_event.is_set():
+                                yield acc.finish_event()
+                            return
+                        if reasoning:
+                            yield {"reasoning": reasoning}
+                        if piece:
+                            yield {"text": piece}
+            except requests.exceptions.RequestException:
+                # 服务端半途断流（未发终止块就断开连接）：拿到多少算
+                # 多少，已收到的增量照常结算（下方 buf 尾处理 + 完成
+                # 事件），不算失败——断流不挂死。
                 if stop_event.is_set():
                     return
-                if not chunk:
-                    continue
-                buf += chunk
-                while b"\n" in buf:
-                    line_b, buf = buf.split(b"\n", 1)
-                    piece, reasoning = _handle_line(line_b, acc)
-                    if piece is _STOP:
-                        if not stop_event.is_set():
-                            yield acc.finish_event()
-                        return
-                    if reasoning:
-                        yield {"reasoning": reasoning}
-                    if piece:
-                        yield {"text": piece}
             if buf.strip() and not stop_event.is_set():
                 piece, reasoning = _handle_line(buf, acc)
                 if piece is _STOP:
@@ -677,56 +714,230 @@ def _fetch_page_text(url, max_chars=3000):
     text = _html_to_text(resp.text)
     if not text:
         raise ChatError("这个页面没有可读的正文文字")
-    return text[:max_chars]
+    if max_chars is not None:
+        text = text[:max_chars]
+    return text
 
 
-# 提供给模型的联网搜索工具（OpenAI function calling 格式）。
-# 模型自己决定：要不要搜、用什么关键词搜、要不要换关键词再搜一次。
-WEB_SEARCH_TOOLS = [{
-    "type": "function",
-    "function": {
-        "name": "web_search",
-        "description": (
-            "联网搜索引擎。当用户的问题涉及新闻、时事、价格、天气、"
-            "最新动态等你不确定或知识可能过时的内容时，先调用它搜索，"
-            "再依据结果回答。闲聊、创作、常识类问题不要调用。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "搜索关键词（从用户问题里提炼，中英文均可）",
+# ---------------------------------------------------------------------------
+# 工具注册表（优化方案二）：定义 / 执行 / 超时 / 状态提示 / 来源收集
+# 集中在一处。新增工具只需在 TOOLS 里加一项，payload 组装与分发自动跟随。
+# ---------------------------------------------------------------------------
+
+# 方案四：长网页全文落盘（spill）。read_webpage 只在回复里带开头几段，
+# 全文写进临时目录，模型用 read_spill 工具按区间继续读——
+# 避免 8k token 截断让模型只看到前 1/3 内容。
+SPILL_DIR = Path(tempfile.gettempdir()) / "nailongpet_spill"
+SPILL_MAX_CHARS = 3000      # read_webpage 回复里直接附带的头部字符数
+SPILL_PAGE_CHARS = 3000     # read_spill 每次读取的字符数（翻页窗口）
+SPILL_TTL_HOURS = 24        # 落盘文件最长保留时间，过期自动清理
+
+
+def _spill_save(text):
+    """把长文本写入临时目录，返回 (绝对路径, 总字数)；太短不落盘 (None, 0)。
+
+    文件名 = sha1 前 12 位（同内容复用同一文件）；写入前顺手清理
+    超过 TTL 的旧文件。落盘失败静默降级（返回 None，调用方退回旧行为）。
+    """
+    try:
+        if len(text) <= SPILL_MAX_CHARS:
+            return None, 0
+        SPILL_DIR.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for old in SPILL_DIR.glob("*.txt"):
+            try:
+                if now - old.stat().st_mtime > SPILL_TTL_HOURS * 3600:
+                    old.unlink()
+            except OSError:
+                pass
+        key = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+        path = SPILL_DIR / (key + ".txt")
+        path.write_text(text, encoding="utf-8")
+        return str(path), len(text)
+    except OSError:
+        return None, 0
+
+
+def _tool_web_search(args, config):
+    """web_search 执行体。返回给模型看的文本；None = 参数无效。"""
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return None
+    try:
+        result = web_search(query, config)
+    except (ChatError, Exception) as e:
+        return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e)
+    if not result:
+        return "没有搜到相关结果。可以换个关键词再试一次，或凭已有知识回答。"
+    return "【%s 的网络搜索结果】\n%s" % (time.strftime("%Y-%m-%d"), result)
+
+
+def _tool_read_webpage(args, config):
+    """read_webpage 执行体：抓全文 → 落盘 → 回复里带头部 + 续读提示。
+
+    返回给模型看的文本；None = 参数无效。
+    """
+    url = str(args.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return None
+    try:
+        text = _fetch_page_text(url, max_chars=None)
+    except (ChatError, Exception) as e:
+        return ("网页读取失败（%s）。可以依据搜索摘要回答，"
+                "或换一个结果链接再试。" % e)
+    spill_path, total = _spill_save(text)
+    if spill_path is None:          # 全文不长：直接给全文（旧行为）
+        return "【网页内容 %s】\n%s" % (url, text)
+    head = text[:SPILL_MAX_CHARS]
+    hint = ("（本页全文共约 %d 字，上面只是开头部分。要看后续内容，"
+            "调用 read_spill 工具读取：path=%s，offset=%d；"
+            "每次读完它会给新的 offset。）" % (total, spill_path,
+                                             SPILL_MAX_CHARS))
+    return "【网页内容 %s】\n%s\n\n%s" % (url, head, hint)
+
+
+def _tool_read_spill(args, config):
+    """read_spill 执行体：按字符区间读取落盘的网页全文（带路径逃逸守卫）。"""
+    path = str(args.get("path") or "").strip()
+    if not path:
+        return None
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        return "路径无效。"
+    if p.parent != SPILL_DIR.resolve() or not p.is_file():
+        return "路径无效或文件不存在（只允许读取本工具自己保存的临时文件）。"
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError as e:
+        return "读取失败（%s）。请基于已读内容回答。" % e
+    try:
+        offset = max(0, int(args.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    window = text[offset:offset + SPILL_PAGE_CHARS]
+    if not window:
+        return "已经读到文件末尾，没有更多内容了。请基于已读内容作答。"
+    out = "【网页内容（第 %d–%d 字 / 共 %d 字）】\n%s" % (
+        offset + 1, offset + len(window), len(text), window)
+    if offset + len(window) < len(text):
+        out += "\n\n（未完，用 read_spill 继续读：path=%s，offset=%d）" % (
+            path, offset + len(window))
+    return out
+
+
+def _tool_webpage_def():
+    """web_search / read_webpage / read_spill 的 OpenAI function 定义。"""
+    return {
+        "web_search": {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": (
+                    "联网搜索引擎。当用户的问题涉及新闻、时事、价格、天气、"
+                    "最新动态等你不确定或知识可能过时的内容时，先调用它搜索，"
+                    "再依据结果回答。闲聊、创作、常识类问题不要调用。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "搜索关键词（从用户问题里提炼，中英文均可）",
+                        },
+                    },
+                    "required": ["query"],
                 },
             },
-            "required": ["query"],
         },
-    },
-}]
-
-# 读网页工具：搜索摘要不够用时，模型自己打开结果链接读正文
-# （天气数值、价格、比分等具体数据常只在页面里）。
-READ_WEBPAGE_TOOLS = [{
-    "type": "function",
-    "function": {
-        "name": "read_webpage",
-        "description": (
-            "打开一个网页并读取它的正文文字。当搜索结果的摘要里没有"
-            "你需要的具体数据（如温度数值、价格、比分、课程表、详细"
-            "内容）时，用搜索结果里的链接调用它获取页面全文。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "url": {
-                    "type": "string",
-                    "description": "要读取的网页链接（http/https 开头）",
+        "read_webpage": {
+            "type": "function",
+            "function": {
+                "name": "read_webpage",
+                "description": (
+                    "打开一个网页并读取它的正文文字。当搜索结果的摘要里没有"
+                    "你需要的具体数据（如温度数值、价格、比分、课程表、详细"
+                    "内容）时，用搜索结果里的链接调用它获取页面全文。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "要读取的网页链接（http/https 开头）",
+                        },
+                    },
+                    "required": ["url"],
                 },
             },
-            "required": ["url"],
         },
+        "read_spill": {
+            "type": "function",
+            "function": {
+                "name": "read_spill",
+                "description": (
+                    "继续读取之前 read_webpage 保存的网页全文的后续部分。"
+                    "当 read_webpage 的结果提示「未完」时，用它给出的 "
+                    "path 和 offset 调用本工具继续读，直到读完或够用为止。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "read_webpage 结果里给出的 path",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "从全文第几个字开始读（上次结果里给出）",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    }
+
+
+# 注册表本体：name → {definition, handler, timeout_s, status, invalid_msg,
+# collect_sources}
+_TOOLS = _tool_webpage_def()
+TOOLS = {
+    "web_search": {
+        "definition": _TOOLS["web_search"],
+        "handler": _tool_web_search,
+        "timeout_s": 20,
+        "status": "🔍 正在搜索: {query}",
+        "invalid_msg": "工具调用参数无效，请直接凭已有知识回答。",
+        "collect_sources": True,
     },
-}]
+    "read_webpage": {
+        "definition": _TOOLS["read_webpage"],
+        "handler": _tool_read_webpage,
+        "timeout_s": 15,
+        "status": "📖 正在读取网页正文…",
+        "invalid_msg": "链接无效。请用搜索结果里 http/https 开头的完整链接。",
+        "collect_sources": False,
+    },
+    "read_spill": {
+        "definition": _TOOLS["read_spill"],
+        "handler": _tool_read_spill,
+        "timeout_s": 5,
+        "status": "📖 继续读取网页全文…",
+        "invalid_msg": "参数无效：read_spill 需要 read_webpage 结果里给出的 path。",
+        "collect_sources": False,
+    },
+}
+
+
+def tool_definitions():
+    """payload["tools"] 用：全部注册工具的 OpenAI function 定义列表。"""
+    return [t["definition"] for t in TOOLS.values()]
+
+
+# 兼容别名：外部/老测试仍按这两个名字引用（web_search 在前，顺序即旧约定）
+WEB_SEARCH_TOOLS = [TOOLS["web_search"]["definition"]]
+READ_WEBPAGE_TOOLS = [TOOLS["read_webpage"]["definition"]]
 
 def _canonical_args(raw):
     """工具参数规范化成可比较的键：JSON 解析后 sort_keys 重排再序列化。
@@ -792,7 +1003,8 @@ class ChatClient(QThread):
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
 
-        永不抛异常：搜索/读网页失败也转成文字反馈，让模型自己降级回答。
+        查 TOOLS 注册表分发（方案二）。永不抛异常：工具失败也转成
+        文字反馈，让模型自己降级回答。
         """
         fn = tool_call.get("function") or {}
         name = fn.get("name") or ""
@@ -802,38 +1014,37 @@ class ChatClient(QThread):
                 args = {}
         except ValueError:
             args = {}
-        if name == "web_search":
-            query = str(args.get("query") or "").strip()
-            if not query:
-                return "工具调用参数无效，请直接凭已有知识回答。"
-            self.sig_status.emit("🔍 正在搜索: %s" % query[:24])
+        spec = TOOLS.get(name)
+        if spec is None:
+            return "工具调用参数无效，请直接凭已有知识回答。"
+        # 状态提示只在必填参数齐全时发（与旧行为一致：无效参数不打扰用户）
+        required = (spec["definition"].get("function", {})
+                    .get("parameters", {}).get("required") or [])
+        args_ok = all(str(args.get(k) or "").strip() for k in required)
+        if spec.get("status") and args_ok:
             try:
-                result = web_search(query, self._payload["config"])
-            except (ChatError, Exception) as e:
-                return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。"
-                        % e)
-            if not result:
-                return ("没有搜到相关结果。可以换个关键词再试一次，"
-                        "或凭已有知识回答。")
-            found = _extract_sources(result)
-            for s in found:            # 收集来源（去重）
+                self.sig_status.emit(spec["status"].format(**args))
+            except (KeyError, IndexError):
+                self.sig_status.emit(spec["status"].split("{")[0].strip()
+                                     or spec["status"])
+        try:
+            t0 = time.monotonic()
+            result = spec["handler"](args, self._payload["config"])
+            elapsed = time.monotonic() - t0
+            if elapsed > spec.get("timeout_s", 30):
+                # 方案二：超时提醒（工具还是完成了，但用户知道它慢）
+                self.sig_status.emit("⏱ %s 用了 %.0f 秒" % (name, elapsed))
+        except Exception as e:                     # handler 已自我兜底，再兜一层
+            result = "工具执行失败（%s）。请凭已有知识回答。" % e
+        if result is None:
+            return spec.get("invalid_msg",
+                            "工具调用参数无效，请直接凭已有知识回答。")
+        if spec.get("collect_sources"):
+            for s in _extract_sources(result):     # 收集来源（去重）
                 if all(s.get("url") != old.get("url")
                        for old in self.sources):
                     self.sources.append(s)
-            return "【%s 的网络搜索结果】\n%s" % (
-                time.strftime("%Y-%m-%d"), result)
-        if name == "read_webpage":
-            url = str(args.get("url") or "").strip()
-            if not url.startswith(("http://", "https://")):
-                return "链接无效。请用搜索结果里 http/https 开头的完整链接。"
-            self.sig_status.emit("📖 正在读取网页正文…")
-            try:
-                text = _fetch_page_text(url)
-            except (ChatError, Exception) as e:
-                return ("网页读取失败（%s）。可以依据搜索摘要回答，"
-                        "或换一个结果链接再试。" % e)
-            return "【网页内容 %s】\n%s" % (url, text)
-        return "工具调用参数无效，请直接凭已有知识回答。"
+        return result
 
     def run(self):
         cfg = self._payload["config"]
@@ -860,7 +1071,7 @@ class ChatClient(QThread):
             while True:
                 payload = {"config": cfg, "messages": messages}
                 if use_tools and searches < max_rounds:
-                    payload["tools"] = WEB_SEARCH_TOOLS + READ_WEBPAGE_TOOLS
+                    payload["tools"] = tool_definitions()
                 round_text = []
                 tool_calls = []
                 try:

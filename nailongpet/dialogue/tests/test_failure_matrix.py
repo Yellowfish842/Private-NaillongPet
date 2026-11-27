@@ -155,6 +155,47 @@ class ClientMatrixTests(unittest.TestCase):
         self.assertFalse(out["done"])
         self.assertTrue(out["failed"])
 
+    def test_http_400_named_optional_key_dropped_and_retried(self):
+        """方案八：400 且错误文本点名 reasoning_effort → 剔除该键重发成功。"""
+        rounds = [
+            {"status": 400,
+             "body": '{"error": {"message": '
+                     '"Unknown field: reasoning_effort"}}'},
+            text_round("本地模型也能聊了"),
+        ]
+        with MockLLM(rounds=rounds) as srv:
+            c = ChatClient(dict(srv.config, web_search=False), [], "q")
+            out = _collect(c)
+        self.assertTrue(out["done"], out["failed"])
+        self.assertEqual(out["text"], "本地模型也能聊了")
+        self.assertEqual(len(srv.requests), 2)
+        self.assertIn("reasoning_effort", srv.requests[0])
+        self.assertNotIn("reasoning_effort", srv.requests[1])
+
+    def test_http_400_unknown_body_fails(self):
+        """方案八：400 但错误文本没点名已知可选键 → 照常报错不重发。"""
+        with MockLLM(rounds=[
+                {"status": 400,
+                 "body": '{"error": {"message": "invalid api key"}}'},
+                text_round("不应该到达")]) as srv:
+            c = ChatClient(dict(srv.config, web_search=False), [], "q")
+            out = _collect(c)
+        self.assertEqual(len(srv.requests), 1)
+        self.assertFalse(out["done"])
+        self.assertTrue(out["failed"])
+        self.assertIn("400", out["failed"])
+
+    def test_read_timeout_from_config(self):
+        """方案八：read_timeout_s 进配置——mock 不校验超时本身，
+        只验证配置键合法时请求正常发出（真正的超时行为由 requests 层保证）。"""
+        with MockLLM(script=text_round("ok")) as srv:
+            cfg = dict(srv.config, web_search=False,
+                       read_timeout_s=123, connect_timeout_s=7)
+            c = ChatClient(cfg, [], "q")
+            out = _collect(c)
+        self.assertTrue(out["done"], out["failed"])
+        self.assertEqual(out["text"], "ok")
+
     def test_drop_midstream_yields_partial(self):
         """半途断流（无 [DONE]）：拿到多少算多少，不挂死。"""
         script = [{"drop_after": 1}, sse_chunk("前半"), sse_chunk("后半")]
@@ -342,6 +383,38 @@ class WindowE2ETests(unittest.TestCase):
             self.assertIn("✓ 已完成", doc_text)
             self.assertIn("用时", doc_text)
             self.assertNotIn("⏳ 生成中", doc_text)   # 完成后状态行撤下
+            win.close()
+
+    def test_streaming_renders_markdown_before_done(self):
+        """渲染式流式：流式期间正文就是渲染后的（加粗生效），不是纯文本。"""
+        script = [sse_chunk("**重要**开头"), {"sleep": 0.8},
+                  sse_chunk("结尾"), sse_chunk(finish_reason="stop"),
+                  sse_done()]
+        with MockLLM(script=script) as srv:
+            win = self._make_window(srv)
+            win._input.setPlainText("讲两句")
+            win.send()
+            # 确定性等待：第一个增量已到达（full_reply 非空）且第一次
+            # 整泡重画已完成（脏标记消费掉）
+            deadline = time.time() + 5
+            while time.time() < deadline and not win._full_reply:
+                self.app.processEvents()
+            deadline = time.time() + 5
+            while time.time() < deadline and win._stream_pending_text:
+                self.app.processEvents()
+            # 流中态断言：0.8s 窗口内流必然还在生成中
+            self.assertIsNotNone(win._stream_start,
+                                 "流在首个增量渲染前就结束了（窗口不足）")
+            mid_html = win._view.toHtml()
+            self.assertIn("⏳ 生成中", mid_html)
+            # 流式中加粗已渲染（<b>/<strong> 或 font-weight），不再是裸 ** 文本
+            self.assertTrue(
+                ("<b>" in mid_html or "<strong>" in mid_html
+                 or "font-weight" in mid_html),
+                "流式期间 Markdown 未渲染：%s" % mid_html[:400])
+            self.assertNotIn("**", win._view.toPlainText())
+            self._wait_done(win)
+            self.assertIn("重要", win._view.toPlainText())
             win.close()
 
     def test_e2e_failure_shows_error_bubble(self):

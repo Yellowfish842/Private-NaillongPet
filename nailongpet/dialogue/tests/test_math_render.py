@@ -200,13 +200,14 @@ class NativeBubbleMathTests(unittest.TestCase):
         self.assertIn("$A$", self._doc().toPlainText())
 
     @needs_engine
-    def test_pending_streaming_has_no_math_images(self):
+    def test_streaming_renders_math_immediately(self):
+        """渲染式流式：增量先渲染再上屏，流式中公式即为内嵌图片。"""
         self.win._append_bubble("assistant", "", pending=True)
         self.win._on_delta("流式中 $x$")
         self.win._flush_streaming_bubble()   # 手动触发定时器干的事
-        self.assertNotIn("math:", self._doc().toHtml())
-        self.assertIn("$x$", self._doc().toPlainText())
-        # 完成后（_finish_reply 的 replace 路径）公式图片出现
+        self.assertIn("math:", self._doc().toHtml())
+        self.assertIn("流式中", self._doc().toPlainText())
+        # 完成后（_finish_reply 的 replace 路径）公式图片保持
         self.win._full_reply = "流式中 $x$"
         self.win._replace_pending_bubble("流式中 $x$")
         self.assertIn("math:", self._doc().toHtml())

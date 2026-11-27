@@ -138,6 +138,9 @@ DEFAULT_CONFIG = {
     "serious_temperature": 0.3,   # 认真模式采样温度（事实类低温）
     "serious_max_tokens": 2048,   # 认真模式回答上限
     "max_tool_rounds": 6,     # 认真模式工具循环轮数上限
+    # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
+    "connect_timeout_s": 15,  # 建连超时（秒）
+    "read_timeout_s": 60,     # 读超时（秒）；本地模型建议 300
 }
 
 # 认真模式行为守则（跟人设解耦：语气专业，不卖萌、不零食梗）
@@ -166,6 +169,67 @@ def _config_dir():
     if sys_platform() == "darwin":
         return Path.home() / "Library" / "Application Support" / APP_NAME
     return Path.home() / ".config" / APP_NAME
+
+
+# ---------------- 人设卡外置（方案九 9.2：数据即插件） ----------------
+
+def personas_dir():
+    """自定义人设卡目录：config_dir/personas/*.json。
+
+    schema：{"name": "显示名", "prompt": "角色卡全文"}；
+    用户把 .json 丢进目录即生效（重启/重开设置后可见），可分享分发。
+    """
+    return _config_dir() / "personas"
+
+
+def load_persona_cards():
+    """内置 PERSONA_PRESETS + 卡片目录合并（同名内置优先）。
+
+    坏 JSON / 缺字段 / 非对象的卡跳过并提示，不中断其余卡片加载。
+    返回 [(显示名, 角色卡全文), ...]（内置在前，与旧结构兼容）。
+    """
+    cards = list(PERSONA_PRESETS)
+    seen = set()
+    for name, _card in cards:
+        seen.add(name)
+    try:
+        files = sorted(personas_dir().glob("*.json"))
+    except OSError:
+        files = []
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print("[personas] 跳过无法解析的卡片 %s：%s" % (p.name, e),
+                  flush=True)
+            continue
+        if not isinstance(data, dict):
+            print("[personas] 跳过格式不对的卡片 %s（应为对象）" % p.name,
+                  flush=True)
+            continue
+        name = str(data.get("name") or "").strip() or p.stem
+        prompt = str(data.get("prompt") or "").strip()
+        if not prompt:
+            print("[personas] 跳过空角色卡 %s" % p.name, flush=True)
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        cards.append((name, prompt))
+    return cards
+
+
+def save_persona_card(name, prompt):
+    """把人设写成一张卡片 json（导出/分享用）；返回文件路径。"""
+    d = personas_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c for c in (name or "card")
+                   if c not in '\\/:*?"<>|').strip() or "card"
+    path = d / (safe + ".json")
+    path.write_text(json.dumps({"name": name, "prompt": prompt},
+                               ensure_ascii=False, indent=1),
+                    encoding="utf-8")
+    return path
 
 
 def sys_platform():
@@ -315,6 +379,17 @@ def _migrate(data: dict) -> bool:
 
 
 # ---------------- 对外接口 ----------------
+
+def mask_secret(key):
+    """密钥掩码（方案九 9.3）：日志/诊断/界面回显统一走它。
+
+    任何地方都不应出现完整 API Key；短 Key（≤8 字符）整串隐藏。
+    """
+    k = (key or "").strip()
+    if not k:
+        return ""
+    return (k[:3] + "****" + k[-4:]) if len(k) > 8 else "****"
+
 
 def load_config():
     """读取配置（dict）；没有配置时返回默认值副本。永不抛异常。"""

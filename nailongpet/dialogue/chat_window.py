@@ -10,12 +10,12 @@
 """
 import base64
 import json
-import unicodedata
 import uuid
 from pathlib import Path
 
 from PyQt5.QtCore import (
     Qt, QTimer, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF, pyqtSignal,
+    QEventLoop,
 )
 from PyQt5.QtGui import (
     QFont, QFontMetrics, QTextCursor, QImage, QPixmap, QTextDocument,
@@ -32,9 +32,11 @@ from PyQt5.QtWidgets import (
 try:
     from .file_extract import extract_text, describe_file, SUPPORTED_EXTS
     from . import math_render
+    from .compaction import build_model_history
 except ImportError:
     from file_extract import extract_text, describe_file, SUPPORTED_EXTS
     import math_render
+    from compaction import build_model_history
 
 try:
     from . import ai_config
@@ -187,7 +189,8 @@ def _new_session_dict(messages=None, title="", brain=None):
          "persona_label": "",          # AI 总结的人设标签，如「傲娇奶龙」
          "brain": dict(brain) if brain else {"persona_prompt": ""},
          "created": now, "updated": now,
-         "messages": _plain_messages(messages or [])}
+         "messages": _plain_messages(messages or []),
+         "memo": None}                 # 前情纪要（方案一）：{"text", "covers"}
     d["persona_prompt"] = d["brain"].get("persona_prompt") or ""
     return d
 
@@ -313,517 +316,20 @@ def _flatten_for_model(msg):
     return {"role": msg.get("role"), "content": c}
 
 
-# ================= 轻量 Markdown → HTML（渲染助手回复用） =================
-# Qt 富文本支持的子集即可：表格/代码块/行内代码/标题/列表/引用/粗斜体/链接。
-# 识别不了的内容按纯文本转义输出，保证信息不丢。
-
-def _esc_html(s):
-    return (s.replace("&", "&amp;").replace("<", "&lt;")
-            .replace(">", "&gt;"))
-
-
-def _display_width(s):
-    """字符串显示宽度：全角（CJK/全角标点等）算 2，其它算 1。"""
-    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
-               for ch in s)
-
-
-def _fit_display_width(s, budget):
-    """按显示宽度截断：超预算时砍尾留省略号，保证总宽不超 budget。"""
-    if _display_width(s) <= budget:
-        return s
-    out, w = "", 0
-    for ch in s:
-        cw = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
-        if w + cw > budget - 1:          # 给省略号留 1 单位
-            break
-        out += ch
-        w += cw
-    return out + "…"
-
-
-_MATH_SYMBOLS = {
-    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
-    "epsilon": "ε", "varepsilon": "ϵ", "zeta": "ζ", "eta": "η",
-    "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ",
-    "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ",
-    "omicron": "ο", "pi": "π", "varpi": "ϖ", "rho": "ρ",
-    "varrho": "ϱ", "sigma": "σ", "varsigma": "ς", "tau": "τ",
-    "upsilon": "υ", "phi": "φ", "varphi": "ϕ", "chi": "χ",
-    "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ",
-    "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
-    "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ",
-    "Omega": "Ω", "int": "∫", "iint": "∬", "oint": "∮",
-    "sum": "∑", "prod": "∏", "infty": "∞", "partial": "∂",
-    "nabla": "∇", "times": "×", "cdot": "·", "pm": "±",
-    "mp": "∓", "div": "÷", "le": "≤", "leq": "≤", "ge": "≥",
-    "geq": "≥", "ne": "≠", "neq": "≠", "approx": "≈",
-    "equiv": "≡", "to": "→", "rightarrow": "→", "leftarrow": "←",
-    "in": "∈", "notin": "∉", "subset": "⊂", "subseteq": "⊆",
-    "cup": "∪", "cap": "∩", "forall": "∀", "exists": "∃",
-    "quad": "\u00a0\u00a0", "qquad": "\u00a0\u00a0\u00a0\u00a0",
-    "gcd": "gcd", "log": "log", "ln": "ln", "sin": "sin",
-    "cos": "cos", "tan": "tan", "lim": "lim", "max": "max",
-    "min": "min", "mod": "mod",
-}
-
-
-def _math_html(source):
-    """转换支持的 LaTeX 子集；无法完整解析时保留整段源码。"""
-    import re
-
-    class InvalidMath(ValueError):
-        pass
-
-    pos = 0
-    size = len(source)
-
-    def argument(depth):
-        nonlocal pos
-        while pos < size and source[pos].isspace():
-            pos += 1
-        if pos >= size:
-            raise InvalidMath()
-        if source[pos] == "{":
-            pos += 1
-            return expression(depth + 1, True)
-        return atom(depth + 1)
-
-    def atom(depth):
-        nonlocal pos
-        if depth > 64 or pos >= size:
-            raise InvalidMath()
-        char = source[pos]
-        pos += 1
-        if char == "{":
-            return expression(depth + 1, True)
-        if char in "}_^":
-            raise InvalidMath()
-        if char != "\\":
-            return _esc_html(char)
-        match = re.match(r"[A-Za-z]+|.", source[pos:])
-        if not match:
-            raise InvalidMath()
-        command = match.group()
-        pos += len(command)
-        if command in _MATH_SYMBOLS:
-            return _esc_html(_MATH_SYMBOLS[command])
-        if command in ("frac", "dfrac", "tfrac"):
-            numerator, denominator = argument(depth), argument(depth)
-            # QTextDocument 不是浏览器：不要使用 display:block、border-top
-            # 或 white-space:nowrap 伪造分式，它们会造成长公式溢出和左侧裁切。
-            return ('<span style="font-size:0.82em; vertical-align:middle; '
-                    'padding:0 2px;">%s&#8260;%s</span>') % (numerator, denominator)
-        if command in ("binom", "dbinom", "tbinom"):
-            top, bottom = argument(depth), argument(depth)
-            return ('<span style="font-size:0.82em; vertical-align:middle; '
-                    'padding:0 1px;">(%s,%s)</span>') % (top, bottom)
-        if command == "sqrt":
-            if pos < size and source[pos] == "[":
-                end = source.find("]", pos + 1)
-                if end < 0:
-                    raise InvalidMath()
-                index = _math_html(source[pos + 1:end])
-                if index is None:
-                    raise InvalidMath()
-                pos = end + 1
-                return '<sup>%s</sup>√(%s)' % (index, argument(depth))
-            return '√(%s)' % argument(depth)
-        if command in ("mathrm", "mathbf", "mathit", "mathsf", "mathtt", "text", "operatorname"):
-            content = argument(depth)
-            if command == "mathbf":
-                return '<b>%s</b>' % content
-            if command == "mathit":
-                return '<i>%s</i>' % content
-            return content
-        if command in ("choose",):
-            # 传统 n\choose k 需要前后两个操作数；当前 Qt 子集无法构造
-            # 真正的二项式布局，至少保留一个明确的组合符号。
-            return "C"
-        if command in ("cdots", "ldots", "dots"):
-            return "…"
-        if command in ("left", "right", "big", "Big", "bigg", "Bigg",
-                       "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr",
-                       "Biggl", "Biggr"):
-            # 这些命令只控制 LaTeX 的括号大小，Qt 富文本中保留括号即可。
-            return ""
-        if command in (",", ";", ":", " ", "!", "quad", "qquad"):
-            return " " if command not in ("!",) else ""
-        if command in ("{", "}", "$", "_", "%", "#", "&"):
-            return _esc_html(command)
-        if command in ("langle", "rangle", "lvert", "rvert", "vert"):
-            return {"langle": "⟨", "rangle": "⟩", "lvert": "|",
-                    "rvert": "|", "vert": "|"}[command]
-        # 常见但不需要特殊排版的命令：去掉命令名，保留后续参数。
-        # 这样某个新命令不会让整条公式退回成原始源码。
-        if command in ("boxed", "color", "textstyle", "displaystyle",
-                       "scriptstyle", "scriptscriptstyle"):
-            return argument(depth)
-        raise InvalidMath()
-
-    def expression(depth, grouped=False):
-        nonlocal pos
-        if depth > 64:
-            raise InvalidMath()
-        result = []
-        while pos < size:
-            if source[pos] == "}":
-                if not grouped:
-                    raise InvalidMath()
-                pos += 1
-                return "".join(result)
-            if source[pos] in "_^":
-                raise InvalidMath()
-            result.append(atom(depth))
-            scripts = set()
-            while pos < size and source[pos] in "_^":
-                script = source[pos]
-                if script in scripts:
-                    raise InvalidMath()
-                scripts.add(script)
-                pos += 1
-                tag = "sub" if script == "_" else "sup"
-                result.append('<%s>%s</%s>' % (tag, argument(depth), tag))
-        if grouped:
-            raise InvalidMath()
-        return "".join(result)
-
-    try:
-        return expression(0)
-    except (InvalidMath, RecursionError):
-        return None
-
-
-def _md_inline(s):
-    """处理已转义的行内 Markdown；公式与代码不参与其他替换。"""
-    import html
-    import re
-
-    # 占位符使强调和链接可以包围公式、代码，同时保护其原始内容。
-    reserved = []
-
-    def protect(value):
-        token = "\x00M%dM\x00" % len(reserved)
-        while token in s:
-            token += "\x00"
-        reserved.append((token, value))
-        return token
-
-    parts = []
-    plain = []
-
-    def flush():
-        if not plain:
-            return
-        text = "".join(plain)
-        parts.append(text)
-        plain.clear()
-
-    def escaped(index):
-        count = 0
-        index -= 1
-        while index >= 0 and s[index] == "\\":
-            count += 1
-            index -= 1
-        return bool(count % 2)
-
-    i = 0
-    while i < len(s):
-        if s[i] == "`":
-            run = len(s[i:]) - len(s[i:].lstrip("`"))
-            delimiter = "`" * run
-            match = re.search(r"(?<!`)" + re.escape(delimiter) + r"(?!`)",
-                              s[i + run:])
-            if match:
-                end = i + run + match.start()
-                flush()
-                parts.append(protect('<code style="font-family:Menlo,Consolas,monospace; '
-                                     'background-color:#f2f3f5;">%s</code>' % s[i + run:end]))
-                i = end + run
-                continue
-        delimiter = None
-        if not escaped(i):
-            if s.startswith("$$", i):
-                delimiter, closing = "$$", "$$"
-            elif s[i] == "$" and not (i and s[i - 1] == "$"):
-                delimiter, closing = "$", "$"
-            elif s.startswith(r"\(", i):
-                delimiter, closing = r"\(", r"\)"
-            elif s.startswith(r"\[", i):
-                delimiter, closing = r"\[", r"\]"
-        if delimiter:
-            end = i + len(delimiter)
-            while end < len(s):
-                if (s.startswith(closing, end) and not escaped(end)
-                        and (closing != "$" or
-                             (not s.startswith("$$", end) and s[end - 1] != "$"))):
-                    break
-                end += 1
-            if end < len(s) and end > i + len(delimiter):
-                original = s[i:end + len(closing)]
-                rendered = _math_html(html.unescape(s[i + len(delimiter):end]))
-                # 解析失败时保留经过 HTML 转义的原始 LaTeX，不能静默删除
-                # 反斜杠或命令名，否则会把公式语义改写成误导性普通文本。
-                if rendered is None:
-                    raw = html.unescape(s[i + len(delimiter):end])
-                    rendered = ('<code style="font-family:Menlo,Consolas,monospace; '
-                                'white-space:pre-wrap; overflow-wrap:anywhere;">%s</code>'
-                                % _esc_html(raw))
-                flush()
-                parts.append(protect(rendered))
-                i = end + len(closing)
-                continue
-            plain.append(s[i:])
-            break
-        plain.append(s[i])
-        i += 1
-    flush()
-    result = "".join(parts)
-    result = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", result)
-    result = re.sub(r"(?<![\w*])\*([^*\s][^*\n]*)\*(?![\w*])",
-                    r"<i>\1</i>", result)
-    result = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)",
-                    lambda m: '<a href="%s">%s</a>'
-                    % (m.group(2).replace('"', '&quot;'), m.group(1)), result)
-    for token, value in reserved:
-        result = result.replace(token, value)
-    return result
-
-
-def _is_table_sep(line):
-    """表格分隔行：只含 | : - 空格，且有连字符（如 | --- | :---: |）。"""
-    s = line.strip()
-    return bool(s) and "-" in s and not (set(s) - set("|-: \t"))
-
-
-def _split_row(line):
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [c.strip() for c in s.split("|")]
-
-
-def _table_aligns(sep_line):
-    """从分隔行解析每列对齐：:--- 左（默认）/ :---: 中 / ---: 右。"""
-    aligns = []
-    for c in _split_row(sep_line):
-        left = c.startswith(":")
-        right = c.endswith(":")
-        if left and right:
-            aligns.append("center")
-        elif right:
-            aligns.append("right")
-        else:
-            aligns.append("left")
-    return aligns
-
-
-def _table_html(header, rows, aligns=None):
-    """Markdown 表格 -> QTextDocument 兼容的带边框整齐 HTML。
-
-    Qt 富文本对 CSS 支持有限，表格必须用旧式 HTML 属性（已逐项实证）：
-    border + bordercolor（网格线及颜色）、cellspacing/cellpadding（间距）、
-    th 的 bgcolor（表头底色；th 自带加粗与居中）、td 的 align（列对齐）、
-    td/th 的 style font-size（单元格字号，table 上的字号不可靠继承）。
-    单元格数量对表头补齐/截断，保证每行列数一致。
-    """
-    aligns = list(aligns or [])
-    while len(aligns) < len(header):
-        aligns.append("left")
-
-    def _cell(tag, content, align, head=False):
-        style = ' style="font-size:12px;"'
-        bg = ' bgcolor="#f7efdc"' if head else ""
-        if align in ("center", "right"):
-            return ('<%s align="%s"%s%s>%s</%s>'
-                    % (tag, align, bg, style, content, tag))
-        return "<%s%s%s>%s</%s>" % (tag, bg, style, content, tag)
-
-    ths = "".join(_cell("th", _md_inline(_esc_html(c)), "center", True)
-                  for c in header)
-    trs = ""
-    for r in rows:
-        cells = (list(r) + [""] * len(header))[:len(header)]
-        tds = "".join(_cell("td", _md_inline(_esc_html(c)), aligns[k])
-                      for k, c in enumerate(cells))
-        trs += "<tr>%s</tr>" % tds
-    return ('<table width="100%%" border="1" bordercolor="#d9c9a0" '
-            'cellspacing="0" cellpadding="4" '
-            'style="font-size:12px; margin:4px 0;">'
-            '<tr>%s</tr>%s</table>' % (ths, trs))
-
-
-_LIST_RE = None   # 惰性编译（chat_window 不在 import 期做重活）
-
-
-def _md_html(text, code_key=None, code_sink=None):
-    """把助手回复的 Markdown 渲染成 Qt 可显示的 HTML 片段。
-
-    code_key/code_sink：提供时每个围栏代码块登记进 sink，并在语言标签行
-    生成 `copy:<key>:<idx>` 复制链接（sink[idx] = 代码文本）。
-    """
-    import re
-    global _LIST_RE
-    if _LIST_RE is None:
-        _LIST_RE = re.compile(r"^\s*([-*+]|\d+[.、)])\s+(.*)$")
-
-    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    # 将独立行的多行展示公式合并，避免 Markdown 按行拆开公式。
-    merged = []
-    j = 0
-    in_code = False
-    while j < len(lines):
-        stripped = lines[j].strip()
-        if stripped.startswith("```"):
-            in_code = not in_code
-        if not in_code and stripped in ("$$", r"\[", r"\]"):
-            # 兼容模型常见的展示公式写法：
-            #   \[ ... \]、$$ ... $$，起止符可能各占一行，也可能和公式同行。
-            if stripped == r"\]":
-                merged.append(lines[j])
-                j += 1
-                continue
-            closing = "$$" if stripped == "$$" else r"\]"
-            end = j + 1
-            while (end < len(lines) and lines[end].strip() != closing
-                   and not lines[end].strip().startswith("```")):
-                end += 1
-            if end < len(lines) and lines[end].strip() == closing:
-                merged.append(stripped + " ".join(lines[j + 1:end]) + closing)
-                j = end + 1
-                continue
-        merged.append(lines[j])
-        j += 1
-    lines = merged
-    # 先识别整行公式，避免普通文本段落提前转义公式分隔符。
-    out = []
-    i, n = 0, len(lines)
-    while i < n:
-        line = lines[i]
-        stripped = line.strip()
-
-        # 独立行展示公式必须在 HTML 转义前处理。
-        # 模型常把公式写成一行完整的 \[...\] 或 $$...$$。
-        if ((stripped.startswith(r"\[") and stripped.endswith(r"\]"))
-                or (stripped.startswith("$$") and stripped.endswith("$$"))):
-            out.append('<div style="margin:6px 0; padding:2px 6px; '
-                       'line-height:normal;">%s</div>'
-                       % _md_inline(_esc_html(stripped)))
-            i += 1
-            continue
-
-        # 围栏代码块（豆包式：灰底代码 + 语言标签 + 复制链接）。
-        # 用单格表格而非 <pre>：td 内默认折行（长行不触发横向滚动），
-        # 缩进以 &nbsp; 保留；<pre> 在容器内不折行会溢出（实验实证）。
-        if stripped.startswith("```"):
-            lang = stripped[3:].strip()
-            code = []
-            i += 1
-            while i < n and not lines[i].strip().startswith("```"):
-                code.append(lines[i])
-                i += 1
-            i += 1                       # 跳过收尾 ```（流式没收到时也兜住）
-            code_text = "\n".join(code)
-            copy_link = ""
-            if code_sink is not None:
-                idx = len(code_sink)
-                code_sink.append(code_text)
-                if code_key:
-                    copy_link = (' &nbsp;<a href="copy:%s:%d" '
-                                 'style="color:#3b6ff0; font-size:10px; '
-                                 'text-decoration:none;">复制代码</a>'
-                                 % (code_key, idx))
-            code_html = _esc_html(code_text).replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;")
-            code_html = re.sub(r"  +",
-                               lambda m: "&nbsp;" * len(m.group()), code_html)
-            code_html = code_html.replace("\n", "<br>")
-            out.append('<div style="font-size:10px; color:#8a919c; '
-                       'margin:4px 0 0 0;">%s%s</div>'
-                       '<table width="100%%" cellspacing="0" cellpadding="6" '
-                       'border="1" bordercolor="#e3e6ea" bgcolor="#f6f8fa">'
-                       '<tr><td style="font-family:Menlo,monospace; '
-                       'font-size:12px;">%s</td></tr></table>'
-                       % (_esc_html(lang or "代码"), copy_link, code_html))
-            continue
-
-        # 表格：表头行 + 分隔行
-        if "|" in line and i + 1 < n and _is_table_sep(lines[i + 1]):
-            header = _split_row(line)
-            aligns = _table_aligns(lines[i + 1])
-            i += 2
-            rows = []
-            while i < n and "|" in lines[i] and lines[i].strip():
-                rows.append(_split_row(lines[i]))
-                i += 1
-            out.append(_table_html(header, rows, aligns))
-            continue
-
-        # 标题 # ## ###
-        m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
-        if m:
-            size = max(13, 16 - min(len(m.group(1)), 3))
-            out.append('<div style="font-weight:600; font-size:%dpx; '
-                       'margin:4px 0 2px 0;">%s</div>'
-                       % (size, _md_inline(_esc_html(m.group(2)))))
-            i += 1
-            continue
-
-        # 水平分割线
-        if re.match(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$", line):
-            out.append("<hr>")
-            i += 1
-            continue
-
-        # 空行 = 段落间距
-        if not stripped:
-            out.append("<br>")
-            i += 1
-            continue
-
-        # 引用块 >
-        if stripped.startswith(">"):
-            qs = []
-            while i < n and lines[i].strip().startswith(">"):
-                qs.append(lines[i].strip().lstrip(">").strip())
-                i += 1
-            out.append('<div style="color:#8a6d1f; border-left:0; '
-                       'padding-left:8px; margin:2px 0;">%s</div>'
-                       % "<br>".join(_md_inline(_esc_html(q)) for q in qs if q))
-            continue
-
-        # 列表（- / * / 1. 等）
-        m = _LIST_RE.match(line)
-        if m:
-            items = []
-            while i < n:
-                mm = _LIST_RE.match(lines[i])
-                if not mm:
-                    break
-                marker, content = mm.group(1), mm.group(2)
-                bullet = marker if marker[0].isdigit() else "•"
-                items.append("%s %s" % (bullet, _md_inline(_esc_html(content))))
-                i += 1
-            out.append('<div style="margin:2px 0 2px 6px;">%s</div>'
-                       % "<br>".join(items))
-            continue
-
-        # 普通文本行（连续行合成一段，行间 <br>）
-        para = []
-        while i < n:
-            l2 = lines[i].strip()
-            if (not l2 or l2.startswith(("```", "#", ">"))
-                    or _LIST_RE.match(lines[i])
-                    or ("|" in lines[i] and i + 1 < n
-                        and _is_table_sep(lines[i + 1]))):
-                break
-            para.append(_md_inline(_esc_html(lines[i].strip())))
-            i += 1
-        out.append("<div>%s</div>" % "<br>".join(para))
-
-    return "".join(out) or "<br>"
-
+# 轻量 Markdown → HTML 渲染已拆到纯模块（方案九 9.1）：零 Qt 依赖、
+# 可独立单测；这里 re-import 保持调用点与测试的 cw._md_html 引用不变。
+try:
+    from .markdown_render import (
+        _md_html, _md_inline, _esc_html, _display_width,
+        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
+        _table_html, _math_html,
+    )
+except ImportError:  # 被当成普通脚本运行
+    from markdown_render import (
+        _md_html, _md_inline, _esc_html, _display_width,
+        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
+        _table_html, _math_html,
+    )
 
 class ChatWindow(QWidget):
     def __init__(self, parent=None):
@@ -842,6 +348,7 @@ class ChatWindow(QWidget):
         self._session = None         # 当前会话 dict（见 _sessions_load 注释）
         self._sessions_data = None   # 会话表 {"version","active_id","sessions"}
         self._title_client = None    # 自动标题生成线程
+        self._memo_client = None     # 前情纪要生成线程（方案一 compaction）
         self._label_client = None    # 人设标签（傲娇奶龙）生成线程
         self._reply_history_indices = {}
         self._code_blocks = {}       # 消息 id -> [代码块文本]（供「复制代码」链接）
@@ -858,6 +365,7 @@ class ChatWindow(QWidget):
         self._stream_timer.setSingleShot(True)
         self._stream_timer.timeout.connect(self._flush_streaming_bubble)
         self._stream_pending_text = ""
+        self._stream_last_rewrite = 0.0  # 上次整泡重画时刻（渲染式流式节流）
         self._stream_start = None
         self._stream_end = None
         self._stream_bubble_start = None
@@ -1242,13 +750,15 @@ class ChatWindow(QWidget):
         高分屏清晰，QTextImageFormat 里写逻辑尺寸。"""
         label = _input_capsule_label(path, is_image)
         font = QFont(self._input.font())
-        font.setPixelSize(11)
+        font.setPixelSize(10)
         font.setBold(True)
         fm = QFontMetrics(font)
         text_w = fm.horizontalAdvance(label)
-        icon_w = 14
-        h = 24
-        w = 10 + icon_w + 5 + text_w + 10
+        icon_w = 12
+        # 胶囊高 20px ≈ 输入框 13px 字号的行高（约 17-18px）略高一点，
+        # 配合 QTextImageFormat.AlignBottom 底对齐，与文字视觉居中
+        h = 20
+        w = 8 + icon_w + 4 + text_w + 8
         dpr = 2.0
         pm = QPixmap(int(w * dpr), int(h * dpr))
         pm.setDevicePixelRatio(dpr)
@@ -1269,15 +779,15 @@ class ChatWindow(QWidget):
                 if not thumb.isNull():
                     thumb = thumb.scaled(icon_w, icon_w, Qt.KeepAspectRatio,
                                          Qt.SmoothTransformation)
-                    p.drawPixmap(10, (h - thumb.height()) // 2, thumb)
+                    p.drawPixmap(8, (h - thumb.height()) // 2, thumb)
                 else:
-                    self._draw_capsule_icon(p, font, 10, icon_w, h, "🖼")
+                    self._draw_capsule_icon(p, font, 8, icon_w, h, "🖼")
             else:
                 self._draw_capsule_icon(
-                    p, font, 10, icon_w, h, _input_capsule_label(path, False)[0])
+                    p, font, 8, icon_w, h, _input_capsule_label(path, False)[0])
             p.setFont(font)
             p.setPen(QColor("#1c1c1e"))
-            p.drawText(QRect(10 + icon_w + 5, 0, text_w + 2, h),
+            p.drawText(QRect(8 + icon_w + 4, 0, text_w + 2, h),
                        Qt.AlignVCenter | Qt.AlignLeft, label)
         finally:
             p.end()
@@ -1286,7 +796,7 @@ class ChatWindow(QWidget):
     @staticmethod
     def _draw_capsule_icon(p, font, x, icon_w, h, icon):
         icon_font = QFont(font)
-        icon_font.setPixelSize(12)
+        icon_font.setPixelSize(11)
         icon_font.setBold(False)
         p.setFont(icon_font)
         p.setPen(QColor("#3a3a3c"))
@@ -1315,6 +825,9 @@ class ChatWindow(QWidget):
             dpr = pm.devicePixelRatio() or 1.0
             fmt.setWidth(pm.width() / dpr)
             fmt.setHeight(pm.height() / dpr)
+            # 底对齐：胶囊底边贴行底（而非默认的坐在基线上），
+            # 与 13px 输入文字视觉居中，不再「浮」在文字上方
+            fmt.setVerticalAlignment(QTextCharFormat.AlignBottom)
             fmt.setToolTip(str(p))    # 悬停胶囊可看完整路径
             cursor.insertImage(fmt)
             cursor.insertText(" ")
@@ -1539,11 +1052,22 @@ class ChatWindow(QWidget):
         self._append_bubble("assistant", THINKING_TEXT, pending=True)
         self._set_status("")
 
-        # 发给模型的历史把带图消息压成纯文本（省 token，防止旧图反复上传）
-        limit = int(self._cfg.get("history_limit", 20))
-        history = self._history[-(limit if limit > 0 else 20):]
-        history = history[:-1] if history and history[-1] is self._history[-1] else history
-        history = [_flatten_for_model(m) for m in history]
+        # 发给模型的历史：先压成纯文本（vision→text，省 token 防旧图反复
+        # 上传），再按 token 预算拼装——超预算部分滚动成「前情纪要」
+        # （方案一 compaction），取代旧的固定 20 条硬截断；
+        # 末条 user 消息由 content 单独传入，不重复进 history。
+        flat = [_flatten_for_model(m) for m in self._history]
+        if flat and self._history and self._history[-1].get("role") == "user":
+            flat = flat[:-1]
+        memo = self._session.get("memo") if self._session else None
+        history, new_memo = build_model_history(
+            flat, self._cfg, memo=memo, summarize=self._make_memo)
+        if self._session is not None and new_memo is not None:
+            self._session["memo"] = new_memo
+            try:
+                _sessions_save(self._sessions_data)
+            except Exception:
+                pass
         self._client = ChatClient(self._cfg, history, content)
         self._client.sig_delta.connect(
             lambda piece: self._on_delta(piece) if generation == self._stream_generation else None)
@@ -1590,10 +1114,11 @@ class ChatWindow(QWidget):
         self._set_status(msg)
 
     def _on_reasoning(self, piece):
-        """思考模型的 reasoning 流：灰色小字实时流进待回复气泡。
+        """思考模型的 reasoning 流：灰色思考区实时流入待回复气泡。
 
-        首个思考增量到达时先重画气泡（步骤块 + 思考区标签），之后
-        与正文一样走 30ms 合批增量插入，避免整泡重画的 O(n²) 开销。
+        首个思考增量到达时立即重画气泡（步骤块 + 思考区标签）；之后
+        标记脏区，由 30ms 合批定时器驱动整泡重画（渲染式流式统一走
+        _rewrite_pending_bubble，见 _flush_streaming_bubble）。
         """
         if not piece or self._stream_start is None:
             return
@@ -1604,25 +1129,24 @@ class ChatWindow(QWidget):
                 self._stream_steps.append("💭 思考中")
             self._rewrite_pending_bubble()
         self._stream_reasoning += piece
-        self._stream_pending_text += piece
+        self._stream_pending_text += piece   # 脏标记：驱动定时器重画
         if not self._stream_timer.isActive():
             self._stream_timer.start(30)
 
     def _on_delta(self, piece):
         if not piece or self._stream_start is None:
             return
+        piece = piece.replace("\r\n", "\n").replace("\r", "\n")
         if (self._stream_reasoning_shown
                 and self._stream_mode != "content"):
-            # 思考流 → 正文：先按灰色落盘思考尾巴，再插入分隔线。
-            # 分隔后正文回到默认外观（空格式阻断灰色继承）。
-            self._flush_streaming_bubble()
+            # 思考流 → 正文：思考文本由气泡前置区块（reasoning）承载，
+            # 正文走渲染路径，不再需要往正文流里插分隔线
             self._stream_mode = "content"
             if not self._stream_steps or self._stream_steps[-1] != "✍️ 组织回答":
                 self._stream_steps.append("✍️ 组织回答")
                 self._rewrite_pending_bubble()
-            self._stream_pending_text += "\n\n"
         self._full_reply += piece
-        self._stream_pending_text += piece
+        self._stream_pending_text += piece   # 脏标记：驱动定时器重画
         if not self._stream_timer.isActive():
             self._stream_timer.start(30)
 
@@ -1807,7 +1331,9 @@ class ChatWindow(QWidget):
             who = ('<img src="user-avatar" width="28" height="28">'
                    ' <span style="vertical-align:middle;">我</span>')
             color = "#2c4a6b"
-        # 流式期间显示纯文本，完成后再一次性渲染 Markdown + 公式图片。
+        # 流式期间同样走渲染（用户要求「先渲染再流式输出」）：每个
+        # 批次到达后整泡重画 Markdown/公式渲染结果，而非先吐纯文本
+        # 最后一次性渲染。复制代码登记与「复制代码」链接留到完成后。
         code_sink = [] if (role == "assistant" and not error
                            and not pending) else None
         if role == "assistant" and not error and not pending:
@@ -1816,11 +1342,15 @@ class ChatWindow(QWidget):
                 text or "", code_key=message_id, code_sink=code_sink)
             if message_id:
                 self._code_blocks[message_id] = code_sink
+        elif role == "assistant" and pending:
+            # 流式中的助手回复：增量先渲染再上屏（公式有缓存，重复
+            # 渲染命中缓存；未闭合的 Markdown 随流自然补全）
+            shown = self._math_markdown_html(text or "")
         elif role == "user" and not error:
             # 用户消息：纯文本排版，但同样渲染闭合公式
             shown = self._math_plain_html(text or "")
         else:
-            # 错误提示 / 流式中的助手消息：纯文本 + 换行
+            # 错误提示：纯文本 + 换行
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
             shown += '<span style="color:#c98f1b;">▍</span>'
@@ -2032,9 +1562,13 @@ class ChatWindow(QWidget):
             h = max(1, round(h * max_w / w))
             w = max_w
         if kind == "block":
-            return ('<div align="center" style="margin:4px 0;">'
+            # 显式 top/bottom（Qt 对 margin 简写支持不稳），给公式留呼吸感
+            return ('<div align="center" '
+                    'style="margin-top:6px; margin-bottom:6px;">'
                     '<img src="%s" width="%d" height="%d"></div>'
                     % (url, w, h))
+        # vertical-align:middle + 位图内竖向补偿（_inline_pad_ex）共同
+        # 实现数学中轴对齐：位图中心被补到公式中轴上，再对正文居中
         return ('<img src="%s" width="%d" height="%d" '
                 'style="vertical-align:middle;">' % (url, w, h))
 
@@ -2088,45 +1622,40 @@ class ChatWindow(QWidget):
             self._stream_timer.start(30)
 
     def _flush_streaming_bubble(self):
-        """只向流式内容区插入本批增量，位置由 Qt 的 UTF-16 游标维护。"""
+        """流式合批刷新（渲染式流式）：把自上次重画以来的增量先经过
+        Markdown/公式渲染，再整泡重画上屏。
+
+        旧实现按 UTF-16 游标把纯文本增量插进文档、完成后才整泡渲染；
+        改为「先渲染再输出」后统一走 _rewrite_pending_bubble——增量
+        不再直接插入，_stream_pending_text 只作脏标记。30ms 合批 +
+        120ms 节流由 _rewrite_pending_bubble 内部保证。
+        """
         if self._stream_timer.isActive():
             self._stream_timer.stop()
         if self._stream_start is None or not self._stream_pending_text:
             return
-        sb = self._view.verticalScrollBar()
-        old_value = sb.value()
-        at_bottom = old_value >= sb.maximum() - 12
-        cursor = QTextCursor(self._view.document())
-        if self._stream_placeholder:
-            cursor.setPosition(self._stream_start)
-            cursor.setPosition(self._stream_end - 1, QTextCursor.KeepAnchor)
-            cursor.removeSelectedText()
-            self._stream_end = cursor.position() + 1
-            self._stream_placeholder = False
-        cursor.setPosition(self._stream_end - 1)
-        text = self._stream_pending_text
-        if self._stream_trailing_cr and text.startswith("\n"):
-            text = text[1:]
-        self._stream_trailing_cr = self._stream_pending_text.endswith("\r")
-        clean = text.replace("\r\n", "\n").replace("\r", "\n")
-        # 思考段落用灰色小字；正文用空格式（=文档默认外观，阻断
-        # 从前一字符继承灰色/光标色——显式格式才能稳住段落配色）
-        fmt = self._fmt_muted if self._stream_mode == "reasoning" \
-            else self._fmt_plain
-        cursor.insertText(clean, fmt)
-        self._stream_end = cursor.position() + 1
-        self._stream_pending_text = ""
-        sb.setValue(sb.maximum() if at_bottom else old_value)
+        self._rewrite_pending_bubble()
 
     def _rewrite_pending_bubble(self):
-        """agent 步骤块/思考区变化时整体重画待回复气泡（低频事件）。
+        """整泡重画待回复气泡（渲染式流式的唯一上屏路径）。
 
-        步骤行与思考区是气泡里的前置 HTML 区块；正文与思考文本的
-        增量仍走流式插入。重画后重算流式游标，待落增量已随重画
-        进入文档，一并清空。思考未开始时不带思考区（省高度）。
+        步骤块/思考区/正文增量变化时都走这里：增量先经 Markdown/公式
+        渲染再重画。直接调用（步骤切换等低频事件）立即重画；由定时器
+        驱动的正文重画带 120ms 节流，避免长回答 O(n²) 重画拖慢 UI。
+        重画后重算流式游标标记，待落脏标记一并清空。
         """
         if self._stream_start is None:
             return
+        if self._stream_pending_text:
+            import time as _time
+            now = _time.monotonic()
+            if (self._stream_last_rewrite
+                    and now - self._stream_last_rewrite < 0.12):
+                # 距上次重画太近：排定下一次（合批节流）
+                if not self._stream_timer.isActive():
+                    self._stream_timer.start(30)
+                return
+            self._stream_last_rewrite = now
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -2154,7 +1683,7 @@ class ChatWindow(QWidget):
             (text + "▍").encode("utf-16-le")) // 2
         self._stream_placeholder = placeholder
         self._stream_trailing_cr = text.endswith("\r")
-        self._stream_pending_text = ""   # 待落增量已随重画进入文档
+        self._stream_pending_text = ""   # 待落脏标记已随重画消费
         if at_bottom:
             sb.setValue(sb.maximum())
 
@@ -2162,6 +1691,7 @@ class ChatWindow(QWidget):
         if self._stream_timer.isActive():
             self._stream_timer.stop()
         self._stream_pending_text = ""
+        self._stream_last_rewrite = 0.0
         self._stream_start = None
         self._stream_view_index = None
         self._stream_end = None
@@ -2437,9 +1967,11 @@ class ChatWindow(QWidget):
             cfg["serious_mode"] = bool(checked)
             ai_config.save_config(cfg)
         self.refresh_config()
-        self._set_status(
-            "认真模式已开启：事实问题会先联网查证，回答带来源编号"
-            if checked else "已切回闲聊模式")
+        # 状态反馈：开启=明确告知奶龙已经「卸下人设、化身强力助手」
+        # （状态栏 + 鼠标附近气泡双保险，确保用户看见）
+        self._flash_feedback(
+            "🎯 奶龙停止角色扮演，化身强力AI助手：先联网查证再回答"
+            if checked else "已切回闲聊模式，奶龙的人设回来啦")
 
     def _sync_serious_btn(self):
         """按当前配置同步认真模式按钮的选中态与外观。"""
@@ -2703,6 +2235,81 @@ class ChatWindow(QWidget):
         # 这里直接删除并给出反馈。
         self._delete_session_direct(sid)
 
+    # 方案九 9.4：会话导出 Markdown ------------------------------------------------
+    def _export_session_md(self, sid):
+        """把会话导出成可读的 .md 文件；返回路径（失败抛 OSError）。
+
+        格式：# 标题 + 引言（时间/人设）+ 逐条 **用户**/**奶龙** 对话；
+        认真模式的引用来源列表（气泡 sources）一并附在对应回答后。
+        """
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            raise OSError("会话不存在或已被删除")
+        title = (target.get("title") or "未命名对话").strip()
+        import time as _time
+        updated = _time.strftime(
+            "%Y-%m-%d %H:%M", _time.localtime(target.get("updated") or 0))
+        brain = target.get("brain") or {}
+        persona = (brain.get("persona_prompt")
+                   or target.get("persona_prompt") or "").strip()
+        serious = bool(brain.get("serious_mode"))
+        lines = ["# %s" % title, ""]
+        lines.append("> 导出自 奶龙桌宠 · %s · 共 %d 条消息%s" % (
+            updated, len(target.get("messages") or []),
+            " · 认真模式（回答先联网查证）" if serious else ""))
+        if persona:
+            lines.append(">")
+            lines.append("> 人设：%s" % persona.replace("\n", " "))
+        lines.append("")
+        for m in target.get("messages") or []:
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            c = m.get("content")
+            if isinstance(c, list):        # vision 消息：只取文字部分
+                c = "".join(p.get("text", "") for p in c
+                            if isinstance(p, dict) and p.get("type") == "text")
+            c = str(c or "").strip()
+            if not c:
+                continue
+            who = "用户" if role == "user" else "奶龙"
+            lines.append("**%s**：%s" % (who, c))
+            if role == "assistant" and m.get("sources"):
+                srcs = m.get("sources") or []
+                if srcs:
+                    lines.append("")
+                    lines.append("引用来源：")
+                    for i, s in enumerate(srcs, 1):
+                        lines.append("%d. [%s](%s)" % (
+                            i, s.get("title") or s.get("url") or "",
+                            s.get("url") or ""))
+            lines.append("")
+        downloads = Path.home() / "Downloads"
+        downloads.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch for ch in title if ch not in '\\/:*?"<>|').strip()
+        fname = "奶龙对话-%s-%s.md" % (
+            safe or "未命名", _time.strftime("%Y%m%d"))
+        path = downloads / fname
+        # 同名追加序号，避免覆盖上次导出
+        k = 1
+        while path.exists():
+            k += 1
+            path = downloads / ("奶龙对话-%s-%s-%d.md" % (
+                safe or "未命名", _time.strftime("%Y%m%d"), k))
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    def _sidebar_export(self, sid):
+        """侧栏「⤓ 导出」：写 Markdown 文件并打开所在目录。"""
+        try:
+            path = self._export_session_md(sid)
+        except OSError as e:
+            self._set_status("导出失败：%s" % e)
+            return
+        self._set_status("已导出：%s" % path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
     def _delete_session_direct(self, sid):
         """删除会话（无确认框；删除当前会话时自动切到最近的一个）。"""
         sessions = self._sessions_data.get("sessions", [])
@@ -2773,6 +2380,42 @@ class ChatWindow(QWidget):
     def _sidebar_rename(self, sid, name):
         self._rename_session_with(sid, name)
         self._refresh_sidebar()
+
+    # ---- 前情纪要（方案一 compaction）：同步生成，失败退化为纯截断 ----
+    def _make_memo(self, texts):
+        """一次非流式请求把旧纪要+新消息合成新纪要；失败返回 None。
+
+        同步等待（QEventLoop，30 秒超时）。build_model_history 拿到
+        None 会退化为纯截断，不影响正常回答。纪要请求绝不带工具
+        （web_search=False 防递归搜索）、不扮演角色（persona 清空）。
+        """
+        if not texts:
+            return None
+        cfg = dict(self._cfg)
+        cfg["persona_prompt"] = ""      # 纪要生成不扮演角色
+        cfg["max_tokens"] = 600
+        cfg["web_search"] = False       # 绝不带工具，防止纪要里再触发搜索
+        client = ChatClient(cfg, [],
+            "把下面的对话进展压缩成一段不超过400字的前情纪要，"
+            "保留：聊过的话题、关键结论、用户提过的个人事实"
+            "（名字/偏好/约定）。只输出纪要本身：\n\n"
+            + "\n".join(texts[-40:]))
+        self._memo_client = client      # 持引用防 GC（线程运行中被回收会崩）
+        result = []
+        loop = QEventLoop()
+        client.sig_done.connect(
+            lambda full: (result.append(full), loop.quit()))
+        client.sig_failed.connect(
+            lambda *_: (result.append(""), loop.quit()))
+        QTimer.singleShot(30000, loop.quit)   # 超时兜底：纪要失败就截断
+        client.start()
+        if not client.isRunning():
+            # 测试替身不启动线程：等不到信号，直接放弃（退化截断）
+            return None
+        loop.exec_()
+        if result and result[0].strip():
+            return result[0].strip()
+        return None
 
     # ---- 自动标题：首轮回复完成后，AI 总结对话生成；可手动改名覆盖 ----
     def _ensure_title(self):

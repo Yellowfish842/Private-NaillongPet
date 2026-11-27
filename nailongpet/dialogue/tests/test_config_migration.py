@@ -11,6 +11,29 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from nailongpet.dialogue import ai_config
 
 
+class MaskSecretTests(unittest.TestCase):
+    """方案九 9.3：密钥掩码——任何回显不出现完整 Key。"""
+
+    def test_long_key_masked(self):
+        self.assertEqual(ai_config.mask_secret("sk-abcdefgh12345678"),
+                         "sk-****5678")
+
+    def test_short_key_fully_hidden(self):
+        self.assertEqual(ai_config.mask_secret("sk-x"), "****")
+        self.assertEqual(ai_config.mask_secret("12345678"), "****")
+
+    def test_empty_and_none(self):
+        self.assertEqual(ai_config.mask_secret(""), "")
+        self.assertEqual(ai_config.mask_secret(None), "")
+        self.assertEqual(ai_config.mask_secret("   "), "")
+
+    def test_no_full_key_leak(self):
+        key = "sk-verylongsecretkey123456"
+        masked = ai_config.mask_secret(key)
+        self.assertNotIn(key, masked)
+        self.assertNotIn("verylongsecretkey", masked)
+
+
 class MigrationChainTests(unittest.TestCase):
     """_migrate：v1~v5 各版本样例升级到当前版本，终态正确。"""
 

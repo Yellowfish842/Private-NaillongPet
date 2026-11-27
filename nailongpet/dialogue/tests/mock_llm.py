@@ -165,10 +165,21 @@ class MockLLM:
                 import time as _t
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Connection", "close")
+                # 真实 LLM 服务都用 chunked 流式：逐块框架让客户端
+                # iter_content 即时 yield（无框架时 urllib3 会缓冲到
+                # EOF 一次性返回，流中态断言就全失效了）
+                self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                # 先解释控制项（sleep/drop_after/comments），再按序发行
-                lines, comments, drop_after = [], False, None
+
+                def _chunk(data):
+                    self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+                    self.wfile.flush()
+
+                # 按 spec 顺序逐项解释：sleep 在「已发的行」与「未发的
+                # 行」之间真实生效（可断言流中态），注释行在所处位置
+                # 发行，drop_after 记录后对后续行生效
+                sent = 0
+                drop_after = None
                 for item in spec:
                     if isinstance(item, dict):
                         if "sleep" in item:
@@ -176,21 +187,17 @@ class MockLLM:
                         elif "drop_after" in item:
                             drop_after = int(item["drop_after"])
                         elif item.get("comments"):
-                            comments = True
+                            for c in (": keep-alive ping", "event: ping",
+                                      "id: 1"):
+                                _chunk((c + "\n\n").encode("utf-8"))
                         continue
-                    lines.append(item)
-                if comments:
-                    for c in (": keep-alive ping", "event: ping", "id: 1"):
-                        self.wfile.write((c + "\n\n").encode("utf-8"))
-                sent = 0
-                for line in lines:
                     if drop_after is not None and sent >= drop_after:
-                        # 半途断流：不发 [DONE]，直接断开连接
+                        # 半途断流：不发 [DONE]、不发终止块，直接断开
                         self.close_connection = True
                         return
-                    self.wfile.write((line + "\n\n").encode("utf-8"))
+                    _chunk((item + "\n\n").encode("utf-8"))
                     sent += 1
-                    self.wfile.flush()
+                _chunk(b"")     # chunked 终止块
                 self.close_connection = True
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

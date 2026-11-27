@@ -71,6 +71,7 @@ class ReadWebpageDispatchTests(unittest.TestCase):
         self.assertEqual(names, ["web_search", "read_webpage"])
 
     def test_read_webpage_success(self):
+        # 方案四：read_webpage 取全文（max_chars=None），短文不落盘直接返回
         with mock.patch.object(ai_client, "_fetch_page_text",
                                return_value="今天最高气温 23 度") as m:
             out = self.client._exec_tool(
@@ -78,7 +79,7 @@ class ReadWebpageDispatchTests(unittest.TestCase):
                            '{"url": "https://example.com/w"}'))
         self.assertIn("https://example.com/w", out)
         self.assertIn("23 度", out)
-        m.assert_called_once_with("https://example.com/w")
+        m.assert_called_once_with("https://example.com/w", max_chars=None)
 
     def test_read_webpage_invalid_url(self):
         out = self.client._exec_tool(

@@ -41,6 +41,11 @@ class SeriousPromptTests(unittest.TestCase):
         self.assertNotIn("认真模式工作守则", p)
         self.assertIn("傲娇角色卡", p)
 
+    def test_serious_rules_ignore_past_persona(self):
+        # 守则明确：人设卡与闲聊历史里的口吻习惯不带入认真模式
+        self.assertIn("不带入", SERIOUS_RULES)
+        self.assertIn("人设卡在本模式下不生效", SERIOUS_RULES)
+
 
 class ExtractSourcesTests(unittest.TestCase):
     def test_extract_titles_and_urls(self):
@@ -211,7 +216,8 @@ class SeriousToggleTests(unittest.TestCase):
 
 
 class BrainDialogSeriousTests(unittest.TestCase):
-    """设置对话框的认真模式实时状态：打开即反映配置，点按立即生效变蓝。"""
+    """设置对话框的认真模式状态：无开关（开/关只在聊天窗口按钮），
+    打开即如实反映——开启显示「正在认真中」横幅，关闭横幅隐藏。"""
 
     @classmethod
     def setUpClass(cls):
@@ -242,35 +248,182 @@ class BrainDialogSeriousTests(unittest.TestCase):
         self._store["serious_mode"] = True
         with p1, p2:
             dlg = ld.BrainDialog()
-            self.assertTrue(dlg._btn_serious.isChecked())
-            self.assertIn("已开启", dlg._btn_serious.text())
-            self.assertIn("#3b6ff0", dlg._btn_serious.styleSheet())
+            # 设置页没有认真开关（创建人设时不出现「是否认真」选项）
+            self.assertFalse(hasattr(dlg, "_btn_serious"))
+            # 开启 → 顶部「正在认真中」横幅可见，文案点明停止角色扮演
+            self.assertFalse(dlg._banner_serious.isHidden())
+            self.assertIn("正在认真中", dlg._banner_serious.text())
+            self.assertIn("停止角色扮演", dlg._banner_serious.text())
+            self.assertIn("强力", dlg._banner_serious.text())
             dlg.close()
         self._store["serious_mode"] = False
         with p1, p2:
             dlg = ld.BrainDialog()
-            self.assertFalse(dlg._btn_serious.isChecked())
-            self.assertIn("未开启", dlg._btn_serious.text())
-            self.assertEqual(dlg._btn_serious.styleSheet(), "")
+            self.assertTrue(dlg._banner_serious.isHidden())
             dlg.close()
 
-    def test_dialog_click_toggles_and_saves(self):
+    def test_dialog_state_follows_store_without_toggling(self):
+        """设置页不写认真状态：保存其他参数不改变 serious_mode。"""
         p1, p2, ld = self._make_dialog()
+        self._store["serious_mode"] = True
         with p1, p2:
             dlg = ld.BrainDialog()
-            dlg._btn_serious.click()          # 开（立即保存）
-            self.assertTrue(self._store["serious_mode"])
-            self.assertTrue(dlg.config_changed)
-            self.assertIn("已开启", dlg._btn_serious.text())
-            dlg._btn_serious.click()          # 关
-            self.assertFalse(self._store["serious_mode"])
-            self.assertIn("未开启", dlg._btn_serious.text())
+            data = dlg._collect_settings()
+            self.assertTrue(data["serious_mode"])   # 状态原样保留
             dlg.close()
 
-    def test_serious_rules_ignore_past_persona(self):
-        # 守则明确：人设卡与闲聊历史里的口吻习惯不带入认真模式
-        self.assertIn("不带入", SERIOUS_RULES)
-        self.assertIn("人设卡在本模式下不生效", SERIOUS_RULES)
+
+class BrainDialogSessionSeriousTests(unittest.TestCase):
+    """会话模式的大脑对话框：横幅反映会话 brain 的认真状态（会话
+    优先回落全局）；状态切换发生在聊天窗口，不在设置页。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+
+    def _make_dialog(self, brain):
+        from nailongpet.dialogue import login_dialog as ld
+
+        def fake_load():
+            return dict(self._store)
+
+        def fake_save(cfg):
+            self._store.update(cfg)
+
+        p1 = mock.patch.object(ld.ai_config, "load_config",
+                               side_effect=fake_load)
+        p2 = mock.patch.object(ld.ai_config, "save_config",
+                               side_effect=fake_save)
+        return p1, p2, ld
+
+    def test_session_dialog_reflects_brain_state(self):
+        brain = {"persona_prompt": "x", "serious_mode": True}
+        p1, p2, ld = self._make_dialog(brain)
+        with p1, p2:
+            # 全局是 False，会话是 True：对话框必须显示会话的真实状态
+            self._store["serious_mode"] = False
+            dlg = ld.BrainDialog(session_brain=brain)
+            self.assertFalse(dlg._banner_serious.isHidden())
+            self.assertFalse(hasattr(dlg, "_btn_serious"))
+            dlg.close()
+
+    def test_session_dialog_falls_back_to_global(self):
+        brain = {"persona_prompt": "x"}      # 旧会话：brain 无此键
+        p1, p2, ld = self._make_dialog(brain)
+        with p1, p2:
+            self._store["serious_mode"] = True
+            dlg = ld.BrainDialog(session_brain=brain)
+            self.assertFalse(dlg._banner_serious.isHidden())
+            dlg.close()
+
+
+class BrainDialogLockTests(unittest.TestCase):
+    """认真模式开启后：随机度/回复长度/联网/人设蓝色锁定（不可编辑），
+    显示值=实际生效参数（0.3/2048）；保存仍写用户原参数。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+        self._store["web_search"] = False    # 用户原有偏好：关联网
+        self._store["temperature"] = 0.6     # 用户原有闲聊参数
+        self._store["max_tokens"] = 4096
+
+    def _open(self, serious=None):
+        from nailongpet.dialogue import login_dialog as ld
+        if serious is not None:
+            self._store["serious_mode"] = serious
+
+        def fake_load():
+            return dict(self._store)
+
+        def fake_save(cfg):
+            self._store.update(cfg)
+
+        p1 = mock.patch.object(ld.ai_config, "load_config",
+                               side_effect=fake_load)
+        p2 = mock.patch.object(ld.ai_config, "save_config",
+                               side_effect=fake_save)
+        return p1, p2, ld
+
+    def test_locks_engage_when_serious(self):
+        p1, p2, ld = self._open(serious=True)
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertFalse(dlg._sl_temp.isEnabled())
+            self.assertFalse(dlg._sp_tokens.isEnabled())
+            self.assertFalse(dlg._ck_web.isEnabled())
+            self.assertTrue(dlg._ck_web.isChecked())   # 锁成选中
+            self.assertFalse(dlg._ck_persona.isEnabled())
+            self.assertFalse(dlg._ed_prompt.isEnabled())
+            # 蓝色锁定外观（区别于普通灰置）
+            self.assertIn("#3b6ff0", dlg._sl_temp.styleSheet())
+            self.assertIn("#3b6ff0", dlg._sp_tokens.styleSheet())
+            self.assertIn("#3b6ff0", dlg._ck_web.styleSheet())
+            dlg.close()
+
+    def test_unlocked_when_serious_off(self):
+        p1, p2, ld = self._open(serious=False)
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertTrue(dlg._sl_temp.isEnabled())
+            self.assertTrue(dlg._sp_tokens.isEnabled())
+            self.assertTrue(dlg._ck_web.isEnabled())
+            self.assertFalse(dlg._ck_web.isChecked())  # 恢复原偏好
+            self.assertTrue(dlg._ck_persona.isEnabled())
+            self.assertTrue(dlg._ed_prompt.isEnabled())
+            self.assertEqual(dlg._sl_temp.styleSheet(), "")
+            self.assertEqual(dlg._sp_tokens.styleSheet(), "")
+            self.assertEqual(dlg._ck_web.styleSheet(), "")
+            dlg.close()
+
+    def test_locked_displays_serious_values(self):
+        """锁定期间显示值=认真模式实际生效参数（0.3/2048）。"""
+        p1, p2, ld = self._open(serious=True)
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertEqual(dlg._sl_temp.value(), 3)
+            self.assertEqual(dlg._lbl_temp_val.text(), "0.3")
+            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            self.assertIn("实际生效", dlg._sl_temp.toolTip())
+            self.assertIn("实际生效", dlg._sp_tokens.toolTip())
+            dlg.close()
+
+    def test_collect_preserves_web_preference_when_locked(self):
+        """联网勾选框被锁成选中只是示意；保存仍写用户原有偏好。"""
+        p1, p2, ld = self._open(serious=True)
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertTrue(dlg._ck_web.isChecked())
+            data = dlg._collect_settings()
+            self.assertTrue(data["serious_mode"])
+            self.assertFalse(data["web_search"])   # 保留用户偏好
+            dlg.close()
+
+    def test_collect_preserves_chat_params_when_locked(self):
+        """锁定期间控件显示 0.3/2048（实际生效值）；保存仍写用户原参数。"""
+        p1, p2, ld = self._open(serious=True)
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertEqual(dlg._sl_temp.value(), 3)
+            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            data = dlg._collect_settings()
+            self.assertEqual(data["temperature"], 0.6)    # 保留用户参数
+            self.assertEqual(data["max_tokens"], 4096)
+            # 模拟保存到全局配置：原参数不被认真模式固定值覆盖
+            dlg._cfg.update(data)
+            self.assertEqual(dlg._cfg["temperature"], 0.6)
+            self.assertEqual(dlg._cfg["max_tokens"], 4096)
+            dlg.close()
 
 
 class BubbleSourcesTests(unittest.TestCase):
@@ -312,168 +465,6 @@ class BubbleSourcesTests(unittest.TestCase):
             self.win._on_anchor_clicked(cw.QUrl("https://example.com/x"))
         self.assertEqual(len(opened), 1)
         self.assertEqual(opened[0].toString(), "https://example.com/x")
-
-
-class BrainDialogSessionSeriousTests(unittest.TestCase):
-    """会话模式的大脑对话框：认真开关写会话 brain，全局配置不动。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-        cls.app.setQuitOnLastWindowClosed(False)
-
-    def setUp(self):
-        from nailongpet.dialogue import ai_config
-        self._store = dict(ai_config.DEFAULT_CONFIG)
-
-    def _make_dialog(self, brain):
-        from nailongpet.dialogue import login_dialog as ld
-
-        def fake_load():
-            return dict(self._store)
-
-        def fake_save(cfg):
-            self._store.update(cfg)
-
-        p1 = mock.patch.object(ld.ai_config, "load_config",
-                               side_effect=fake_load)
-        p2 = mock.patch.object(ld.ai_config, "save_config",
-                               side_effect=fake_save)
-        return p1, p2, ld
-
-    def test_session_toggle_writes_brain_not_global(self):
-        brain = {"persona_prompt": "傲娇奶龙", "temperature": 0.8}
-        p1, p2, ld = self._make_dialog(brain)
-        with p1, p2:
-            dlg = ld.BrainDialog(session_brain=brain)
-            dlg._btn_serious.click()          # 开：写会话 brain
-            self.assertTrue(brain["serious_mode"])
-            self.assertFalse(self._store.get("serious_mode", False))
-            self.assertIn("已开启", dlg._btn_serious.text())
-            dlg._btn_serious.click()          # 关
-            self.assertFalse(brain["serious_mode"])
-            self.assertIn("未开启", dlg._btn_serious.text())
-            dlg.close()
-
-    def test_session_dialog_reflects_brain_state(self):
-        brain = {"persona_prompt": "x", "serious_mode": True}
-        p1, p2, ld = self._make_dialog(brain)
-        with p1, p2:
-            # 全局是 False，会话是 True：对话框必须显示会话的真实状态
-            self._store["serious_mode"] = False
-            dlg = ld.BrainDialog(session_brain=brain)
-            self.assertTrue(dlg._btn_serious.isChecked())
-            self.assertIn("已开启", dlg._btn_serious.text())
-            dlg.close()
-
-
-class BrainDialogLockTests(unittest.TestCase):
-    """认真模式开启后：随机度/回复长度/联网/人设灰置锁定，关闭恢复。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-        cls.app.setQuitOnLastWindowClosed(False)
-
-    def setUp(self):
-        from nailongpet.dialogue import ai_config
-        self._store = dict(ai_config.DEFAULT_CONFIG)
-        self._store["web_search"] = False    # 用户原有偏好：关联网
-        self._store["temperature"] = 0.6     # 用户原有闲聊参数
-        self._store["max_tokens"] = 4096
-
-    def _open(self):
-        from nailongpet.dialogue import login_dialog as ld
-
-        def fake_load():
-            return dict(self._store)
-
-        def fake_save(cfg):
-            self._store.update(cfg)
-
-        p1 = mock.patch.object(ld.ai_config, "load_config",
-                               side_effect=fake_load)
-        p2 = mock.patch.object(ld.ai_config, "save_config",
-                               side_effect=fake_save)
-        return p1, p2, ld
-
-    def test_locks_engage_and_release(self):
-        p1, p2, ld = self._open()
-        with p1, p2:
-            dlg = ld.BrainDialog()
-            # 开前：控件可用，联网保持用户偏好 False
-            self.assertTrue(dlg._sl_temp.isEnabled())
-            self.assertTrue(dlg._sp_tokens.isEnabled())
-            self.assertFalse(dlg._ck_web.isChecked())
-            self.assertTrue(dlg._ck_web.isEnabled())
-            dlg._btn_serious.click()          # 开认真模式
-            self.assertFalse(dlg._sl_temp.isEnabled())
-            self.assertFalse(dlg._sp_tokens.isEnabled())
-            self.assertFalse(dlg._ck_web.isEnabled())
-            self.assertTrue(dlg._ck_web.isChecked())   # 锁成选中
-            self.assertFalse(dlg._ck_persona.isEnabled())
-            self.assertFalse(dlg._ed_prompt.isEnabled())
-            dlg._btn_serious.click()          # 关：全部恢复
-            self.assertTrue(dlg._sl_temp.isEnabled())
-            self.assertTrue(dlg._sp_tokens.isEnabled())
-            self.assertTrue(dlg._ck_web.isEnabled())
-            self.assertFalse(dlg._ck_web.isChecked())  # 恢复原偏好
-            self.assertTrue(dlg._ck_persona.isEnabled())
-            dlg.close()
-
-    def test_locked_displays_serious_values_and_restores(self):
-        """锁定期间显示值=认真模式实际生效参数（0.3/2048），解锁恢复原值。"""
-        p1, p2, ld = self._open()
-        with p1, p2:
-            dlg = ld.BrainDialog()
-            # 开前显示用户的闲聊参数
-            self.assertEqual(dlg._sl_temp.value(), 6)
-            self.assertEqual(dlg._lbl_temp_val.text(), "0.6")
-            self.assertEqual(dlg._sp_tokens.value(), 4096)
-            dlg._btn_serious.click()          # 开：显示切换为实际生效参数
-            self.assertFalse(dlg._sl_temp.isEnabled())
-            self.assertEqual(dlg._sl_temp.value(), 3)
-            self.assertEqual(dlg._lbl_temp_val.text(), "0.3")
-            self.assertEqual(dlg._sp_tokens.value(), 2048)
-            self.assertIn("实际生效", dlg._sl_temp.toolTip())
-            self.assertIn("实际生效", dlg._sp_tokens.toolTip())
-            # 开/关来回切换不丢失用户原值
-            dlg._btn_serious.click()          # 关：恢复
-            self.assertEqual(dlg._sl_temp.value(), 6)
-            self.assertEqual(dlg._sp_tokens.value(), 4096)
-            dlg._btn_serious.click()          # 再开：再次显示认真参数
-            self.assertEqual(dlg._sl_temp.value(), 3)
-            self.assertEqual(dlg._sp_tokens.value(), 2048)
-            dlg.close()
-
-    def test_collect_preserves_web_preference_when_locked(self):
-        """联网勾选框被锁成选中只是示意；保存仍写用户原有偏好。"""
-        p1, p2, ld = self._open()
-        with p1, p2:
-            dlg = ld.BrainDialog()
-            dlg._btn_serious.click()          # 开：勾选框被强制选中
-            self.assertTrue(dlg._ck_web.isChecked())
-            data = dlg._collect_settings()
-            self.assertTrue(data["serious_mode"])
-            self.assertFalse(data["web_search"])   # 保留用户偏好
-            dlg.close()
-
-    def test_collect_preserves_chat_params_when_locked(self):
-        """锁定期间控件显示 0.3/2048（实际生效值）；保存仍写用户原参数。"""
-        p1, p2, ld = self._open()
-        with p1, p2:
-            dlg = ld.BrainDialog()
-            dlg._btn_serious.click()          # 开：显示切换为 0.3/2048
-            self.assertEqual(dlg._sl_temp.value(), 3)
-            self.assertEqual(dlg._sp_tokens.value(), 2048)
-            data = dlg._collect_settings()
-            self.assertEqual(data["temperature"], 0.6)    # 保留用户参数
-            self.assertEqual(data["max_tokens"], 4096)
-            # 模拟保存到全局配置：原参数不被认真模式固定值覆盖
-            dlg._cfg.update(data)
-            self.assertEqual(dlg._cfg["temperature"], 0.6)
-            self.assertEqual(dlg._cfg["max_tokens"], 4096)
-            dlg.close()
 
 
 class ReasoningStreamTests(unittest.TestCase):
