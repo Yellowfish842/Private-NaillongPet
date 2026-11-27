@@ -94,8 +94,9 @@ self.timetable = TimetableIntegration(self.pet, service)   # 3) 课表再包一�
 双击 `run_integrated.bat`：只启动奶龙 + 课表，**右键奶龙 → 📅 课表**，
 不会再有「（待接入）课表」的占位提示，因为课表模块接管了这个菜单项。
 
-Windows 批处理会优先使用项目内的 `.venv`，其次依次尝试 `py -3` 和
-`python`。如果启动失败，窗口会保留并显示错误，不再通过 `pythonw` 静默退出。
+Windows 批处理会优先使用项目内的 `.venv`，其次依次尝试 `py -3`、`python`
+和 `python3`。缺少 PyQt5、QtWebEngine 或 requests 时会自动安装依赖；如果安装或启动失败，
+窗口会保留并显示错误，不再通过 `pythonw` 静默退出。
 
 ## 命令行运行
 

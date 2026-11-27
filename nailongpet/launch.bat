@@ -2,26 +2,54 @@
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
+set "PIP_DISABLE_PIP_VERSION_CHECK=1"
 if exist ".venv\Scripts\python.exe" goto use_venv
 where py >nul 2>nul
 if not errorlevel 1 goto use_py
 where python >nul 2>nul
 if not errorlevel 1 goto use_python
+where python3 >nul 2>nul
+if not errorlevel 1 goto use_python3
 echo [NailongPet] Python 3 was not found.
+echo 请先安装 Python 3，然后重新双击本文件。
 set "EXIT_CODE=1"
 goto finish
+
 :use_venv
-".venv\Scripts\python.exe" launch.py %*
-set "EXIT_CODE=%errorlevel%"
-goto finish
+set PY_CMD="%CD%\.venv\Scripts\python.exe"
+goto check_deps
+
 :use_py
-py -3 launch.py %*
-set "EXIT_CODE=%errorlevel%"
-goto finish
+set "PY_CMD=py -3"
+goto check_deps
+
 :use_python
-python launch.py %*
+set "PY_CMD=python"
+goto check_deps
+
+:use_python3
+set "PY_CMD=python3"
+goto check_deps
+
+:check_deps
+%PY_CMD% -c "import PyQt5.QtWidgets, PyQt5.QtWebEngineWidgets, requests" >nul 2>nul
+if not errorlevel 1 goto run_app
+
+echo [NailongPet] 缺少运行依赖，正在自动安装，首次启动可能需要几分钟。
+%PY_CMD% -m pip install -r NailongPet_Materials\requirements.txt
+if errorlevel 1 goto dependency_failed
+
+:run_app
+%PY_CMD% launch.py %*
 set "EXIT_CODE=%errorlevel%"
 goto finish
+
+:dependency_failed
+echo.
+echo [NailongPet] 依赖安装失败，请检查网络连接后重试。
+set "EXIT_CODE=1"
+goto finish
+
 :finish
 if not "%EXIT_CODE%"=="0" (
     echo.

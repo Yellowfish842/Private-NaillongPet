@@ -45,6 +45,7 @@ py -3 -m venv .venv
 ```
 
 `run_integrated.bat` 是 Windows 的便捷入口；`run_panel.bat` 只打开资料库面板，不启动桌宠。
+如果 Windows 启动器检测到 PyQt5、QtWebEngine 或 requests 缺失，会在首次启动时自动安装依赖并保留错误窗口。
 
 ## 命令行运行
 
