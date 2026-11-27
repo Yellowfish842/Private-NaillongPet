@@ -25,6 +25,8 @@ NailongPet_Timetable/
 │  ├─ ics.py               iCalendar 解析：RRULE / EXDATE / 折行 / 编码回退
 │  ├─ textract.py          课表文件 → 文字：PDF / Word / Excel / CSV / 纯文本
 │  ├─ aiimport.py          用对话模块的 API 识别课表（配置自动发现 + 提示词 + JSON 解析）
+│  ├─ campus.py            从 i西湖 / 教务系统抓课表（westlake 命令 / ICS / 网页登录）
+│  ├─ htmlgrade.py         教务系统网页（表格）→ 课表 payload
 │  ├─ sources.py           接口自动识别：找 ICS / JSON / Canvas 配置 / 本地库
 │  ├─ service.py           服务层：组装 Board、增删改、四个导入口、给桌宠的一句话
 │  ├─ qtcompat.py          PyQt5 → PySide6 兼容层
@@ -32,7 +34,7 @@ NailongPet_Timetable/
 │  ├─ dialogs.py           课程 / 课节 / 学期 / AI 识别预览 / 长文本 五个对话框
 │  ├─ panel.py             独立面板（工具栏 + 周视图 + 信息栏 + 底栏）
 │  └─ integrate.py         接入器：把面板挂到已有 PetWindow 上
-├─ tests/                  147 个测试（数据层、抽取、AI 识别都是无界面可跑）
+├─ tests/                  178 个测试（数据层、抽取、AI 识别、网页解析都是无界面可跑）
 ├─ tools/
 │  ├─ gui_check.py         面板像素自检：色块数量 / 位置 / 颜色 / 时间栏裁字 / 预览框作息 / 交互逐项核对
 │  ├─ integration_check.py 接入自检：真开一次桌宠，点一次「📅 课表」
@@ -40,7 +42,8 @@ NailongPet_Timetable/
 │  └─ make_samples.py      生成 data/samples 里的示例 docx / xlsx / pdf
 ├─ data/
 │  ├─ samples/             可导入的示例：timetable.example.json / course.example.ics
-│  │                       以及 AI 识别用的 timetable.sample.docx / .xlsx / .pdf
+│  │                       以及 AI 识别用的 timetable.sample.docx / .xlsx / .pdf；
+│  │                       campus/ 下是抓取用的网页 fixture（网格表 / 列表表）
 │  ├─ imports/             把 .ics / .json / .pdf / .docx / .xlsx 丢这里
 │  ├─ ai_config.example.json  复制成 ai_config.json 就能用 AI 识别（也可以不配，见下文）
 │  ├─ backup/              每次导入前的自动备份（保留最近 12 份）
@@ -53,6 +56,7 @@ NailongPet_Timetable/
 ├─ run_all.py              一个入口：桌宠 + 课表 + 资料库 + 对话（不改动原有文件）
 ├─ run_all.bat             双击版 run_all.py
 ├─ run_ai_import.bat       把课表文件拖上去 → AI 识别（先打印结果，不写库）
+├─ run_campus.bat          从 i西湖抓课表（命令行：先体检，再抓一次预览）
 ├─ run_tests.bat           数据层测试
 ├─ run_checks.bat          界面 + 接入 + AI 三项自检
 └─ README.md               本说明
@@ -263,6 +267,53 @@ API，让它读成结构化课表。
 
 也可以把文件拖到 `run_ai_import.bat` 上。
 
+### 直接从 i西湖 / 教务系统抓
+
+不用先导出文件：面板「导入」→「从 i西湖抓取课表…」，或者命令行 `python -m timetable.campus --check` 先体检。
+
+三种取法，对话框里选（`自动` 会按下面顺序挑）：
+
+| 方式 | 适合谁 | 怎么工作 |
+| --- | --- | --- |
+| **本机 westlake 命令**（推荐） | 已经装了 `westlake-survival` 的人 | 调 `westlake sis schedule --json` 拿节次；JSON 读不懂就退到 `westlake sis ical` |
+| **ICS 地址 / 文件** | 学校/工具能给出 `.ics` | 直接解析，和「从文件导入」同一条路 |
+| **网页登录** | 有普通「用户名+密码」表单的教务系统 | 找登录页里带密码框的表单，带 hidden 字段 POST，拿到课表页后解析表格 |
+| **网页文件** | 登录有验证码 / 页面是 JS 渲染 | 浏览器里另存课表页为 `.html`，选它解析（最稳的兜底） |
+
+关于登录和密码：
+
+- **密码不落盘**。对话框里输入的密码只活在这一次抓取里；`data/campus.json` 只存来源、地址、账号、命令这些不敏感的东西。
+- 推荐走 `westlake-survival`：它把统一身份认证（IAM OAuth2）、凭据存系统钥匙串这些事都处理好了，
+  本模块只是调它的命令，不碰你的密码。
+- `--web` 那条是自己实现的**通用**表单登录，能过普通用户名/密码页；
+  **不支持验证码、短信二步验证、JS 渲染登录**——遇到这类就用「网页文件」。
+- 实测西湖的 `https://idp.westlake.edu.cn/` 是 **Shibboleth 欢迎页**（没有密码表单，
+  登录要带 SAML/OAuth2 跳转），所以「网页登录」这条路对西湖**走不通**：
+  `--check` 会直接这么告诉你。西湖场景请用 `westlake-survival` 或「网页文件」。
+- SIS / AMS 只在**校园网或学校 VPN** 内可达（校外先连 `vpn.westlake.edu.cn`）。`--check` 会把命令、
+  登录页可达性分别报一遍。
+
+命令行：
+
+```powershell
+& $py -m timetable.campus --check                        # 体检：命令 / 登录页能不能通
+& $py -m timetable.campus                                # 自动挑一种，只打印预览
+& $py -m timetable.campus --ics https://…/kb.ics         # 从 ICS 地址
+& $py -m timetable.campus --from-html 课表.html           # 解析另存的网页
+& $py -m timetable.campus --web --login-url https://idp.westlake.edu.cn/ --user 2026001
+& $py -m timetable.campus --apply                        # 抓完直接写进课表
+```
+
+抓到的数据会经过和 JSON 导入一样的清洗：课程按名字合并、节次认不出来就跳过并给提示、
+**不会**因为页面只写了时间就擅自改你的作息（只有在整张表一个节次编号都没有时，
+才会按那几个时间点推一份作息，并明确告诉你"这是推的"）。
+
+![从 i西湖抓课表](data/campus_dialog.png)
+
+网页解析（`htmlgrade.py`）认两类表格：**网格表**（行是节次、列是星期、格子里塞课程）
+和**列表表**（一行一门课，表头有「课程名称 / 星期 / 节次 / 地点 / 教师 / 周次」）。
+合并单元格（rowspan/colspan）、`<br>` 分行、`1-16周(单)`、`第1-2节 08:20-10:00` 这些写法都处理了。
+
 ### 能读什么
 
 | 格式 | 怎么读 | 说明 |
@@ -403,13 +454,14 @@ API，让它读成结构化课表。
 ## 自检与测试
 
 ```powershell
-& $py -m unittest discover -s tests -v      # 147 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / SQLite / 服务 / 探测 / Canvas
+& $py -m unittest discover -s tests -v      # 178 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / 网页解析 / SQLite / 服务 / 探测 / Canvas
 & $py tools\gui_check.py                    # 面板像素自检
 & $py tools\integration_check.py            # 接入自检（会短暂弹出桌宠）
 & $py tools\ai_check.py                     # AI 识别自检（本机假 OpenAI 服务，不联网）
 & $py -m timetable.panel --selftest         # 截图到 data/panel_selftest.png
 & $py -m timetable.integrate --selftest     # 截图到 data/integrated_selftest.png
 & $py run_all.py --selftest                 # 合并入口：四条菜单各点一遍 + 四张截图（退出码 0/1）
+& $py -m timetable.campus --check           # i西湖抓取的体检（不联网也能跑）
 & $py tools\make_samples.py                 # 重新生成三个示例文件
 ```
 

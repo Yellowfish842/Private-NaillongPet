@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from . import campus
 from . import weeks as wk
 from .model import Board, COLOR_PALETTE, DEFAULT_COLOR, Session, Term
 from .qtcompat import (
@@ -22,6 +23,7 @@ from .qtcompat import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -31,7 +33,9 @@ from .qtcompat import (
     QSpinBox,
     Qt,
     QTextBrowser,
+    QThread,
     QVBoxLayout,
+    Signal,
     exec_dialog,
 )
 
@@ -849,3 +853,275 @@ class AIPreviewDialog(QDialog):
         if data.get("periods") and not self.apply_periods:
             data.pop("periods", None)
         return data
+
+
+# ======================================================================
+# 从 i西湖 / 教务系统抓课表
+# ======================================================================
+CAMPUS_SOURCES = (
+    ("auto", "自动（先看有没有 westlake 命令）"),
+    ("survival", "本机 westlake 命令（推荐，登录交给它）"),
+    ("ics", "ICS 地址 / 文件"),
+    ("web", "网页登录（统一身份认证）"),
+    ("html", "网页文件（浏览器另存后解析）"),
+)
+
+
+class CampusFetchWorker(QThread):
+    """抓取放到工作线程：登录 + 等页面可能要十几秒，别冻住面板。"""
+
+    done = Signal(object)          # CampusResult，失败时是 CampusError
+
+    def __init__(self, profile, dump=None, parent=None):
+        super().__init__(parent)
+        self._profile = profile
+        self._dump = dump
+
+    def run(self):
+        try:
+            result = campus.fetch(self._profile, dump=self._dump)
+        except Exception as exc:    # noqa: BLE001 - 任何失败都要回到界面上
+            self.done.emit(exc)
+            return
+        self.done.emit(result)
+
+
+class CampusDialog(QDialog):
+    """填参数 → 抓取 → 看预览 → 决定要不要导入。
+
+    只负责"抓和看一眼"：真正落库由面板调 ``service.apply_campus``。
+    """
+
+    def __init__(self, profile: campus.CampusProfile | None = None, parent=None,
+                 data_dir=None):
+        super().__init__(parent)
+        self.fetched: campus.CampusResult | None = None
+        self._worker: CampusFetchWorker | None = None
+        self._profile = profile or campus.load_profile(data_dir)
+        self._data_dir = data_dir
+
+        self.setWindowTitle("从 i西湖抓取课表")
+        self.setModal(True)
+        self.setMinimumWidth(560)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+
+        title = QLabel("从 i西湖 / 教务系统抓课表")
+        title.setProperty("role", "title")
+        root.addWidget(title)
+
+        hint = QLabel(
+            "三种取法：装了 westlake-survival 就直接调它的命令（登录、凭据都由它处理，推荐）；"
+            "也可以给一个 ICS 地址；或者用统一身份认证网页登录。\n"
+            "SIS / AMS 只在校园网或学校 VPN 内可达；密码不落盘，只存在这次抓取里。"
+        )
+        hint.setWordWrap(True)
+        hint.setProperty("role", "hint")
+        root.addWidget(hint)
+
+        self.source_combo = QComboBox()
+        for key, label in CAMPUS_SOURCES:
+            self.source_combo.addItem(label, key)
+        index = self.source_combo.findData(self._profile.source or "auto")
+        self.source_combo.setCurrentIndex(max(0, index))
+        root.addWidget(self.source_combo)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setSpacing(8)
+        self._form = form
+
+        self.command_edit = QLineEdit(self._profile.command)
+        self.command_edit.setPlaceholderText("留空自动找：westlake / westlake.exe，或设环境变量 WESTLAKE_BIN")
+        form.addRow("westlake 命令", self.command_edit)
+
+        self.ics_edit = QLineEdit(self._profile.ics_url)
+        self.ics_edit.setPlaceholderText("https://…/timetable.ics（也可以点下面的「选择 .ics 文件」）")
+        form.addRow("ICS 地址", self.ics_edit)
+
+        ics_row = QHBoxLayout()
+        self.ics_file_edit = QLineEdit(self._profile.ics_file)
+        self.ics_file_edit.setPlaceholderText("本地 .ics 文件")
+        ics_row.addWidget(self.ics_file_edit, 1)
+        ics_pick = QPushButton("选择 .ics 文件")
+        ics_pick.clicked.connect(self._pick_ics)
+        ics_row.addWidget(ics_pick)
+        form.addRow("ICS 文件", ics_row)
+
+        self.login_edit = QLineEdit(self._profile.login_url)
+        self.login_edit.setPlaceholderText("统一身份认证登录页，例如 " + campus.DEFAULT_LOGIN_URL)
+        form.addRow("登录页", self.login_edit)
+
+        self.schedule_edit = QLineEdit(self._profile.schedule_url)
+        self.schedule_edit.setPlaceholderText("课表页地址（留空就在登录后的页面里找「课表」链接）")
+        form.addRow("课表页", self.schedule_edit)
+
+        self.user_edit = QLineEdit(self._profile.username)
+        self.user_edit.setPlaceholderText("学号 / 账号")
+        form.addRow("账号", self.user_edit)
+
+        self.pass_edit = QLineEdit()
+        self.pass_edit.setEchoMode(QLineEdit.Password)
+        self.pass_edit.setPlaceholderText("密码（只在内存里，不写文件）")
+        form.addRow("密码", self.pass_edit)
+
+        self.cookie_edit = QLineEdit(self._profile.cookie)
+        self.cookie_edit.setPlaceholderText("可选：从浏览器复制的 Cookie（取 ICS / 抓页面时带上）")
+        form.addRow("Cookie", self.cookie_edit)
+
+        html_row = QHBoxLayout()
+        self.html_edit = QLineEdit(self._profile.html_file)
+        self.html_edit.setPlaceholderText("在浏览器里打开课表页 → 另存为 .html，然后选它")
+        html_row.addWidget(self.html_edit, 1)
+        html_pick = QPushButton("选择网页")
+        html_pick.clicked.connect(self._pick_html)
+        html_row.addWidget(html_pick)
+        form.addRow("网页文件", html_row)
+
+        root.addLayout(form)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setProperty("role", "hint")
+        root.addWidget(self.status)
+
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setMinimumHeight(170)
+        self.preview.setPlaceholderText("抓取结果会显示在这里：几门课、几条课节、有没有警告")
+        root.addWidget(self.preview, 1)
+
+        buttons = QHBoxLayout()
+        self.fetch_btn = QPushButton("开始抓取")
+        self.fetch_btn.clicked.connect(self.start_fetch)
+        buttons.addWidget(self.fetch_btn)
+        buttons.addStretch(1)
+        self.box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.box.button(QDialogButtonBox.Ok).setText("导入到课表")
+        self.box.button(QDialogButtonBox.Ok).setEnabled(False)
+        self.box.accepted.connect(self._on_accept)
+        self.box.rejected.connect(self.reject)
+        buttons.addWidget(self.box)
+        root.addLayout(buttons)
+
+        self.source_combo.currentIndexChanged.connect(self._sync_visibility)
+        self._sync_visibility()
+
+    # ------------------------------------------------------------------
+    def _sync_visibility(self) -> None:
+        source = self.source_combo.currentData()
+        wanted = {
+            "survival": {"command"},
+            "ics": {"ics", "icsfile", "cookie"},
+            "web": {"login", "schedule", "user", "pass", "cookie"},
+            "html": {"html"},
+            "auto": {"command", "ics", "icsfile", "login", "schedule", "user", "pass",
+                     "cookie", "html"},
+        }.get(source, set())
+        # 表单是 QFormLayout：连着标签一起隐藏，能 setRowVisible 就用，老 Qt 退到隐藏标签
+        form = self._form
+        rows = {
+            "command": self.command_edit,
+            "ics": self.ics_edit,
+            "icsfile": self.ics_file_edit,
+            "login": self.login_edit,
+            "schedule": self.schedule_edit,
+            "user": self.user_edit,
+            "pass": self.pass_edit,
+            "cookie": self.cookie_edit,
+            "html": self.html_edit,
+        }
+        for key, widget in rows.items():
+            visible = key in wanted
+            widget.setVisible(visible)
+            try:
+                form.setRowVisible(widget, visible)
+            except (AttributeError, TypeError):     # Qt5 老版本没有 setRowVisible
+                label = form.labelForField(widget)
+                if label is not None:
+                    label.setVisible(visible)
+
+    def _pick_ics(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "选择 ICS 文件", "", "iCalendar (*.ics *.ical);;所有文件 (*)")
+        if path:
+            self.ics_file_edit.setText(path)
+
+    def _pick_html(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "选择另存的课表网页", "", "网页 (*.html *.htm);;所有文件 (*)")
+        if path:
+            self.html_edit.setText(path)
+
+    # ------------------------------------------------------------------
+    def profile(self) -> campus.CampusProfile:
+        profile = campus.CampusProfile(
+            source=self.source_combo.currentData(),
+            command=self.command_edit.text().strip(),
+            ics_url=self.ics_edit.text().strip(),
+            ics_file=self.ics_file_edit.text().strip(),
+            login_url=self.login_edit.text().strip(),
+            schedule_url=self.schedule_edit.text().strip(),
+            username=self.user_edit.text().strip(),
+            password=self.pass_edit.text(),
+            cookie=self.cookie_edit.text().strip(),
+            html_file=self.html_edit.text().strip(),
+        )
+        return profile
+
+    def start_fetch(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        profile = self.profile()
+        self.fetched = None
+        self.box.button(QDialogButtonBox.Ok).setEnabled(False)
+        self.preview.clear()
+        self.status.setText("正在抓取…")
+        self.fetch_btn.setEnabled(False)
+
+        dump = None
+        if self._data_dir is not None:
+            dump = self._data_dir / "imports" / "campus_page.html"
+        self._worker = CampusFetchWorker(profile, dump=dump, parent=self)
+        self._worker.done.connect(self._on_done)
+        self._worker.finished.connect(lambda: self.fetch_btn.setEnabled(True))
+        self._worker.start()
+
+    def _on_done(self, outcome) -> None:
+        self.fetch_btn.setEnabled(True)
+        if isinstance(outcome, Exception):
+            self.status.setText("抓取失败：" + str(outcome).splitlines()[0])
+            self.preview.setPlainText(str(outcome))
+            return
+        self.fetched = outcome
+        lines = outcome.describe()
+        payload = outcome.payload or {}
+        if payload:
+            for session in payload.get("sessions") or []:
+                where = session.get("start_period", session.get("start", "?"))
+                end = session.get("end_period", session.get("end", "?"))
+                lines.append("· 周{0} 第{1}-{2}节 {3} {4} {5}".format(
+                    session.get("weekday"), where, end, session.get("course", ""),
+                    session.get("location", ""), session.get("weeks", "")))
+        else:
+            for event in outcome.events()[:40]:
+                lines.append("· {0} {1}".format(
+                    event.start.strftime("%m-%d %H:%M") if event.start else "?", event.summary))
+        self.preview.setPlainText("\n".join(str(line) for line in lines))
+        if outcome.ok:
+            self.status.setText(outcome.summary() + "，确认没问题就点「导入到课表」")
+            self.box.button(QDialogButtonBox.Ok).setEnabled(True)
+            try:
+                campus.save_profile(self.profile(), self._data_dir)
+            except OSError:
+                pass
+        else:
+            self.status.setText("抓到了，但里面没有能导入的课节")
+
+    def _on_accept(self) -> None:
+        if self.fetched is None or not self.fetched.ok:
+            self.status.setText("还没有可导入的结果，先点「开始抓取」")
+            return
+        self.accept()

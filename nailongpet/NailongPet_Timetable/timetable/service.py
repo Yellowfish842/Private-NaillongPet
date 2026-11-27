@@ -368,6 +368,20 @@ class TimetableService:
         path = Path(origin) if origin else (self.data_dir / "ai-import")
         return self._apply_payload(payload, source_key="ai", label=label, origin=path)
 
+    def apply_campus(self, payload: dict, origin: Path | str = "",
+                     label: str = "i西湖教务") -> ImportResult:
+        """把从教务系统抓到的 payload 入库（先备份，整套替换）。
+
+        和 ``apply_recognized`` 的唯一区别是 ``source`` 记成 ``campus``，
+        这样导出 JSON 后还能看出来某门课是从系统同步来的。
+        """
+        if not isinstance(payload, dict):
+            return ImportResult(source="campus", message="抓取结果不是对象")
+        if not payload.get("sessions") and not payload.get("courses"):
+            return ImportResult(source="campus", message="抓取结果里没有课程")
+        path = Path(origin) if origin else (self.data_dir / "campus-import")
+        return self._apply_payload(payload, source_key="campus", label=label, origin=path)
+
     def sync_canvas(self, days_back: int = 21, days_ahead: int = 120) -> ImportResult:
         base, token, origin = sources.canvas_credentials()
         if not base or not token:

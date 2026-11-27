@@ -18,8 +18,10 @@ from datetime import datetime, time
 from pathlib import Path
 
 from . import aiimport
+from . import campus
 from . import weeks as wk
-from .dialogs import AIConfigDialog, AIPreviewDialog, CourseDialog, SessionDialog, TermDialog
+from .dialogs import (AIConfigDialog, AIPreviewDialog, CampusDialog,
+                     CourseDialog, SessionDialog, TermDialog)
 from .grid import WeekGrid
 from .model import Board, Session, Term, parse_hhmm
 from .qtcompat import (
@@ -948,6 +950,7 @@ class TimetablePanel(QWidget):
     def _show_import_menu(self) -> None:
         menu = QMenu(self)
         menu.setStyleSheet(self.styleSheet())
+        menu.addAction("从 i西湖抓取课表…", self._campus_import)
         menu.addAction("用 AI 识别课表（PDF / Word / Excel）…", self._ai_import)
         menu.addAction("从文件导入（ICS / JSON）…", self._import_file)
         detected = self.service.pending_files()
@@ -966,6 +969,26 @@ class TimetablePanel(QWidget):
         menu.addAction("重新铺演示数据", self._reset_demo)
         button = self.import_btn
         exec_menu(menu, button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _campus_import(self) -> None:
+        """从 i西湖 / 教务系统抓课表：对话框里抓，抓完预览，确认了才落库。"""
+        if self.is_busy():
+            self._set_status("上一个任务还在跑，等它结束…")
+            return
+        dialog = CampusDialog(profile=None, parent=self, data_dir=self.service.data_dir)
+        if exec_dialog(dialog) != DIALOG_ACCEPTED or dialog.fetched is None:
+            self._set_status("已取消，课表没变")
+            return
+        result = dialog.fetched
+        self._set_status("正在把 {0} 写进课表…".format(result.source or "抓取结果"))
+        try:
+            applied = campus.apply(self.service, result,
+                                   origin=self.service.data_dir / "imports" / "campus")
+        except Exception as exc:            # noqa: BLE001 - 抓到了但入库失败也要说清楚
+            QMessageBox.warning(self, "导入失败", str(exc))
+            self._set_status("导入失败")
+            return
+        self._finish_import(applied, extra_warnings=result.warnings)
 
     def _import_file(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(

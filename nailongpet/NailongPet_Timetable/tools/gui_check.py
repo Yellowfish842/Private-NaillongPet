@@ -401,6 +401,60 @@ def main(argv: list[str] | None = None) -> int:
     for _ in range(2):
         app.processEvents()
 
+    print("\n[14] 从 i西湖抓课表：五种来源的字段、预览、能不能导入")
+    from timetable.dialogs import CampusDialog
+    campus_dialog = CampusDialog(None, parent=None, data_dir=work / "campus_dialog")
+    campus_dialog.show()
+    for _ in range(3):
+        app.processEvents()
+    expected = {
+        "survival": ["command_edit"],
+        "ics": ["ics_edit", "ics_file_edit", "cookie_edit"],
+        "web": ["login_edit", "schedule_edit", "user_edit", "pass_edit", "cookie_edit"],
+        "html": ["html_edit"],
+    }
+    for key, fields in expected.items():
+        campus_dialog.source_combo.setCurrentIndex(
+            campus_dialog.source_combo.findData(key))
+        for _ in range(2):
+            app.processEvents()
+        shown = [name for name in
+                 ("command_edit", "ics_edit", "ics_file_edit", "login_edit", "schedule_edit",
+                  "user_edit", "pass_edit", "cookie_edit", "html_edit")
+                 if not getattr(campus_dialog, name).isHidden()]
+        check(sorted(shown) == sorted(fields),
+              "来源 {0} 只显示该填的字段：{1}".format(key, shown))
+
+    campus_dialog.source_combo.setCurrentIndex(
+        campus_dialog.source_combo.findData("html"))
+    campus_dialog.html_edit.setText(str(HERE / "data" / "samples" / "campus" / "grid.html"))
+    campus_dialog.start_fetch()
+
+    def _campus_ready() -> bool:
+        worker = campus_dialog._worker
+        return worker is not None and not worker.isRunning()
+
+    for _ in range(120):
+        app.processEvents()
+        if _campus_ready() and campus_dialog.fetched is not None:
+            break
+        time.sleep(0.05)
+    for _ in range(3):
+        app.processEvents()
+    fetched = campus_dialog.fetched
+    check(fetched is not None and fetched.ok,
+          "抓到了课表：" + (fetched.summary() if fetched else "（没有结果）"))
+    check(len((fetched.payload or {}).get("sessions") or []) == 12, "解析出 12 条课节")
+    check("高等数学" in campus_dialog.preview.toPlainText(), "预览里有课程名")
+    check(campus_dialog.box.button(campus_dialog.box.Ok).isEnabled(),
+          "抓成功后「导入到课表」按钮才可用")
+    shot3 = HERE / "data" / "campus_dialog.png"
+    if campus_dialog.grab().save(str(shot3)):
+        print("  截图：" + str(shot3))
+    campus_dialog.reject()
+    for _ in range(2):
+        app.processEvents()
+
     if not args.keep:
         shutil.rmtree(work, ignore_errors=True)
 

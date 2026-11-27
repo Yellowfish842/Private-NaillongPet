@@ -1,0 +1,392 @@
+"""i西湖 / 教务系统抓取：HTML 解析、三种取法、入库。
+
+全部离线：网页和登录流程都用本机起的小服务 / 固定 fixture，
+westlake 命令用假脚本代替，不需要校园网和真账号。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+
+from timetable import campus, htmlgrade  # noqa: E402
+from timetable.service import TimetableService  # noqa: E402
+
+SAMPLES = HERE / "data" / "samples" / "campus"
+GRID = SAMPLES / "grid.html"
+LIST = SAMPLES / "list.html"
+
+ICS_TEXT = """BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//timetable//CN
+BEGIN:VEVENT
+UID:ev-1
+SUMMARY:高等数学
+LOCATION:A201
+DTSTART:20260907T082000
+DTEND:20260907T100000
+RRULE:FREQ=WEEKLY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-2
+SUMMARY:数据结构
+LOCATION:C204
+DTSTART:20260908T102000
+DTEND:20260908T120000
+RRULE:FREQ=WEEKLY;COUNT=2
+END:VEVENT
+END:VCALENDAR
+"""
+
+LOGIN_PAGE = """<html><body>
+<form action="/login" method="post">
+  <input type="hidden" name="lt" value="LT-1234">
+  <input type="text" name="username">
+  <input type="password" name="password">
+  <input type="submit" value="登录">
+</form>
+</body></html>"""
+
+
+class GridTests(unittest.TestCase):
+    def setUp(self):
+        self.payload = htmlgrade.parse_html(GRID.read_text(encoding="utf-8"))
+
+    def test_counts(self):
+        self.assertEqual(len(self.payload["sessions"]), 12)
+        self.assertEqual(len(self.payload["courses"]), 8)
+
+    def test_cell_fields(self):
+        first = self.payload["sessions"][0]
+        self.assertEqual(first["course"], "高等数学")
+        self.assertEqual(first["weekday"], 1)
+        self.assertEqual((first["start_period"], first["end_period"]), (1, 2))
+        self.assertEqual(first["location"], "A201")
+        self.assertEqual(first["teacher"], "王建国")
+        self.assertEqual(first["weeks"], "1-16")
+
+    def test_course_names_are_clean(self):
+        names = {course["name"] for course in self.payload["courses"]}
+        self.assertIn("大学物理", names)           # "（2-16周 双）" 要被洗掉
+        self.assertNotIn("大学物理（ 双）", names)
+        self.assertEqual(len(names), 8)
+
+    def test_no_periods_when_rows_have_slots(self):
+        """节次列写着 1-2节 时不该动用户作息。"""
+        self.assertNotIn("periods", self.payload)
+
+    def test_time_only_rows_derive_periods(self):
+        html = """<table>
+          <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th></tr>
+          <tr><td>08:00-09:40</td><td>高数<br>A201</td><td></td><td></td><td></td></tr>
+          <tr><td>10:00-11:40</td><td></td><td>英语<br>B305</td><td></td><td></td></tr>
+          <tr><td>14:00-15:40</td><td></td><td></td><td>物理<br>D401</td><td></td></tr>
+          <tr><td>16:00-17:40</td><td></td><td></td><td></td><td>体育<br>操场</td></tr>
+        </table>"""
+        payload = htmlgrade.parse_html(html)
+        self.assertEqual(len(payload["sessions"]), 4)
+        self.assertEqual(payload["periods"],
+                         [["08:00", "09:40"], ["10:00", "11:40"],
+                          ["14:00", "15:40"], ["16:00", "17:40"]])
+        self.assertTrue(any("作息是按这页" in str(w) for w in payload["warnings"]))
+
+
+class ListTests(unittest.TestCase):
+    def test_list_table(self):
+        payload = htmlgrade.parse_html(LIST.read_text(encoding="utf-8"))
+        self.assertEqual(len(payload["sessions"]), 4)
+        self.assertEqual(len(payload["courses"]), 3)
+        first = payload["sessions"][0]
+        self.assertEqual(first["course"], "高等数学")
+        self.assertEqual(first["weekday"], 1)
+        self.assertEqual(first["weeks"], "1-16")
+        self.assertEqual(first["location"], "A201")
+        self.assertNotIn("code", first)            # 课程号只留在 courses 里
+
+    def test_courses_keep_code(self):
+        payload = htmlgrade.parse_html(LIST.read_text(encoding="utf-8"))
+        codes = {course["name"]: course.get("code") for course in payload["courses"]}
+        self.assertEqual(codes["高等数学"], "MATH101")
+
+
+class MiscParseTests(unittest.TestCase):
+    def test_empty_page(self):
+        payload = htmlgrade.parse_html("<html><body>请先登录</body></html>")
+        self.assertEqual(payload["sessions"], [])
+        self.assertTrue(payload["warnings"])
+
+    def test_logged_out_detection(self):
+        self.assertTrue(htmlgrade.looks_logged_out(LOGIN_PAGE))
+        self.assertFalse(htmlgrade.looks_logged_out(GRID.read_text(encoding="utf-8")))
+
+    def test_extract_tables_with_rowspan(self):
+        html = ("<table><tr><td rowspan=2>A</td><td>1</td></tr>"
+                "<tr><td>2</td></tr></table>")
+        tables = htmlgrade.extract_tables(html)
+        self.assertEqual(tables[0].rows, [["A", "1"], ["A", "2"]])
+
+
+class PayloadFromItemsTests(unittest.TestCase):
+    def test_with_period_numbers(self):
+        items = [
+            {"course": "高等数学", "weekday": "星期一", "start_period": 1, "end_period": 2,
+             "teacher": "王建国", "location": "A201", "weeks": "1-16"},
+            {"course": "数据结构", "weekday": 2, "start_period": 3, "end_period": 4},
+            {"course": "体育", "weekday": "Fri", "start_period": 5, "end_period": 6},
+        ]
+        payload = campus.payload_from_items(items)
+        self.assertEqual(len(payload["sessions"]), 3)
+        self.assertEqual({item["weekday"] for item in payload["sessions"]}, {1, 2, 5})
+        self.assertNotIn("periods", payload)        # 有节次就别推作息
+
+    def test_time_only_items_derive_periods(self):
+        items = [
+            {"title": "高数", "day": 1, "start_time": "08:00", "end_time": "09:40"},
+            {"title": "英语", "day": 2, "start_time": "10:00", "end_time": "11:40"},
+            {"title": "物理", "day": 3, "start_time": "14:00", "end_time": "15:40"},
+            {"title": "体育", "day": 4, "start_time": "16:00", "end_time": "17:40"},
+        ]
+        payload = campus.payload_from_items(items)
+        self.assertEqual(len(payload["periods"]), 4)
+        first = payload["sessions"][0]
+        self.assertEqual((first["start_period"], first["end_period"]), (1, 1))
+        self.assertTrue(any("只有时间没有节次" in str(w) for w in payload["warnings"]))
+
+    def test_unrecognisable_items(self):
+        payload = campus.payload_from_items([{"foo": "bar"}, "nonsense"])
+        self.assertEqual(payload["sessions"], [])
+        self.assertTrue(payload["warnings"])
+
+
+class _ServerCase(unittest.TestCase):
+    """本机起一个假教务站点：登录页 → 登录 → 课表页。"""
+
+    @classmethod
+    def setUpClass(cls):
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, code, body, cookie=""):
+                blob = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(blob)))
+                if cookie:
+                    self.send_header("Set-Cookie", cookie)
+                self.end_headers()
+                self.wfile.write(blob)
+
+            def do_GET(self):                     # noqa: N802
+                if self.path.startswith("/login"):
+                    self._send(200, LOGIN_PAGE)
+                elif self.path.startswith("/schedule"):
+                    if "session=ok" in (self.headers.get("Cookie") or ""):
+                        self._send(200, GRID.read_text(encoding="utf-8"))
+                    else:
+                        self._send(200, LOGIN_PAGE)
+                elif self.path.startswith("/ical"):
+                    blob = ICS_TEXT.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/calendar; charset=utf-8")
+                    self.send_header("Content-Length", str(len(blob)))
+                    self.end_headers()
+                    self.wfile.write(blob)
+                else:
+                    self._send(404, "nope")
+
+            def do_POST(self):                    # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length).decode("utf-8", "replace")
+                from urllib.parse import parse_qs
+                form = parse_qs(raw)
+                if form.get("username") == ["2026001"] and form.get("password") == ["right"]:
+                    self._send(200, "<html><body>欢迎</body></html>",
+                               cookie="session=ok; Path=/")
+                else:
+                    self._send(200, LOGIN_PAGE)
+
+            def log_message(self, *args):
+                pass
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = "http://127.0.0.1:{0}".format(cls.server.server_address[1])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+
+class WebLoginTests(_ServerCase):
+    def test_login_then_parse_schedule(self):
+        profile = campus.CampusProfile(
+            source="web", login_url=self.base + "/login",
+            schedule_url=self.base + "/schedule",
+            username="2026001", password="right", timeout=10,
+        )
+        result = campus.fetch(profile)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.payload["sessions"]), 12)
+        self.assertTrue(any("登录后页面" in note for note in result.notes))
+
+    def test_wrong_password_says_so(self):
+        profile = campus.CampusProfile(
+            source="web", login_url=self.base + "/login",
+            schedule_url=self.base + "/schedule",
+            username="2026001", password="wrong", timeout=10,
+        )
+        with self.assertRaises(campus.CampusError) as ctx:
+            campus.fetch(profile)
+        self.assertIn("登录没成功", str(ctx.exception))
+
+    def test_dump_writes_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dump = Path(folder) / "page.html"
+            profile = campus.CampusProfile(
+                source="web", login_url=self.base + "/login",
+                schedule_url=self.base + "/schedule",
+                username="2026001", password="right", timeout=10,
+            )
+            campus.fetch(profile, dump=dump)
+            self.assertTrue(dump.is_file())
+            self.assertIn("高等数学", dump.read_text(encoding="utf-8"))
+
+
+class IcsTests(_ServerCase):
+    def test_ics_from_url(self):
+        profile = campus.CampusProfile(source="ics", ics_url=self.base + "/ical", timeout=10)
+        result = campus.fetch(profile)
+        self.assertTrue(result.ok)
+        self.assertGreaterEqual(result.sessions, 2)
+        self.assertIn("高等数学", {event.summary for event in result.events()})
+
+    def test_ics_from_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "kb.ics"
+            path.write_text(ICS_TEXT, encoding="utf-8")
+            result = campus.fetch(campus.CampusProfile(source="ics", ics_file=str(path)))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.courses, 2)
+
+    def test_not_an_ics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "kb.ics"
+            path.write_text("<html>登录</html>", encoding="utf-8")
+            with self.assertRaises(campus.CampusError):
+                campus.fetch(campus.CampusProfile(source="ics", ics_file=str(path)))
+
+
+class SurvivalTests(unittest.TestCase):
+    def test_json_from_cli(self):
+        items = [{"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2},
+                 {"course": "数据结构", "weekday": 2, "start_period": 3, "end_period": 4}]
+        output = "提示信息\n" + json.dumps({"sessions": items}, ensure_ascii=False)
+        with mock.patch.object(campus, "_run",
+                               return_value=(0, output, "")):
+            result = campus.fetch_survival(campus.CampusProfile(command="westlake"))
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.payload["sessions"]), 2)
+        self.assertIn("westlake sis schedule", result.source)
+
+    def test_falls_back_to_ics(self):
+        with mock.patch.object(campus, "_run",
+                               side_effect=[(0, "not json", ""), (0, ICS_TEXT, "")]):
+            result = campus.fetch_survival(campus.CampusProfile(command="westlake"))
+        self.assertTrue(result.ics_text)
+        self.assertIn("改用 ICS", " ".join(result.notes))
+
+    def test_missing_command_message(self):
+        with mock.patch.object(campus, "find_survival_command", return_value=""):
+            with self.assertRaises(campus.CampusError) as ctx:
+                campus.fetch_survival(campus.CampusProfile())
+        self.assertIn("pip install westlake-survival", str(ctx.exception))
+
+    def test_command_failure_is_reported(self):
+        with mock.patch.object(campus, "_run", return_value=(2, "", "VPN 没连上")):
+            with self.assertRaises(campus.CampusError) as ctx:
+                campus.fetch_survival(campus.CampusProfile(command="westlake"))
+        self.assertIn("VPN 没连上", str(ctx.exception))
+
+    def test_auto_prefers_survival(self):
+        with mock.patch.object(campus, "find_survival_command", return_value="westlake"), \
+                mock.patch.object(campus, "fetch_survival",
+                                  return_value=campus.CampusResult(source="fake",
+                                                                   payload={"sessions": [1]})):
+            result = campus.fetch(campus.CampusProfile())
+        self.assertEqual(result.source, "fake")
+
+
+class HtmlFileTests(unittest.TestCase):
+    def test_from_html(self):
+        result = campus.fetch(campus.CampusProfile(source="html", html_file=str(GRID)))
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.payload["sessions"]), 12)
+
+    def test_missing_file(self):
+        with self.assertRaises(campus.CampusError):
+            campus.fetch(campus.CampusProfile(source="html", html_file="D:/nope.html"))
+
+
+class ApplyTests(unittest.TestCase):
+    def test_apply_payload_writes_board(self):
+        result = campus.fetch(campus.CampusProfile(source="html", html_file=str(GRID)))
+        with tempfile.TemporaryDirectory() as folder:
+            service = TimetableService(data_dir=Path(folder), allow_demo=False)
+            applied = campus.apply(service, result)
+            self.assertTrue(applied.ok, applied.message)
+            board = service.board()
+            self.assertEqual(len(board.sessions), 12)
+            self.assertEqual(len(board.courses), 8)
+            self.assertEqual(board.sessions[0].source, "campus")
+
+    def test_apply_ics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "kb.ics"
+            path.write_text(ICS_TEXT, encoding="utf-8")
+            result = campus.fetch(campus.CampusProfile(source="ics", ics_file=str(path)))
+            service = TimetableService(data_dir=Path(folder) / "data", allow_demo=False)
+            applied = campus.apply(service, result)
+            self.assertTrue(applied.ok, applied.message)
+            self.assertGreaterEqual(len(service.board().sessions), 2)
+
+
+class CheckTests(unittest.TestCase):
+    def test_check_without_command(self):
+        with mock.patch.object(campus, "find_survival_command", return_value=""):
+            lines = campus.check(campus.CampusProfile())
+        self.assertTrue(any("pip install westlake-survival" in line for line in lines))
+        self.assertTrue(any("VPN" in line for line in lines))
+
+
+class ProfileTests(unittest.TestCase):
+    def test_round_trip_without_password(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = campus.CampusProfile(source="ics", ics_url="https://x/y.ics",
+                                           username="2026001", password="secret")
+            path = campus.save_profile(profile, Path(folder))
+            self.assertTrue(path.is_file())
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn("password", raw)
+            loaded = campus.load_profile(Path(folder))
+            self.assertEqual(loaded.username, "2026001")
+            self.assertEqual(loaded.password, "")
+            self.assertEqual(loaded.ics_url, "https://x/y.ics")
+
+    def test_broken_file_falls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / campus.CONFIG_NAME).write_text("{不是 json", encoding="utf-8")
+            profile = campus.load_profile(Path(folder))
+            self.assertEqual(profile.source, "auto")
+
+
+if __name__ == "__main__":
+    unittest.main()
