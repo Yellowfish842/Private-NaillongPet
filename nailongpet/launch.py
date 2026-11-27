@@ -28,6 +28,36 @@ SOCKET_NAME = "nailongpet.control.sock"
 LOCK_NAME = "nailongpet.start.lock"
 
 
+def _project_python() -> Path | None:
+    """Return the project virtualenv interpreter when one is available."""
+    candidates = (
+        HERE / ".venv" / "bin" / "python",
+        HERE / ".venv" / "Scripts" / "python.exe",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _prefer_project_python() -> None:
+    """Re-run with .venv so direct `python3 launch.py` also uses project deps."""
+    if os.environ.get("NAILONGPET_PROJECT_PYTHON") == "1" or os.environ.get("PYTHON"):
+        return
+    python = _project_python()
+    if python is None:
+        return
+    try:
+        if Path(sys.executable).resolve() == python.resolve():
+            return
+        env = os.environ.copy()
+        env["NAILONGPET_PROJECT_PYTHON"] = "1"
+        os.execve(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]], env)
+    except OSError:
+        # Fall through to the normal dependency check and its actionable error.
+        pass
+
+
 def dependencies_ok() -> tuple[bool, list[str]]:
     code = """import importlib
 mods = {'PyQt5.QtWidgets': 'PyQt5', 'PyQt5.QtWebEngineWidgets': 'PyQtWebEngine',
@@ -298,6 +328,7 @@ def _stop() -> int:
 
 
 def main() -> int:
+    _prefer_project_python()
     parser = argparse.ArgumentParser(description="启动奶龙桌宠统一入口")
     parser.add_argument("--install-deps", action="store_true", help="将依赖安装到当前 Python 环境")
     parser.add_argument("--foreground", action="store_true", help="在当前终端运行")

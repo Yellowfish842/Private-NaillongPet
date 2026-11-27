@@ -1,56 +1,63 @@
-# NailongPet 资料库接入版（移植包）
+# NailongPet 资料库模块
 
-这是从原项目复制出来的**自包含移植包**。源项目
-`C:\Users\85079\Desktop\nailongpet12111\Private-NaillongPet`
-中的文件没有被修改或移动；本目录是独立副本。
+资料库、文件解析和检索功能集中在本目录；桌宠、Canvas 与 AI 对话使用上一级目录中的主程序。旧的独立桌宠副本已经移除，避免启动时加载到过期代码。
 
 ## 目录内容
 
 ```text
 NailongPet_Materials/
 ├─ materials/             资料库模块（搜索、导入、分类、删除、面板、接入器）
-├─ nailongpet/            原桌宠主程序的副本（未改源码）
-├─ tests/                 16 个服务层测试
-├─ data/                  干净的 4 份演示资料 + 两张界面截图
+├─ tests/                 20 个服务层与聊天接入测试
+├─ data/                  演示资料、SQLite 数据库和界面截图
 ├─ requirements.txt       依赖清单
 ├─ run_panel.bat          独立运行资料库面板
-├─ run_integrated.bat     运行奶龙 + 资料库接入版
+├─ run_integrated.bat     启动统一的奶龙桌宠入口
 ├─ run_tests.bat          运行测试
 └─ README.md              本说明
 ```
 
-## 最快启动
+## 启动
 
-双击：
+macOS 双击项目最外层的 `启动奶龙.command`，或在 `nailongpet/` 目录运行：
 
-- `run_integrated.bat`：启动奶龙桌宠；右键/双击奶龙 → **📚 资料** 打开资料库；
-- `run_panel.bat`：只打开资料库面板，不启动桌宠；
-- `run_tests.bat`：运行 16 个测试。
-
-批处理默认使用本机的 Python 3.13：
-
-```text
-C:\Users\85079\AppData\Local\Programs\Python\Python313\pythonw.exe
+```bash
+./launch.command
 ```
 
-如果换到别的电脑，请把 `run_*.bat` 里的 `PYW` / `PY` 改成那台机器的 Python 路径，或直接使用命令行。
+Windows 在 `nailongpet/` 目录运行：
+
+```bat
+launch.bat --foreground
+```
+
+启动器会优先使用项目内的 `.venv`。首次使用或虚拟环境损坏时，在项目根目录执行：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r NailongPet_Materials/requirements.txt
+```
+
+Windows 对应命令：
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r NailongPet_Materials\requirements.txt
+```
+
+`run_integrated.bat` 是 Windows 的便捷入口；`run_panel.bat` 只打开资料库面板，不启动桌宠。
 
 ## 命令行运行
 
-在本目录下打开 CMD：
+在 `NailongPet_Materials/` 目录运行独立面板：
 
-```bat
-cd /d C:\Users\85079\Desktop\nailongtrue\Private-NaillongPet\nailongpet\NailongPet_Materials
-
-"C:\Users\85079\AppData\Local\Programs\Python\Python313\pythonw.exe" -m materials.panel
-"C:\Users\85079\AppData\Local\Programs\Python\Python313\pythonw.exe" -m materials.integrate
+```bash
+../.venv/bin/python -m materials.panel
 ```
 
-PowerShell：
+运行资料库相关测试：
 
-```powershell
-cd C:\Users\85079\Desktop\nailongtrue\Private-NaillongPet\nailongpet\NailongPet_Materials
-& "C:\Users\85079\AppData\Local\Programs\Python\Python313\pythonw.exe" -m materials.integrate
+```bash
+../.venv/bin/python -m unittest discover -s tests -v
 ```
 
 ## 已包含的功能
@@ -77,14 +84,14 @@ run_tests.bat
 应看到：
 
 ```text
-Ran 16 tests ...
+Ran 20 tests ...
 OK
 ```
 
-也可以运行一次无头自检：
+也可以从项目根目录运行一次完整自检：
 
-```bat
-"C:\Users\85079\AppData\Local\Programs\Python\Python313\python.exe" -m materials.integrate --selftest --no-seed
+```bash
+.venv/bin/python launch.py --foreground --selftest
 ```
 
-它会自动打开面板、截图到 `data/materials_panel_selftest.png`，然后退出。
+它会启动桌宠和资料库面板，打印路由检查结果后自动退出。
