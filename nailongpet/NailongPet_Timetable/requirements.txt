@@ -1,0 +1,26 @@
+# NailongPet 课表（Timetable）依赖
+#
+# 整个功能都是 Python：数据层只用标准库（sqlite3 / json / datetime），
+# 只有界面需要 Qt。没有 Node、没有构建步骤、没有编译产物。
+#
+# 项目里其它模块用的是 PyQt5 5.15.11（详见 NailongPet_Materials/requirements.txt 的说明：
+# 5.15.14 没有发布 3.12/3.13 的轮子）。装别的 5.15.x 小版本也能跑。
+PyQt5==5.15.11
+
+# ---- 只有「接入桌宠」这条路需要：新版桌宠的对话模块用 QtWebEngine 渲染公式 ----
+# 独立面板（run_panel.bat / python -m timetable.panel）不需要它。
+# 不装的话，PetWindow 一 import 就会报
+#   ModuleNotFoundError: No module named 'PyQt5.QtWebEngineWidgets'
+# 于是接入器只能退化成"独立面板（没有找到桌宠）"。
+PyQtWebEngine>=5.15,<5.16
+
+# ---- 下面两个是可选的，只跟「AI 识别课表」的读文件有关 ----
+# pypdf：读 PDF 更准（能正确处理中文编码、压缩流、多页）。
+#        不装也能读，走内置的最小解析器（适合电子版、未压缩的 PDF）。
+# pypdf==6.21.4
+# python-docx：Word 的备选读法。
+#        不装也行——.docx 本质是 zip + XML，内置解析器用标准库就够了。
+# python-docx==1.2.0
+#
+# AI 识别用的 HTTP 客户端优先用 requests（项目里已经装了），
+# 没有 requests 会自动退回标准库 urllib，所以 requests 也不算硬依赖。
