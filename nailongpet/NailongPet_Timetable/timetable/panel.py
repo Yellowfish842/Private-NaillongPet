@@ -51,6 +51,8 @@ from .qtcompat import (
     Qt,
     Signal,
     exec_app,
+    apply_ui_font,
+    enable_high_dpi,
     exec_dialog,
     exec_menu,
 )
@@ -413,8 +415,8 @@ class TimetablePanel(QWidget):
             QWidget#TimetablePanel {
                 background: #fffdf5;
                 color: #3f3427;
-                font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
-                font-size: 10.5pt;
+                font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+                font-size: 14px;
             }
             QLabel { color: #3f3427; background: transparent; }
             QLabel#Title { font-size: 21px; font-weight: 700; }
@@ -426,14 +428,14 @@ class TimetablePanel(QWidget):
                 border: 1px solid #e8c96a;
                 border-radius: 10px;
                 padding: 3px 10px;
-                font-size: 9pt;
+                font-size: 12px;
             }
             QLabel#WeekLabel { font-size: 13px; font-weight: 700; color: #3f3427; }
             QLabel#Stat { font-size: 15px; font-weight: 700; }
             QLabel#NextName { font-size: 12px; font-weight: 700; }
             QLabel#Countdown { color: #b4801c; font-weight: 600; }
             QLabel#Detail { color: #4a3f2f; line-height: 150%; }
-            QLabel#Interfaces { color: #8a7a5c; font-size: 8.5pt; }
+            QLabel#Interfaces { color: #8a7a5c; font-size: 11px; }
             QLabel#Preview { color: #6b5a3a; background: #fff8e0; border-radius: 6px; padding: 6px 8px; }
             QLabel#DialogTitle { font-size: 15px; font-weight: 700; }
             QLabel#Error { color: #a94435; }
@@ -451,7 +453,7 @@ class TimetablePanel(QWidget):
             }
             QLabel#CardTitle {
                 color: #8a7a5c;
-                font-size: 9pt;
+                font-size: 12px;
                 font-weight: 600;
             }
             QComboBox, QLineEdit {
@@ -485,17 +487,17 @@ class TimetablePanel(QWidget):
             QPushButton:disabled { color: #b9ad95; border-color: #eadfc8; background: #faf6e9; }
             QPushButton#Primary { background: #ffd86b; border: 1px solid #dfb84a; font-weight: 600; }
             QPushButton#Primary:hover { background: #ffca45; }
-            QPushButton#Chip { padding: 4px 10px; font-size: 9.5pt; background: #fffaf0; }
-            QPushButton#Nav { padding: 4px 0; font-size: 11pt; }
+            QPushButton#Chip { padding: 4px 10px; font-size: 13px; background: #fffaf0; }
+            QPushButton#Nav { padding: 4px 0; font-size: 15px; }
             QPushButton#Danger {
                 background: #fff8f4; color: #a94435; border: 1px solid #e3b2a8;
-                padding: 4px 10px; font-size: 9.5pt;
+                padding: 4px 10px; font-size: 13px;
             }
             QPushButton#Danger:hover { background: #ffe3dc; }
             QPushButton#Danger:disabled { color: #c9b5ad; border-color: #eadfd9; background: #fbf6f2; }
             QPushButton#Warn {
                 background: #fff4d6; color: #8a6a1a; border: 1px solid #e8c96a;
-                padding: 2px 10px; font-size: 9pt;
+                padding: 2px 10px; font-size: 12px;
             }
             QListWidget#TodayList {
                 background: #fffdf5;
@@ -1308,9 +1310,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="自动截图到 data/panel_selftest.png 后退出")
     args = parser.parse_args(argv)
 
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    # 必须早于 QApplication：Windows 125% / 150% 时按真实比例渲染，
+    # 而不是按 100% 画完再被系统拉伸（那样整屏字都糊）。
+    enable_high_dpi()
     app = QApplication([sys.argv[0], *(argv or [])])
+    apply_ui_font(app)
     app.setApplicationName("NailongPet Timetable")
 
     service = TimetableService(

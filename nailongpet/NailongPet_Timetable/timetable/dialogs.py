@@ -771,7 +771,7 @@ class AIPreviewDialog(QDialog):
         from html import escape
 
         summary = self._summary
-        parts = ["<div style='font-family:Microsoft YaHei;font-size:10pt;color:#3f3427'>"]
+        parts = ["<div style='font-family:Microsoft YaHei;font-size:14px;color:#3f3427'>"]
         term = []
         if summary["term_name"]:
             term.append("学期：" + escape(summary["term_name"]))

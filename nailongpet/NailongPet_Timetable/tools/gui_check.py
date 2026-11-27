@@ -109,11 +109,10 @@ def main(argv: list[str] | None = None) -> int:
     from PyQt5.QtGui import QFont, QFontMetrics
 
     grid = panel.grid
-    small = QFont(grid.font())
-    small.setPointSizeF(grid_module.TIME_FONT_PT)
-    bold = QFont(grid.font())
-    bold.setBold(True)
-    bold.setPointSizeF(grid_module.PERIOD_FONT_PT)
+    # 用和 grid 完全相同的字体量（整数像素 + 全 hinting）。
+    # 别再用 pt 换算：系统 DPI 是 120 时 9pt 会变成 15px，比 12px 宽 20%，会误报"放不下"。
+    small = grid_module.crisp_font(grid.font(), grid_module.TIME_FONT_PX)
+    bold = grid_module.crisp_font(grid.font(), grid_module.PERIOD_FONT_PX, bold=True)
     need_time = QFontMetrics(small).horizontalAdvance("00:00-00:00")
     need_period = QFontMetrics(bold).horizontalAdvance("第 00 节")
     usable = grid.time_w - 4 - 8

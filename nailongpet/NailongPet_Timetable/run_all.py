@@ -46,6 +46,7 @@ except Exception:                                        # noqa: BLE001 - 没有
 from nailongpet.desktop.canvas_bridge import CanvasBridge   # noqa: E402
 from nailongpet.desktop.pet_window import PetWindow         # noqa: E402
 from timetable.integrate import TimetableIntegration        # noqa: E402
+from timetable.qtcompat import apply_ui_font, enable_high_dpi  # noqa: E402
 from timetable.service import TimetableService              # noqa: E402
 
 # 这两个是可选件：之一坏掉，其余功能照样能用（和 app.py 一样的思路）
@@ -299,9 +300,9 @@ def main(argv: list[str] | None = None) -> int:
     # 新版桌宠的对话模块用 QtWebEngine 渲染公式：这个属性必须早于 QApplication，
     # 否则 PetWindow 一 import 就报 "initialized from a plugin"。
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    enable_high_dpi()
     app = QApplication([sys.argv[0], *(argv or [])])
+    apply_ui_font(app)
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
 

@@ -28,7 +28,9 @@ import sys
 import traceback
 from pathlib import Path
 
-from .qtcompat import QApplication, QObject, QTimer, Qt, exec_app, is_deleted
+from .qtcompat import (QApplication, QObject, QTimer, Qt, apply_ui_font,
+                       enable_high_dpi,
+                       exec_app, is_deleted)
 from .service import TimetableService
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -269,10 +271,9 @@ def main(argv: list[str] | None = None) -> int:
     # 新版桌宠的对话模块用 QtWebEngine 渲染公式，它要求这个属性在
     # QApplication 之前设好，否则 PetWindow 一 import 就报
     # "Qt WebEngine seems to be initialized from a plugin"。
-    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    enable_high_dpi()
     app = QApplication([sys.argv[0], *(argv or [])])
+    apply_ui_font(app)
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
 
