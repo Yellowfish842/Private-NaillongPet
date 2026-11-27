@@ -1,0 +1,10 @@
+{
+  "frames": 52,
+  "fps": 10,
+  "frame_w": 256,
+  "frame_h": 256,
+  "cols": 10,
+  "rows": 6,
+  "seconds": 5.2,
+  "source": "MiniMax H3 idle frames with blush and heart overlay"
+}

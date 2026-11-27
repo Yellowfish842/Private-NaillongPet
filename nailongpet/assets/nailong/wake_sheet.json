@@ -1,0 +1,10 @@
+{
+  "frames": 32,
+  "fps": 10,
+  "frame_w": 256,
+  "frame_h": 256,
+  "cols": 10,
+  "rows": 4,
+  "seconds": 3.2,
+  "source": "MiniMax H3 image-to-video, reversed wake sequence"
+}
