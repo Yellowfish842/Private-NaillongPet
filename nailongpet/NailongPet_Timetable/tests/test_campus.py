@@ -580,5 +580,149 @@ class RealShapeTests(unittest.TestCase):
                           ["13:30", "15:05"], ["16:10", "17:45"]])
 
 
+class LoginServerTests(unittest.TestCase):
+    """『同步 i 西湖课程』背后那个只绑回环的小网页。"""
+
+    def _server(self, worker=None):
+        from timetable import campus_web
+
+        server = campus_web.CampusLoginServer(
+            prefill="2026001", has_saved=True, worker=worker or self._fake)
+        server.start()
+        self.addCleanup(server.stop)
+        return server
+
+    @staticmethod
+    def _fake(sid, password, remember=False, use_saved=False):
+        return campus.CampusResult(source="测试", payload={
+            "courses": [{"name": "高等数学"}],
+            "sessions": [{"course": "高等数学", "weekday": 1,
+                          "start_period": 1, "end_period": 2}],
+            "warnings": [],
+        }, notes=["测试"])
+
+    def _get(self, url, data=None):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        if data is not None:
+            data = urllib.parse.urlencode(data).encode()
+        try:
+            with urllib.request.urlopen(url, data=data, timeout=20) as response:
+                return response.status, response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:      # 4xx 也会带页面，别直接抛
+            return exc.code, exc.read().decode("utf-8")
+
+    def test_page_has_form_and_prefill(self):
+        server = self._server()
+        self.assertTrue(server.url.startswith("http://127.0.0.1:"))
+        status, page = self._get(server.url)
+        self.assertEqual(status, 200)
+        self.assertIn("2026001", page)
+        self.assertIn('type="password"', page)
+        self.assertIn("已保存的账号", page)
+        self.assertIn("校园网或学校 VPN", page)
+
+    def test_wrong_token_is_404(self):
+        server = self._server()
+        status, body = self._get(server.url.replace(server.token, "not-the-token"))
+        self.assertEqual(status, 404)
+        self.assertNotIn("password", body)
+
+    def test_login_posts_and_returns_result(self):
+        server = self._server()
+        status, page = self._get(server.url + "login",
+                                 {"sid": "2026001", "password": "pw", "remember": "1"})
+        self.assertEqual(status, 200)
+        self.assertIn("同步成功", page)
+        self.assertIn("1 门课", page)
+        self.assertIsNotNone(server.result)
+        self.assertEqual(server.result.source, "测试")
+
+    def test_failure_is_shown_on_page(self):
+        def boom(sid, password, remember=False, use_saved=False):
+            raise campus.CampusError("学号或密码不对")
+
+        server = self._server(worker=boom)
+        status, page = self._get(server.url + "login", {"sid": "1", "password": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("学号或密码不对", page)
+        self.assertIsInstance(server.result, Exception)
+
+    def test_second_post_is_rejected(self):
+        server = self._server()
+        self._get(server.url + "login", {"sid": "1", "password": "x"})
+        status, page = self._get(server.url + "login", {"sid": "1", "password": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("已经同步过了", page)
+
+    def test_result_page_escapes_html(self):
+        from timetable import campus_web
+
+        page = campus_web.render_result(False, "失败", "<script>alert(1)</script>").decode()
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;", page)
+
+
+class SyncWithCredentialsTests(unittest.TestCase):
+    def test_missing_package(self):
+        with mock.patch.object(campus, "_survival_available", return_value=False):
+            with self.assertRaises(campus.CampusError) as ctx:
+                campus.sync_with_credentials("1", "pw")
+        self.assertIn("pip install westlake-survival", str(ctx.exception))
+
+    def test_requires_sid_and_password(self):
+        with mock.patch.object(campus, "_survival_available", return_value=True):
+            with self.assertRaises(campus.CampusError) as ctx:
+                campus.sync_with_credentials("", "")
+        self.assertIn("学号和密码", str(ctx.exception))
+
+    def test_uses_memory_credentials(self):
+        sessions = [FakeSession(
+            title="高等数学", course_code="MATH101", teacher="王", room="A201",
+            weekday=1, start_time=__import__("datetime").time(8, 0),
+            end_time=__import__("datetime").time(9, 35),
+            weeks=(1, 2), date_start=None, date_end=None,
+            raw={"time_slot": "星期一 08:00 到 09:35"})]
+        calls = {}
+
+        class FakeSSO:
+            @staticmethod
+            def cred_set(sid, password):
+                calls["sid"], calls["password"] = sid, password
+
+            @staticmethod
+            def save_credentials_keyring(sid, password):
+                calls["saved"] = True
+                return True
+
+        fake_module = mock.MagicMock()
+        fake_module.sso = FakeSSO
+        with mock.patch.object(campus, "_survival_available", return_value=True), \
+                mock.patch.dict("sys.modules", {"westlake_survival": fake_module}), \
+                mock.patch.object(campus, "survival_sessions", return_value=sessions):
+            result = campus.sync_with_credentials("2026001", "pw", remember=True)
+        self.assertEqual(calls["sid"], "2026001")
+        self.assertEqual(calls["password"], "pw")
+        self.assertTrue(calls.get("saved"))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.source, "i西湖（网页登录）")
+
+    def test_saved_credentials_skip_form_fields(self):
+        sessions = [FakeSession(
+            title="高等数学", course_code="MATH101", teacher="王", room="A201",
+            weekday=1, start_time=__import__("datetime").time(8, 0),
+            end_time=__import__("datetime").time(9, 35),
+            weeks=(1,), date_start=None, date_end=None, raw={})]
+        fake_module = mock.MagicMock()
+        fake_module.sso.cred_set = mock.MagicMock(side_effect=AssertionError("不该被调用"))
+        with mock.patch.object(campus, "_survival_available", return_value=True), \
+                mock.patch.dict("sys.modules", {"westlake_survival": fake_module}), \
+                mock.patch.object(campus, "survival_sessions", return_value=sessions):
+            result = campus.sync_with_credentials("", "", use_saved=True)
+        self.assertTrue(result.ok)
+
+
 if __name__ == "__main__":
     unittest.main()

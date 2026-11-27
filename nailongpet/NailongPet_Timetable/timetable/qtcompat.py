@@ -35,6 +35,7 @@ QRect = QtCore.QRect
 QRectF = QtCore.QRectF
 QSize = QtCore.QSize
 QDate = QtCore.QDate
+QUrl = QtCore.QUrl
 QDateTime = QtCore.QDateTime
 
 QColor = QtGui.QColor
@@ -47,6 +48,7 @@ QPainterPath = QtGui.QPainterPath
 QLinearGradient = QtGui.QLinearGradient
 QFontMetrics = QtGui.QFontMetrics
 QIcon = QtGui.QIcon
+QDesktopServices = QtGui.QDesktopServices
 QKeySequence = QtGui.QKeySequence
 
 QApplication = QtWidgets.QApplication
@@ -137,6 +139,8 @@ __all__ = [
     "QColor",
     "QComboBox",
     "QDate",
+    "QDesktopServices",
+    "QUrl",
     "QDateTime",
     "QDateEdit",
     "QDialog",

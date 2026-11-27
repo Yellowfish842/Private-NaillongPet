@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import campus
+from . import campus, campus_web
 from . import weeks as wk
 from .model import Board, COLOR_PALETTE, DEFAULT_COLOR, Session, Term
 from .qtcompat import (
@@ -20,6 +20,7 @@ from .qtcompat import (
     QComboBox,
     QDate,
     QDateEdit,
+    QDesktopServices,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -31,9 +32,11 @@ from .qtcompat import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTimer,
     Qt,
     QTextBrowser,
     QThread,
+    QUrl,
     QVBoxLayout,
     Signal,
     exec_dialog,
@@ -1125,3 +1128,105 @@ class CampusDialog(QDialog):
             self.status.setText("还没有可导入的结果，先点「开始抓取」")
             return
         self.accept()
+
+
+class CampusSyncDialog(QDialog):
+    """「同步 i 西湖课程」按下后等用户在那个网页里填账号。
+
+    对话框本身不收密码：它只负责打开浏览器、告诉你地址、等结果。
+    网页一提交，这里 400ms 轮询到结果就自动关掉。
+    """
+
+    def __init__(self, server, parent=None, opened: bool = True):
+        super().__init__(parent)
+        self.server = server
+        self.fetched = None
+        self.setWindowTitle("同步 i 西湖课程")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+
+        title = QLabel("网页登录")
+        title.setProperty("role", "title")
+        root.addWidget(title)
+
+        if opened:
+            head = "浏览器已经打开了登录页，去那里填学号 + 密码。"
+        else:
+            head = "没能自动打开浏览器，把下面的地址粘到浏览器里。"
+        hint = QLabel(head + "\n填完后这个窗口会自己关掉，课表会立刻刷新。")
+        hint.setWordWrap(True)
+        hint.setProperty("role", "hint")
+        root.addWidget(hint)
+
+        self.url_edit = QLineEdit(self.server.url)
+        self.url_edit.setReadOnly(True)
+        root.addWidget(self.url_edit)
+
+        row = QHBoxLayout()
+        open_btn = QPushButton("再打开一次")
+        open_btn.clicked.connect(self._open_again)
+        row.addWidget(open_btn)
+        copy_btn = QPushButton("复制地址")
+        copy_btn.clicked.connect(self._copy)
+        row.addWidget(copy_btn)
+        row.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        row.addWidget(cancel_btn)
+        root.addLayout(row)
+
+        self.status = QLabel("等待网页提交…")
+        self.status.setProperty("role", "hint")
+        root.addWidget(self.status)
+
+        note = QLabel("密码只在浏览器 → 本机回环 → westlake_survival 的内存里，"
+                      "本项目不写盘、不记日志。")
+        note.setWordWrap(True)
+        note.setProperty("role", "hint")
+        root.addWidget(note)
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(400)
+
+        self._timeout = QTimer(self)
+        self._timeout.setSingleShot(True)
+        self._timeout.timeout.connect(self._on_timeout)
+        self._timeout.start(5 * 60 * 1000)      # 5 分钟没动静就放弃
+
+    # ------------------------------------------------------------------
+    def _open_again(self) -> None:
+        QDesktopServices.openUrl(QUrl(self.server.url))
+
+    def _copy(self) -> None:
+        self.url_edit.selectAll()
+        self.url_edit.copy()
+        self.status.setText("地址已复制（选中的那串）")
+
+    def _poll(self) -> None:
+        if self.server.result is None:
+            return
+        self._timer.stop()
+        self._timeout.stop()
+        self.fetched = self.server.result
+        self.accept()
+
+    def _on_timeout(self) -> None:
+        self._timer.stop()
+        self.status.setText("等太久了，先关掉；需要的话再点一次按钮")
+        self.reject()
+
+    def done(self, code: int) -> None:            # noqa: D401 - Qt 的钩子
+        self._timer.stop()
+        self._timeout.stop()
+        super().done(code)
+
+    def stop_server(self) -> None:
+        try:
+            self.server.stop()
+        except Exception:                        # noqa: BLE001
+            pass

@@ -24,3 +24,4 @@ data/panel_gui_check.png
 # 导出/临时文件
 data/timetable-export.json
 data/selfcheck-export.json
+data/real_timetable.png

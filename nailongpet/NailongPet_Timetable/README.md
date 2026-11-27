@@ -34,7 +34,7 @@ NailongPet_Timetable/
 │  ├─ dialogs.py           课程 / 课节 / 学期 / AI 识别预览 / 长文本 五个对话框
 │  ├─ panel.py             独立面板（工具栏 + 周视图 + 信息栏 + 底栏）
 │  └─ integrate.py         接入器：把面板挂到已有 PetWindow 上
-├─ tests/                  198 个测试（数据层、抽取、AI 识别、网页解析、作息推断都是无界面可跑）
+├─ tests/                  208 个测试（数据层、抽取、AI 识别、网页解析、作息推断、登录网页都是无界面可跑）
 ├─ tools/
 │  ├─ gui_check.py         面板像素自检：色块数量 / 位置 / 颜色 / 时间栏裁字 / 预览框作息 / 交互逐项核对
 │  ├─ integration_check.py 接入自检：真开一次桌宠，点一次「📅 课表」
@@ -268,6 +268,27 @@ API，让它读成结构化课表。
 
 也可以把文件拖到 `run_ai_import.bat` 上。
 
+#### 一键：工具栏「同步 i 西湖课程」
+
+面板工具栏上有个 **「同步 i 西湖课程」** 按钮。按下去会发生这些事：
+
+1. 本机起一个**只绑 127.0.0.1、带一次性随机 token** 的小网页服务；
+2. 浏览器自动打开那个登录页（打不开就把地址复制走）；
+3. 你在网页里填**学号 + 统一身份认证密码**，点「登录并同步」；
+4. 网页背后直接调 `westlake_survival` 登录并取课表，页面显示「同步成功 · 11 门课」；
+5. 面板的等待窗自己关掉，课表立刻换成新的（导入前自动备份）。
+
+![网页登录](data/campus_sync_dialog.png)
+
+几个细节：
+
+- **密码不经过 Qt**，也不落本项目任何文件：浏览器 → 本机回环 → `westlake_survival`
+  的进程内存凭据。本项目的代码只拿到「抓好的课表」。
+- 页面上的「记住账号」勾了才写 **Windows 凭据管理器**；不勾就是一次性的。
+- 已经保存过账号的话，登录页多一个「用本机已保存的账号直接同步」按钮，不用再填密码。
+- 学号会从 `data/campus.json` 预填（那个文件只存学号/地址，不存密码）。
+- 没装 `westlake-survival` 时按钮会明确提示去装，不会静默失败。
+
 ### 直接从 i西湖 / 教务系统抓
 
 不用先导出文件：面板「导入」→「从 i西湖抓取课表…」，或者命令行 `python -m timetable.campus --check` 先体检。
@@ -485,7 +506,7 @@ time_slot = "星期三 09:50 到 12:15"     # 连上三节
 ## 自检与测试
 
 ```powershell
-& $py -m unittest discover -s tests -v      # 198 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / 网页解析 / class-session 转换 / 作息推断 / SQLite / 服务 / 探测 / Canvas
+& $py -m unittest discover -s tests -v      # 208 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / 网页解析 / class-session 转换 / 作息推断 / 登录网页 / SQLite / 服务 / 探测 / Canvas
 & $py tools\gui_check.py                    # 面板像素自检
 & $py tools\integration_check.py            # 接入自检（会短暂弹出桌宠）
 & $py tools\ai_check.py                     # AI 识别自检（本机假 OpenAI 服务，不联网）

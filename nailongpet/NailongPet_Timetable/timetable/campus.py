@@ -744,6 +744,43 @@ def payload_from_class_sessions(sessions) -> dict:
     return payload
 
 
+def sync_with_credentials(sid: str, password: str = "", remember: bool = False,
+                          use_saved: bool = False) -> CampusResult:
+    """网页上填的学号/密码 → 登录 SIS → 课表 payload。
+
+    * ``use_saved=True``：用本机已保存的凭据（钥匙串），不碰传入的密码；
+    * 否则把学号密码放进 ``westlake_survival`` 的**进程内存**凭据（退出即丢），
+      ``remember=True`` 时再写一次系统钥匙串。
+
+    我们自己的代码不写盘：密码只在这次调用里活着。
+    """
+    if not _survival_available():
+        raise CampusError("还没装 westlake-survival：pip install westlake-survival")
+
+    from westlake_survival import sso     # 用到才 import，没装时上面已经拦住了
+
+    if not use_saved:
+        sid = (sid or "").strip()
+        if not sid or not password:
+            raise CampusError("学号和密码都要填。已经保存过账号的话，可以点"
+                              "「用本机已保存的账号直接同步」。")
+        sso.cred_set(sid, password)
+        if remember:
+            try:
+                sso.save_credentials_keyring(sid, password)
+            except Exception:             # noqa: BLE001 - 钥匙串写失败不该让同步失败
+                pass
+
+    sessions = survival_sessions()
+    payload = payload_from_class_sessions(sessions)
+    if not payload.get("sessions"):
+        raise CampusError(
+            "登录是成功的，但这学期课表是空的（或还没选课）。"
+            "如果确认有课，用 `westlake sis schedule` 在终端看一眼。")
+    notes = ["来源：westlake_survival 的 get_schedule()"]
+    return CampusResult(source="i西湖（网页登录）", payload=payload, notes=notes)
+
+
 def _survival_ical(profile: CampusProfile) -> str:
     """退路：让 CLI 导出一份 .ics，再交给 ICS 解析。"""
     command = find_survival_command(profile)

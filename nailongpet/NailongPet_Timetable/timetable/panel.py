@@ -18,9 +18,9 @@ from datetime import datetime, time
 from pathlib import Path
 
 from . import aiimport
-from . import campus
+from . import campus, campus_web
 from . import weeks as wk
-from .dialogs import (AIConfigDialog, AIPreviewDialog, CampusDialog,
+from .dialogs import (AIConfigDialog, AIPreviewDialog, CampusDialog, CampusSyncDialog,
                      CourseDialog, SessionDialog, TermDialog)
 from .grid import WeekGrid
 from .model import Board, Session, Term, parse_hhmm
@@ -39,6 +39,7 @@ from .qtcompat import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QDesktopServices,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -227,9 +228,14 @@ class TimetablePanel(QWidget):
         self.new_course_btn = QPushButton("＋ 课程")
         self.new_course_btn.clicked.connect(lambda: self._new_course())
 
+        self.campus_btn = QPushButton("同步 i 西湖课程")
+        self.campus_btn.setToolTip(
+            "打开一个本地网页填学号和密码，从 SIS 把课表同步过来（导入前自动备份）")
+
         self.import_btn = QPushButton("导入")
         self.import_btn.setToolTip("从 ICS / JSON 导入，或同步 Canvas")
         self.import_btn.clicked.connect(self._show_import_menu)
+        self.campus_btn.clicked.connect(self._sync_campus_web)
 
         self.term_btn = QPushButton("学期")
         self.term_btn.setToolTip("设置学期名称、开学日期和总周数")
@@ -245,6 +251,7 @@ class TimetablePanel(QWidget):
 
         tools.addWidget(self.new_session_btn)
         tools.addWidget(self.new_course_btn)
+        tools.addWidget(self.campus_btn)
         tools.addWidget(self.import_btn)
         tools.addWidget(self.term_btn)
         tools.addWidget(self.export_btn)
@@ -947,6 +954,72 @@ class TimetablePanel(QWidget):
     # ==================================================================
     # 导入 / 导出 / 同步
     # ==================================================================
+    # ---------------- 同步 i 西湖 ----------------
+
+    def _sync_campus_web(self) -> None:
+        """按钮 → 本机登录网页 → 浏览器填账号 → 抓课表 → 入库。
+
+        密码不经手：网页把表单直接交给 westlake_survival 的内存凭据，
+        这个函数只负责起服务、开浏览器、等结果。
+        """
+        if self.is_busy():
+            self._set_status("上一个任务还在跑，等它结束…")
+            return
+        if not campus._survival_available():
+            QMessageBox.information(
+                self, "还差一个包",
+                "这个按钮要用 westlake-survival 登录 SIS，先装上：\n\n"
+                "    pip install westlake-survival\n\n"
+                "装好后重启面板就能用了。（不想装，可以用「导入」里的"
+                "「从 i西湖抓取课表…」，走 ICS 或网页另存那两条路。）")
+            return
+
+        profile = campus.load_profile(self.service.data_dir)
+        has_saved = False
+        try:
+            from westlake_survival import sso
+
+            has_saved = bool(sso.read_credentials_keyring())
+        except Exception:                      # noqa: BLE001 - 没有钥匙串就当没保存
+            has_saved = False
+
+        server = campus_web.CampusLoginServer(prefill=profile.username,
+                                              has_saved=has_saved)
+        server.start()
+        opened = False
+        try:
+            opened = bool(QDesktopServices.openUrl(QUrl(server.url)))
+        except Exception:                      # noqa: BLE001 - 没浏览器就手动粘地址
+            opened = False
+
+        dialog = CampusSyncDialog(server, self, opened=opened)
+        try:
+            exec_dialog(dialog)
+        finally:
+            dialog.stop_server()
+
+        outcome = dialog.fetched
+        if outcome is None:
+            self._set_status("已取消，课表没变")
+            return
+        if isinstance(outcome, Exception):
+            self._set_status("同步失败")
+            QMessageBox.warning(self, "同步失败", str(outcome))
+            return
+
+        self._set_status("正在把 {0} 写进课表…".format(outcome.source or "i西湖"))
+        try:
+            applied = campus.apply(
+                self.service, outcome,
+                origin=self.service.data_dir / "imports" / "campus")
+        except Exception as exc:               # noqa: BLE001 - 抓到了但入库失败
+            QMessageBox.warning(self, "导入失败", str(exc))
+            self._set_status("导入失败")
+            return
+        if applied.ok:
+            self._bubble("课表已换成 i西湖 的啦～")
+        self._finish_import(applied, extra_warnings=outcome.warnings)
+
     def _show_import_menu(self) -> None:
         menu = QMenu(self)
         menu.setStyleSheet(self.styleSheet())

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+import threading
 import time
 import tempfile
 from collections import Counter
@@ -454,6 +455,69 @@ def main(argv: list[str] | None = None) -> int:
     campus_dialog.reject()
     for _ in range(2):
         app.processEvents()
+
+    print("\n[15] 「同步 i 西湖课程」按钮 + 本地登录网页")
+    panel_btn = panel.campus_btn
+    check(panel_btn.isEnabled(), "按钮在工具栏里且可点：" + panel_btn.text())
+    check("i 西湖" in panel_btn.text(), "按钮文字写着「同步 i 西湖课程」")
+    from timetable import campus as campus_module
+    from timetable.campus_web import CampusLoginServer
+
+    def _fake_sync(sid, password, remember=False, use_saved=False):
+        return campus_module.CampusResult(source="自检", payload={
+            "courses": [{"name": "高等数学"}, {"name": "大学英语"}],
+            "sessions": [
+                {"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2},
+                {"course": "大学英语", "weekday": 3, "start_period": 3, "end_period": 4},
+            ],
+            "warnings": [],
+        }, notes=["自检"])
+
+    server = CampusLoginServer(prefill="2026001", has_saved=True, worker=_fake_sync)
+    server.start()
+    try:
+        import urllib.parse
+        import urllib.request
+
+        with urllib.request.urlopen(server.url, timeout=10) as response:
+            page_html = response.read().decode("utf-8")
+        check("2026001" in page_html, "登录页把学号预填好了")
+        check('type="password"' in page_html, "登录页有密码框（密码不在 Qt 里收）")
+        check(server.url.startswith("http://127.0.0.1:"), "只绑回环地址：" + server.url)
+
+        from timetable.dialogs import CampusSyncDialog
+
+        dialog = CampusSyncDialog(server, panel, opened=False)
+        dialog.show()
+
+        def _post() -> None:
+            time.sleep(0.4)
+            body = urllib.parse.urlencode({"sid": "2026001", "password": "pw"}).encode()
+            try:
+                urllib.request.urlopen(server.url + "login", data=body, timeout=20).read()
+            except Exception:                    # noqa: BLE001
+                pass
+
+        threading.Thread(target=_post, daemon=True).start()
+        for _ in range(60):
+            app.processEvents()
+            if dialog.fetched is not None:
+                break
+            time.sleep(0.05)
+        check(dialog.fetched is not None, "网页一提交，对话框就拿到了结果")
+        check(getattr(dialog.fetched, "sessions", 0) == 2,
+              "网页登录抓到的课节数：" + str(getattr(dialog.fetched, "sessions", 0)))
+        shot4 = HERE / "data" / "campus_sync_dialog.png"
+        dialog.show()
+        for _ in range(3):
+            app.processEvents()
+        if dialog.grab().save(str(shot4)):
+            print("  截图：" + str(shot4))
+        dialog.reject()
+        for _ in range(2):
+            app.processEvents()
+    finally:
+        server.stop()
 
     if not args.keep:
         shutil.rmtree(work, ignore_errors=True)
