@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
@@ -514,6 +515,20 @@ class PersonaSwitchTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
 
+    def _make_dialog(self, *args, **kw):
+        """构造隔离配置的 BrainDialog：真实用户配置里认真模式可能开着，
+        会锁定人设卡（预期行为），污染「人设开关联动」的断言。"""
+        p = mock.patch.object(
+            ai_config, "load_config",
+            side_effect=lambda: dict(ai_config.DEFAULT_CONFIG))
+        s = mock.patch.object(
+            ai_config, "save_config", side_effect=lambda c: None)
+        with p, s:
+            dlg = BrainDialog(*args, **kw)
+        # 对话框持有的是 mock 前的配置副本；其内部再次 load 时已不受控，
+        # 因此认真开关类断言只在构造期状态（DEFAULT：认真关）下进行
+        return dlg
+
     def test_system_prompt_off_has_no_persona(self):
         # 关闭人设：角色卡与扮演规则都不进 system prompt（只有奶龙名称）
         p = ac.build_system_prompt({"persona_enabled": False,
@@ -538,7 +553,7 @@ class PersonaSwitchTests(unittest.TestCase):
             self.assertIn(want, names)
         for _n, card in ai_config.PERSONA_PRESETS:
             self.assertGreater(len(card), 60)
-        dlg = BrainDialog()
+        dlg = self._make_dialog()
         idx = next(i for i in range(dlg._cb_persona_preset.count())
                    if dlg._cb_persona_preset.itemText(i) == "傲娇小萝莉奶龙")
         dlg._cb_persona_preset.setCurrentIndex(idx)
@@ -547,22 +562,22 @@ class PersonaSwitchTests(unittest.TestCase):
 
     def test_persona_toggle_ui(self):
         # 关闭 → 预设隐藏 + 角色卡禁用；开启 → 恢复；锁定 → 全部只读
-        dlg = BrainDialog()
+        dlg = self._make_dialog()
         dlg._ck_persona.setChecked(False)
         self.assertTrue(dlg._cb_persona_preset.isHidden())
         self.assertFalse(dlg._ed_prompt.isEnabled())
         dlg._ck_persona.setChecked(True)
         self.assertFalse(dlg._ed_prompt.isEnabled() is False)
         dlg.close()
-        dlg2 = BrainDialog(session_brain={"persona_prompt": "锁卡"},
-                           persona_locked=True)
+        dlg2 = self._make_dialog(session_brain={"persona_prompt": "锁卡"},
+                                 persona_locked=True)
         self.assertFalse(dlg2._ck_persona.isEnabled())
         self.assertTrue(dlg2._ed_prompt.isReadOnly())
         dlg2.close()
 
     def test_collect_settings_carries_enabled(self):
         # 收集/保存链路携带 persona_enabled（会话 brain 与全局共用收集器）
-        dlg = BrainDialog()
+        dlg = self._make_dialog()
         dlg._ck_persona.setChecked(False)
         data = dlg._collect_settings()
         self.assertIn("persona_enabled", data)

@@ -48,7 +48,7 @@ class _SessionItem(QWidget):
     """
 
     def __init__(self, title, sub, active, on_rename, on_delete, label="",
-                 desc=""):
+                 desc="", serious=False):
         super().__init__()
         self._title_raw = (title or "").strip()
         self._on_rename = on_rename
@@ -57,6 +57,7 @@ class _SessionItem(QWidget):
         self._delete_armed = False
         self._sub_time = sub
         self._sub_desc = (desc or "").strip() or "人设简介生成中…"
+        self._serious = bool(serious)
         self.setAttribute(Qt.WA_StyledBackground, True)  # 让 hover 背景生效
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 3, 2, 3)
@@ -80,7 +81,7 @@ class _SessionItem(QWidget):
         row1.addWidget(self._lbl_title, 1)
         lay.addLayout(row1)
 
-        # 第二行：人设标签胶囊 + 副文本 + 行内按钮
+        # 第二行：人设标签胶囊 + 认真模式徽标 + 副文本 + 行内按钮
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(3)
@@ -90,6 +91,16 @@ class _SessionItem(QWidget):
                 "color:#8a5a12; font-size:9px; background:#f7e9c3;"
                 "border:1px solid #ecd9a8; border-radius:6px; padding:0 4px;")
             row2.addWidget(lbl)
+        if self._serious:
+            # 认真模式徽标：紧跟人设标签右侧（用户指定位置），蓝色系
+            # 与聊天窗口「🎯 认真中」按钮同源（#3b6ff0），一眼区分闲聊。
+            serious_lbl = QLabel("认真中")
+            serious_lbl.setStyleSheet(
+                "color:#ffffff; font-size:9px; background:#3b6ff0;"
+                "border:1px solid #2c56c4; border-radius:6px; padding:0 4px;")
+            serious_lbl.setToolTip(
+                "认真模式已开启：这个对话回答前会先联网查证，语气专业")
+            row2.addWidget(serious_lbl)
         self._lbl_sub = QLabel(sub)
         self._lbl_sub.setStyleSheet(
             "color:#9a8a6a; font-size:10px; border:none;"
@@ -333,7 +344,8 @@ class SessionsSidebar(QStackedWidget):
                 on_delete=lambda sid=s.get("id"):
                     self._chat._sidebar_delete(sid),
                 label=s.get("persona_label") or "",
-                desc=s.get("persona_desc") or "")
+                desc=s.get("persona_desc") or "",
+                serious=bool((s.get("brain") or {}).get("serious_mode")))
             self._list.setItemWidget(item, widget)
         if sessions:
             for i in range(self._list.count()):

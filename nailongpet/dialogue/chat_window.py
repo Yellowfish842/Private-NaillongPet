@@ -20,6 +20,7 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import (
     QFont, QTextCursor, QImage, QPixmap, QTextDocument,
     QDragEnterEvent, QDragMoveEvent, QDropEvent, QDesktopServices, QCursor,
+    QTextCharFormat, QColor, QBrush,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QPlainTextEdit,
@@ -147,7 +148,8 @@ def _history_load():
 
 
 def _plain_messages(messages):
-    """压平成落盘/存档用列表：role/content 必留，assistant 消息保留 tokens。"""
+    """压平成落盘/存档用列表：role/content 必留，assistant 消息保留
+    tokens/sources/reasoning（重开会话引用仍可点、思考过程仍可见）。"""
     plain = []
     for m in messages[-HISTORY_LIMIT:]:
         c = m.get("content")
@@ -157,8 +159,13 @@ def _plain_messages(messages):
             entry = {"role": m.get("role"), "content": text}
         else:
             entry = {"role": m.get("role"), "content": c}
-        if m.get("role") == "assistant" and isinstance(m.get("tokens"), dict):
-            entry["tokens"] = dict(m["tokens"])
+        if m.get("role") == "assistant":
+            if isinstance(m.get("tokens"), dict):
+                entry["tokens"] = dict(m["tokens"])
+            if isinstance(m.get("sources"), list) and m["sources"]:
+                entry["sources"] = list(m["sources"])
+            if m.get("reasoning"):
+                entry["reasoning"] = str(m["reasoning"])
         plain.append(entry)
     return plain
 
@@ -897,6 +904,14 @@ class ChatWindow(QWidget):
         self._stream_trailing_cr = False
         self._stream_generation = 0
         self._stream_view_index = None   # 流式占位在 _history_view_messages 的下标
+        # Pi 式 agent 过程透明：步骤块 + 思考流（认真模式/思考模型）
+        self._stream_steps = []          # 🔍搜索/📖读网页/💭思考 步骤行
+        self._stream_reasoning = ""      # 思考过程累计全文（随完成落历史）
+        self._stream_reasoning_shown = False  # 思考区是否已出现在气泡里
+        self._stream_mode = "content"    # 当前增量流的段落：reasoning/content
+        self._fmt_plain = QTextCharFormat()   # 空格式=文档默认外观（阻断继承）
+        self._fmt_muted = QTextCharFormat()   # 思考过程=灰色小字
+        self._fmt_muted.setForeground(QBrush(QColor("#8a8a92")))
         self._chat_drag_offset = None
 
         # 外层：左侧对话历史侧栏（可收起为窄条） + 右侧聊天主体
@@ -1462,6 +1477,11 @@ class ChatWindow(QWidget):
         self._full_reply = ""
         self._stream_generation += 1
         generation = self._stream_generation
+        # Pi 式 agent 过程区：本轮的步骤行与思考流从头累计
+        self._stream_steps = []
+        self._stream_reasoning = ""
+        self._stream_reasoning_shown = False
+        self._stream_mode = "content"
         self._reset_stream_pending()
         self._append_bubble("assistant", THINKING_TEXT, pending=True)
         self._set_status("")
@@ -1478,9 +1498,18 @@ class ChatWindow(QWidget):
             lambda full: self._on_done(full) if generation == self._stream_generation else None)
         self._client.sig_failed.connect(
             lambda msg: self._on_failed(msg) if generation == self._stream_generation else None)
-        # 认真模式过程透明：🔍 正在搜索 / 📖 正在读取网页 → 状态栏
+        # 认真模式过程透明：🔍 正在搜索 / 📖 正在读取网页 → 状态栏 +
+        # 待回复气泡顶部的 agent 步骤块（多轮过程可见）
         self._client.sig_status.connect(
-            lambda msg: self._set_status(msg) if generation == self._stream_generation else None)
+            lambda msg: self._on_client_status(msg)
+            if generation == self._stream_generation else None)
+        # 思考模型（DeepSeek R1 等）的 reasoning 流：灰色小字实时展示。
+        # 测试替身可能没有该信号，用 getattr 兜底。
+        sig_reasoning = getattr(self._client, "sig_reasoning", None)
+        if sig_reasoning is not None:
+            sig_reasoning.connect(
+                lambda piece: self._on_reasoning(piece)
+                if generation == self._stream_generation else None)
         self._btn_send.setText("■ 停止")
         try:
             self._btn_send.clicked.disconnect()
@@ -1499,9 +1528,46 @@ class ChatWindow(QWidget):
                 self._remove_pending_bubble()
                 self._reset_send_button()
 
+    def _on_client_status(self, msg):
+        """工具轮过程状态：状态栏 + 待回复气泡顶部的 agent 步骤块。"""
+        if msg and self._stream_start is not None:
+            if not self._stream_steps or self._stream_steps[-1] != msg:
+                self._stream_steps.append(msg)
+                self._rewrite_pending_bubble()
+        self._set_status(msg)
+
+    def _on_reasoning(self, piece):
+        """思考模型的 reasoning 流：灰色小字实时流进待回复气泡。
+
+        首个思考增量到达时先重画气泡（步骤块 + 思考区标签），之后
+        与正文一样走 30ms 合批增量插入，避免整泡重画的 O(n²) 开销。
+        """
+        if not piece or self._stream_start is None:
+            return
+        if not self._stream_reasoning_shown:
+            self._stream_reasoning_shown = True
+            self._stream_mode = "reasoning"
+            if not self._stream_steps or self._stream_steps[-1] != "💭 思考中":
+                self._stream_steps.append("💭 思考中")
+            self._rewrite_pending_bubble()
+        self._stream_reasoning += piece
+        self._stream_pending_text += piece
+        if not self._stream_timer.isActive():
+            self._stream_timer.start(30)
+
     def _on_delta(self, piece):
         if not piece or self._stream_start is None:
             return
+        if (self._stream_reasoning_shown
+                and self._stream_mode != "content"):
+            # 思考流 → 正文：先按灰色落盘思考尾巴，再插入分隔线。
+            # 分隔后正文回到默认外观（空格式阻断灰色继承）。
+            self._flush_streaming_bubble()
+            self._stream_mode = "content"
+            if not self._stream_steps or self._stream_steps[-1] != "✍️ 组织回答":
+                self._stream_steps.append("✍️ 组织回答")
+                self._rewrite_pending_bubble()
+            self._stream_pending_text += "\n\n"
         self._full_reply += piece
         self._stream_pending_text += piece
         if not self._stream_timer.isActive():
@@ -1538,14 +1604,19 @@ class ChatWindow(QWidget):
         # 认真模式：本次回答引用的来源（气泡底部可点击链接）
         sources = list(getattr(self._client, "sources", []) or []) \
             if self._client is not None else []
+        # 思考模型的思考过程全文（气泡上方灰色块 + 历史留存）
+        reasoning = str(getattr(self._client, "reasoning_text", "") or "") \
+            if self._client is not None else ""
         self._replace_pending_bubble(self._full_reply, tokens=tokens,
-                                     sources=sources)
+                                     sources=sources, reasoning=reasoning)
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
         if sources:
             # 历史里保留来源元数据（重开会话引用仍可点）；
             # _flatten_for_model 发给模型时只留 role/content，不膨胀
             entry["sources"] = sources
+        if reasoning:
+            entry["reasoning"] = reasoning   # 重开会话仍可见思考过程
         self._history.append(entry)
         self._trim_history()
         self._sync_reply_history_indices()
@@ -1664,7 +1735,7 @@ class ChatWindow(QWidget):
 
     def _bubble_html(self, role, text, pending=False, error=False,
                      image_paths=None, files=None, message_id=None,
-                     tokens=None, sources=None):
+                     tokens=None, sources=None, steps=None, reasoning=None):
         # 发送者行：奶龙用圆角头像图；「我」右侧显示人形头像
         if role == "assistant":
             who = ('<img src="nailong-avatar" width="28" height="28">'
@@ -1691,6 +1762,28 @@ class ChatWindow(QWidget):
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
             shown += '<span style="color:#c98f1b;">▍</span>'
+        # Pi 式 agent 过程区（流式中）：步骤行（🔍搜索/📖读网页/💭思考）
+        # + 分隔线，置于正文之前——多轮工具调用过程对用户透明。
+        pre = []
+        if pending and steps:
+            for s in steps:
+                pre.append('<div style="color:#6b6b76; font-size:11px;">%s'
+                           '</div>' % _esc_html(s))
+            pre.append('<div style="color:#d8cba8; font-size:10px;">'
+                       '────────────</div>')
+        # 思考过程：流式中是前置区块（正文随后流式插入）；完成后沉淀
+        # 为回答上方的灰色小字块（展示截断 600 字，全文存历史）。
+        if reasoning is not None and role == "assistant":
+            r = reasoning if len(reasoning) <= 600 else reasoning[:600] + "……"
+            block = ('<div style="color:#8a8a92; font-size:11px;">'
+                     '💭 思考过程：%s</div>'
+                     % _esc_html(r).replace("\n", "<br>"))
+            if pending:
+                pre.append(block)
+            else:
+                shown = block + shown
+        if pre:
+            shown = "".join(pre) + shown
         # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流，
         # 悬停出预览（attach: 链接 + highlighted 信号）。
         chips = []
@@ -1940,10 +2033,55 @@ class ChatWindow(QWidget):
         if self._stream_trailing_cr and text.startswith("\n"):
             text = text[1:]
         self._stream_trailing_cr = self._stream_pending_text.endswith("\r")
-        cursor.insertText(text.replace("\r\n", "\n").replace("\r", "\n"))
+        clean = text.replace("\r\n", "\n").replace("\r", "\n")
+        # 思考段落用灰色小字；正文用空格式（=文档默认外观，阻断
+        # 从前一字符继承灰色/光标色——显式格式才能稳住段落配色）
+        fmt = self._fmt_muted if self._stream_mode == "reasoning" \
+            else self._fmt_plain
+        cursor.insertText(clean, fmt)
         self._stream_end = cursor.position() + 1
         self._stream_pending_text = ""
         sb.setValue(sb.maximum() if at_bottom else old_value)
+
+    def _rewrite_pending_bubble(self):
+        """agent 步骤块/思考区变化时整体重画待回复气泡（低频事件）。
+
+        步骤行与思考区是气泡里的前置 HTML 区块；正文与思考文本的
+        增量仍走流式插入。重画后重算流式游标，待落增量已随重画
+        进入文档，一并清空。思考未开始时不带思考区（省高度）。
+        """
+        if self._stream_start is None:
+            return
+        sb = self._view.verticalScrollBar()
+        old_value = sb.value()
+        at_bottom = old_value >= sb.maximum() - 12
+        cursor = QTextCursor(self._view.document())
+        cursor.setPosition(self._stream_bubble_start)
+        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+        cursor.removeSelectedText()
+        reasoning = self._stream_reasoning \
+            if self._stream_reasoning_shown else None
+        text = self._full_reply
+        placeholder = not (reasoning or text)
+        if placeholder:
+            text = THINKING_TEXT
+        doc = self._view.document()
+        cursor.movePosition(QTextCursor.End)
+        previous_end = cursor.position()
+        was_empty = doc.isEmpty()
+        self._view.append(self._bubble_html(
+            "assistant", text, pending=True, steps=self._stream_steps,
+            reasoning=reasoning))
+        cursor.movePosition(QTextCursor.End)
+        self._stream_bubble_start = previous_end + (0 if was_empty else 1)
+        self._stream_end = cursor.position()
+        self._stream_start = self._stream_end - len(
+            (text + "▍").encode("utf-16-le")) // 2
+        self._stream_placeholder = placeholder
+        self._stream_trailing_cr = text.endswith("\r")
+        self._stream_pending_text = ""   # 待落增量已随重画进入文档
+        if at_bottom:
+            sb.setValue(sb.maximum())
 
     def _reset_stream_pending(self):
         if self._stream_timer.isActive():
@@ -1957,7 +2095,7 @@ class ChatWindow(QWidget):
         self._stream_trailing_cr = False
 
     def _replace_pending_bubble(self, text, error=False, tokens=None,
-                                sources=None):
+                                sources=None, reasoning=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
@@ -1969,6 +2107,8 @@ class ChatWindow(QWidget):
             self._history_view_messages[idx]["tokens"] = dict(tokens)
         if sources:
             self._history_view_messages[idx]["sources"] = list(sources)
+        if reasoning:
+            self._history_view_messages[idx]["reasoning"] = str(reasoning)
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -1981,7 +2121,8 @@ class ChatWindow(QWidget):
         self._view.append(self._bubble_html(
             "assistant", m["text"], error=bool(error),
             message_id=m["id"],
-            tokens=m.get("tokens")))
+            tokens=m.get("tokens"), sources=m.get("sources"),
+            reasoning=m.get("reasoning")))
         sb.setValue(sb.maximum() if at_bottom else old_value)
 
     def _remove_pending_bubble(self):
@@ -2034,6 +2175,9 @@ class ChatWindow(QWidget):
                     message["id"] = message_id
                     if isinstance(history_message.get("tokens"), dict):
                         message["tokens"] = dict(history_message["tokens"])
+                    if history_message.get("reasoning"):
+                        message["reasoning"] = str(
+                            history_message["reasoning"])
                     self._reply_history_indices[message_id] = {
                         "assistant": index,
                         "users": pending_users[:],
@@ -2059,7 +2203,8 @@ class ChatWindow(QWidget):
                 error=bool(m.get("error")),
                 image_paths=paths, files=m.get("files") or [],
                 message_id=mid if deletable else None,
-                tokens=m.get("tokens"), sources=m.get("sources")))
+                tokens=m.get("tokens"), sources=m.get("sources"),
+                reasoning=m.get("reasoning")))
         self._update_token_total()
         self._scroll_bottom()
 
@@ -2153,10 +2298,21 @@ class ChatWindow(QWidget):
 
     # ================= 认真模式开关 =================
     def _on_serious_clicked(self, checked):
-        """切换认真模式：写全局配置（读-改-存，不碰会话 brain 键）。"""
-        cfg = ai_config.load_config()
-        cfg["serious_mode"] = bool(checked)
-        ai_config.save_config(cfg)
+        """切换认真模式：会话内写会话 brain（每个奶龙独立），否则写全局。
+
+        会话级开关让左侧栏的「认真中」图标有 per-对话语义；旧会话
+        （brain 无此键）回落全局配置。
+        """
+        if self._session is not None:
+            brain = self._session_brain_of(self._session)
+            brain["serious_mode"] = bool(checked)
+            self._session["brain"] = dict(brain)
+            self._session_sync()
+            self._refresh_sidebar()      # 侧栏「认真中」图标实时增减
+        else:
+            cfg = ai_config.load_config()
+            cfg["serious_mode"] = bool(checked)
+            ai_config.save_config(cfg)
         self.refresh_config()
         self._set_status(
             "认真模式已开启：事实问题会先联网查证，回答带来源编号"
@@ -2290,6 +2446,9 @@ class ChatWindow(QWidget):
         if self._cfg.get("remember", True):
             self._history = [dict(m) for m in (session.get("messages") or [])]
         self._cfg = self._effective_cfg()    # 会话大脑优先，缺省回落全局
+        # 认真模式是会话级配置：切换会话后按钮必须跟随新会话的真实状态
+        if getattr(self, "_btn_serious", None) is not None:
+            self._sync_serious_btn()
         self._history_view_messages = []
         self._reply_history_indices.clear()
         self._reset_stream_pending()
@@ -2320,7 +2479,8 @@ class ChatWindow(QWidget):
         cfg = ai_config.load_config()
         brain = (self._session or {}).get("brain") or {}
         for k in ("persona_enabled", "persona_prompt", "temperature",
-                  "max_tokens", "history_limit", "web_search"):
+                  "max_tokens", "history_limit", "web_search",
+                  "serious_mode"):
             v = brain.get(k)
             if v is not None:
                 cfg[k] = v

@@ -93,16 +93,19 @@ class BrainDialog(QDialog):
 
     session_brain=None  → 全局模式：编辑全局配置（Key/服务商/对话细节）；
     session_brain=dict  → 会话模式：编辑某个奶龙（会话）的独立大脑——
-        人设/随机度/回复长度/记忆条数/联网开关写回传入的 dict（不写全局
-        配置）；API 连接（Key/服务商）与搜索引擎、记住记录仍属全局，
-        相关行隐藏。
+        人设/随机度/回复长度/记忆条数/联网开关/认真模式写回传入的
+        dict（不写全局配置）；API 连接（Key/服务商）与搜索引擎、
+        记住记录仍属全局，相关行隐藏。
     persona_locked=True → 会话模式下人设只读（创建后锁定，仅可查看；
         其余参数仍可调整）。新建对话时传 False 允许填写人设。
+    认真模式开启时（全局或会话），被它接管的配置（随机度/回复长度/
+    联网/人设）灰置锁定并解释原因，实时反映真实生效状态。
     """
 
     # 会话大脑拥有的键（其余设置仍为全局）
     _BRAIN_KEYS = ("persona_enabled", "persona_prompt", "temperature",
-                   "max_tokens", "history_limit", "web_search")
+                   "max_tokens", "history_limit", "web_search",
+                   "serious_mode")
 
     def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
@@ -348,6 +351,7 @@ class BrainDialog(QDialog):
             "认真模式：先联网查证再回答，回答末尾附可点击的来源链接。\n"
             "开启后人设口吻暂歇、语气转专业，人设卡与闲聊历史中的"
             "说话习惯都不带入；适合事实/时效性问题。\n"
+            "开启后随机度/回复长度/联网/人设会被锁定为固定策略；\n"
             "点按立即保存生效，并同步聊天窗口的按钮状态。")
         self._btn_serious.clicked.connect(self._on_serious_toggled)
         grid.addWidget(self._lab_mode, row, 0)
@@ -535,9 +539,21 @@ class BrainDialog(QDialog):
         self._sync_serious_btn()
 
     # ================= 回答模式（认真模式）状态 =================
+    def _serious_on(self):
+        """当前认真模式状态：会话模式读会话 brain，全局模式读全局配置。
+
+        与聊天窗口 _effective_cfg 同一合并语义：旧会话（brain 无此键）
+        回落全局，保证两处开关显示的永远是真实生效状态。
+        """
+        if self._session_brain is not None:
+            v = self._session_brain.get("serious_mode")
+            if v is not None:
+                return bool(v)
+        return bool(self._cfg.get("serious_mode"))
+
     def _sync_serious_btn(self):
         """按当前配置同步认真模式按钮：开启=蓝底白字，关闭=默认灰。"""
-        on = bool(self._cfg.get("serious_mode"))
+        on = self._serious_on()
         self._btn_serious.blockSignals(True)
         self._btn_serious.setChecked(on)
         self._btn_serious.blockSignals(False)
@@ -548,17 +564,55 @@ class BrainDialog(QDialog):
             "QPushButton{background:#3b6ff0; color:#ffffff; border:none;"
             " border-radius:6px; padding:0 10px; font-weight:600;}"
             if on else "")
+        self._apply_serious_locks(on)
+
+    def _apply_serious_locks(self, on):
+        """认真模式开启时锁定被接管的配置项（灰置 + 说明悬停）。
+
+        认真模式有自己固定的采样预设（temperature=0.3、专用回复长度）
+        并强制先联网查证、不注入人设——这些控件再动也不会生效，直接
+        锁住并解释原因，避免「调了没反应」的困惑；关闭后全部恢复。
+        """
+        serious_tip = "🔒 认真模式下由系统固定，关闭认真模式后可调整"
+        self._sl_temp.setEnabled(not on)
+        self._sl_temp.setToolTip(
+            serious_tip + "（认真模式固定随机度 0.3，回答更稳重准确）"
+            if on else "回复的活泼程度：低=稳重准确，高=跳脱有创意")
+        self._sp_tokens.setEnabled(not on)
+        self._sp_tokens.setToolTip(
+            serious_tip + "（认真模式默认单次 2048 tokens）"
+            if on else "单条回复最多生成多少 token")
+        # 联网搜索：认真模式强制先查证，勾选框锁成选中
+        if on:
+            if getattr(self, "_web_before_serious", None) is None:
+                self._web_before_serious = self._ck_web.isChecked()
+            self._ck_web.setChecked(True)
+        else:
+            prev = getattr(self, "_web_before_serious", None)
+            if prev is not None:
+                self._ck_web.setChecked(bool(prev))
+            self._web_before_serious = None
+        self._ck_web.setEnabled(not on)
+        self._ck_web.setToolTip(
+            "🔒 认真模式固定先联网查证再回答；关闭认真模式后恢复你的偏好"
+            if on else "允许 AI 自己决定要不要上网搜资料来回答")
+        # 人设三件套交给 _sync_persona_widgets 统一裁决（叠加锁定）
+        self._sync_persona_widgets()
 
     def _on_serious_toggled(self, checked):
-        """点按立即写全局配置并变色（不等「保存」按钮）。
+        """点按立即写配置并变色（不等「保存」按钮）。
 
-        config_changed 置位后，聊天窗口在对话框关闭时会 refresh_config
-        同步它自己的「🎯 认真模式」按钮。
+        会话模式写会话 brain（左侧栏「认真中」图标跟会话走），
+        全局模式写全局配置。config_changed 置位后，聊天窗口在对话
+        框关闭时会 refresh_config 同步它自己的「🎯 认真模式」按钮。
         """
-        cfg = ai_config.load_config()
-        cfg["serious_mode"] = bool(checked)
-        ai_config.save_config(cfg)
-        self._cfg.update(cfg)
+        if self._session_brain is not None:
+            self._session_brain["serious_mode"] = bool(checked)
+        else:
+            cfg = ai_config.load_config()
+            cfg["serious_mode"] = bool(checked)
+            ai_config.save_config(cfg)
+            self._cfg.update(cfg)
         self.config_changed = True
         self._sync_serious_btn()
 
@@ -687,16 +741,23 @@ class BrainDialog(QDialog):
 
     # ================= 设置页行为 =================
     def _collect_settings(self):
+        serious = self._serious_on()
+        web = self._ck_web.isChecked()
+        if serious and getattr(self, "_web_before_serious", None) is not None:
+            # 认真模式把联网勾选框锁成选中只为示意；保存时保留用户
+            # 原有的联网偏好，关闭认真模式后不被意外改掉
+            web = bool(self._web_before_serious)
         return {
             "persona_enabled": self._ck_persona.isChecked(),
             "persona_prompt": self._ed_prompt.toPlainText().strip(),
-            "web_search": self._ck_web.isChecked(),
+            "web_search": web,
             "search_provider": self._cb_search.currentData() or "bing",
             "search_api_key": self._ed_search_key.text().strip(),
             "temperature": self._sl_temp.value() / 10.0,
             "max_tokens": self._sp_tokens.value(),
             "history_limit": self._sp_hist.value(),
             "remember": self._ck_remember.isChecked(),
+            "serious_mode": serious,
         }
 
     # ================= 人设开关 / 预设联动 =================
@@ -704,12 +765,28 @@ class BrainDialog(QDialog):
         self._sync_persona_widgets()
 
     def _sync_persona_widgets(self):
-        """按「开启人设」开关显隐预设下拉、启停角色卡编辑（锁定时全部只读）。"""
-        on = self._ck_persona.isChecked() and not self._persona_locked
+        """按「开启人设」开关显隐预设下拉、启停角色卡编辑（锁定时全部只读）。
+
+        认真模式开启时人设卡整体不参与回答（守则明确不注入人设），
+        三件套一并灰置并说明原因。
+        """
+        serious = self._serious_on()
+        on = (self._ck_persona.isChecked() and not self._persona_locked
+              and not serious)
         self._lab_preset.setVisible(on)
         self._cb_persona_preset.setVisible(on)
         self._ed_prompt.setEnabled(on)
         self._lab_prompt.setEnabled(on)
+        self._ck_persona.setEnabled(
+            not self._persona_locked and not serious)
+        if serious and not self._persona_locked:
+            self._ck_persona.setToolTip(
+                "🔒 认真模式下人设卡不生效（回答转专业口吻）；"
+                "关闭认真模式后恢复")
+        elif not self._persona_locked:
+            self._ck_persona.setToolTip(
+                "开启后奶龙会完全扮演下面的人设角色；不开启则没有性格设定，"
+                "只以「奶龙」这个名字正常回答问题")
 
     def _on_preset_changed(self, idx):
         """选预设 → 自动填充角色卡；选「自定义」不动文本框。"""

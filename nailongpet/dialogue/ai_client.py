@@ -119,12 +119,14 @@ def list_models(cfg):
 
 
 class _RoundState:
-    """累积一轮流式响应：正文增量 + 工具调用碎片 + finish_reason。
+    """累积一轮流式响应：正文/思考增量 + 工具调用碎片 + finish_reason。
 
     OpenAI 流式协议里，一次工具调用会拆成多个 delta 碎片发来：
         delta.tool_calls[0].id / function.name     （首个碎片）
         delta.tool_calls[0].function.arguments     （逐段拼接）
     这里按 index 把它们拼回完整的 tool_calls，供发起工具调用的循环使用。
+    思考模型（DeepSeek R1 等）的 reasoning_content/reasoning 增量
+    原样透传给上层，用于「思考过程」展示。
     """
 
     def __init__(self):
@@ -133,13 +135,13 @@ class _RoundState:
         self._tool_calls = {}   # index → {"id","type","function":{"name","arguments"}}
 
     def feed_payload(self, payload):
-        """喂一条 SSE data JSON，返回其中的正文增量（没有则 ''）。"""
+        """喂一条 SSE data JSON，返回 (正文增量, 思考增量)，没有则 ''。"""
         try:
             obj = json.loads(payload)
         except ValueError:
             raise ChatError("服务返回了无法解析的数据")
         if not isinstance(obj, dict):
-            return ""
+            return "", ""
         usage = obj.get("usage")          # OpenAI 风格：最后一个 chunk 带统计
         if isinstance(usage, dict):
             self.usage = usage
@@ -150,7 +152,7 @@ class _RoundState:
             raise ChatError(str(err))
         choices = obj.get("choices") or []
         if not choices:
-            return ""
+            return "", ""
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if choice.get("finish_reason"):
             self.finish_reason = choice["finish_reason"]
@@ -170,19 +172,20 @@ class _RoundState:
                 slot["function"]["name"] += fn["name"]
             if fn.get("arguments"):
                 slot["function"]["arguments"] += fn["arguments"]
-        # 正文增量
+        # 思考模型：正式内容前会先流思考（字段名不统一：
+        # reasoning_content=DeepSeek R1 / reasoning=部分网关）。
+        # 思考增量与正文增量分开返回，由上层决定展示方式。
+        reasoning = ""
+        for k in ("reasoning_content", "reasoning"):
+            v = delta.get(k)
+            if isinstance(v, str) and v:
+                reasoning += v
         text = delta.get("content")
         if not isinstance(text, str):
             text = choice.get("text")       # 兼容老式补全接口
         if not isinstance(text, str):
-            # 思考模型：正式内容前会先流思考（字段名不统一）。
-            # 思考内容不显示给用户，跳过，等 content 段。
-            for k in ("reasoning_content", "reasoning"):
-                v = delta.get(k)
-                if isinstance(v, str) and v:
-                    return ""               # 有思考流但还没正文
-            return ""
-        return text
+            text = ""
+        return text, reasoning
 
     def finish_event(self):
         """流结束时产出的事件：完整 tool_calls 列表 + finish_reason + usage。"""
@@ -238,6 +241,7 @@ def _stream_round(payload, stop_event):
     """发起一轮流式请求，逐段产出事件 dict：
 
         {"text": "增量正文"}                          # 随到随出
+        {"reasoning": "增量思考"}                     # 思考模型的思考流
         {"finish_reason": ..., "tool_calls": [...]}   # 流结束时产出一次
 
     stop_event 被 set 后尽快停止（可能带 requests.exceptions 的
@@ -317,18 +321,22 @@ def _stream_round(payload, stop_event):
                 buf += chunk
                 while b"\n" in buf:
                     line_b, buf = buf.split(b"\n", 1)
-                    piece = _handle_line(line_b, acc)
+                    piece, reasoning = _handle_line(line_b, acc)
                     if piece is _STOP:
                         if not stop_event.is_set():
                             yield acc.finish_event()
                         return
+                    if reasoning:
+                        yield {"reasoning": reasoning}
                     if piece:
                         yield {"text": piece}
             if buf.strip() and not stop_event.is_set():
-                piece = _handle_line(buf, acc)
+                piece, reasoning = _handle_line(buf, acc)
                 if piece is _STOP:
                     yield acc.finish_event()
                     return
+                if reasoning:
+                    yield {"reasoning": reasoning}
                 if piece:
                     yield {"text": piece}
             if not stop_event.is_set():
@@ -339,15 +347,16 @@ _STOP = object()
 
 
 def _handle_line(line_b, acc):
+    """解析一行 SSE，返回 (正文增量, 思考增量)；[DONE] 返回 _STOP。"""
     line = line_b.decode("utf-8", errors="replace").strip()
     if not line:
-        return ""
+        return "", ""
     if not line.startswith("data:"):
         # 不是 SSE 格式（比如代理返回了 HTML 错误页 / 纯文本）→ 当错误冒出来
         raise ChatError("服务返回的不是流式数据：%s" % line[:120])
     payload = line[5:].strip()
     if payload == "[DONE]":
-        return _STOP
+        return _STOP, ""
     return acc.feed_payload(payload)
 
 
@@ -731,6 +740,7 @@ class ChatClient(QThread):
     """
 
     sig_delta = pyqtSignal(str)     # 增量文本
+    sig_reasoning = pyqtSignal(str)  # 增量思考（思考模型的 reasoning 流）
     sig_done = pyqtSignal(str)      # 完整回复
     sig_failed = pyqtSignal(str)    # 错误信息（人话）
     sig_status = pyqtSignal(str)    # 过程状态（🔍 正在搜索: …）
@@ -746,6 +756,7 @@ class ChatClient(QThread):
         self._stop = threading.Event()
         self.usage = None               # 全部轮次合计的 token 用量（可能为 None）
         self.sources = []               # 认真模式：本次回答引用的来源列表
+        self.reasoning_text = ""        # 本次回复累计的思考过程全文
 
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
@@ -826,6 +837,10 @@ class ChatClient(QThread):
                             round_text.append(ev["text"])
                             chunks.append(ev["text"])
                             self.sig_delta.emit(ev["text"])
+                        elif "reasoning" in ev:
+                            # 思考模型的思考流：原样上抛（Pi 式思考展示）
+                            self.reasoning_text += ev["reasoning"]
+                            self.sig_reasoning.emit(ev["reasoning"])
                         elif "tool_calls" in ev:
                             tool_calls = ev["tool_calls"]
                             usage_total = _merge_usage(
