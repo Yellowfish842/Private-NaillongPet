@@ -31,7 +31,7 @@ except ImportError:  # allows: python materials/integrate.py
     from materials.panel import MaterialsPanel
     from materials.service import MaterialsService
 
-# 资料目录也含有旧版 nailongpet 包；始终优先加载仓库根部的桌宠和对话。
+# 始终加载仓库根部的桌宠和对话。
 _REPO_ROOT = str(Path(__file__).resolve().parents[3])
 if _REPO_ROOT in sys.path:
     sys.path.remove(_REPO_ROOT)

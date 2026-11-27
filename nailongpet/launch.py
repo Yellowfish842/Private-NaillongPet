@@ -26,6 +26,37 @@ REQUIREMENTS = HERE / "NailongPet_Materials" / "requirements.txt"
 STATE_NAME = "nailongpet.instance.json"
 SOCKET_NAME = "nailongpet.control.sock"
 LOCK_NAME = "nailongpet.start.lock"
+IS_WINDOWS = os.name == "nt"
+
+
+def _project_python() -> Path | None:
+    """Return the project virtualenv interpreter when one is available."""
+    candidates = (
+        HERE / ".venv" / "bin" / "python",
+        HERE / ".venv" / "Scripts" / "python.exe",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _prefer_project_python() -> None:
+    """Re-run with .venv so direct `python3 launch.py` also uses project deps."""
+    if os.environ.get("NAILONGPET_PROJECT_PYTHON") == "1" or os.environ.get("PYTHON"):
+        return
+    python = _project_python()
+    if python is None:
+        return
+    try:
+        if Path(sys.executable).resolve() == python.resolve():
+            return
+        env = os.environ.copy()
+        env["NAILONGPET_PROJECT_PYTHON"] = "1"
+        os.execve(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]], env)
+    except OSError:
+        # Fall through to the normal dependency check and its actionable error.
+        pass
 
 
 def dependencies_ok() -> tuple[bool, list[str]]:
@@ -298,6 +329,7 @@ def _stop() -> int:
 
 
 def main() -> int:
+    _prefer_project_python()
     parser = argparse.ArgumentParser(description="启动奶龙桌宠统一入口")
     parser.add_argument("--install-deps", action="store_true", help="将依赖安装到当前 Python 环境")
     parser.add_argument("--foreground", action="store_true", help="在当前终端运行")
@@ -306,16 +338,13 @@ def main() -> int:
     parser.add_argument("--base", action="store_true", help="只启动基础桌宠")
     parser.add_argument("--canvas-url", help="Canvas 服务地址")
     options, app_args = parser.parse_known_args()
-    if os.name == "nt" and (options.stop or options.status):
+    if IS_WINDOWS and (options.stop or options.status):
         print("[NailongPet] Windows 后台状态和停止功能尚未验证，已拒绝操作。")
         return 1
     if options.stop:
         return _stop()
     if options.status:
         return _status()
-    if os.name == "nt" and not options.foreground and "--selftest" not in app_args:
-        print("[NailongPet] Windows 后台启动/停止尚未验证，已拒绝后台操作；请使用 --foreground。")
-        return 1
     if options.install_deps:
         if not REQUIREMENTS.is_file():
             print(f"[NailongPet] 找不到依赖清单：{REQUIREMENTS}")
@@ -341,7 +370,8 @@ def main() -> int:
         env["CANVAS_BASE_URL"] = env["CANVAS_BASE"].strip()
     module = "nailongpet.desktop" if options.base else "nailongpet.app"
     cmd = [sys.executable, "-m", module, *app_args]
-    if options.foreground or "--selftest" in app_args:
+    # Windows 的进程控制尚未实现，默认进入前台模式，避免双击启动时直接退出。
+    if options.foreground or IS_WINDOWS or "--selftest" in app_args:
         try:
             return subprocess.call(cmd, cwd=str(ROOT), env=env)
         except OSError as exc:
