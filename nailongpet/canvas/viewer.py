@@ -116,7 +116,7 @@ class SettingsDialog(QDialog):
 
 
 class Viewer(QWidget):
-    def __init__(self, offline=False, focus=None):
+    def __init__(self, offline=False, focus=None, settings=False):
         QWidget.__init__(self)
         self.setWindowTitle("NailongPet · Canvas")
         self.resize(1000, 620)
@@ -128,6 +128,7 @@ class Viewer(QWidget):
         self._data = None
         self._focus = focus        # text to select on the Assignments tab
         self._focus_done = False
+        self._settings_pending = settings   # 打开后自动弹出设置框
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 12)
@@ -458,6 +459,10 @@ class Viewer(QWidget):
         if self._focus:
             self._focus_done = self._select_assignment(self._focus)
 
+        if self._settings_pending:          # 由桌宠拉起时直接弹设置框
+            self._settings_pending = False
+            self.open_settings()
+
 
     def _select_assignment(self, needle):
         """Open the Assignments tab and select the first title containing needle.
@@ -680,6 +685,8 @@ def main():
     ap.add_argument("--shot", metavar="DIR", help="save a screenshot of every tab into DIR and then exit")
     ap.add_argument("--focus", metavar="TEXT",
                     help="open on the Assignments tab and select the first title containing TEXT")
+    ap.add_argument("--settings", action="store_true",
+                    help="open the Canvas settings dialog as soon as the window is up")
     args = ap.parse_args()
 
     if args.shot:
@@ -687,7 +694,7 @@ def main():
 
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 9))
-    w = Viewer(offline=args.offline, focus=args.focus)
+    w = Viewer(offline=args.offline, focus=args.focus, settings=args.settings)
     w.show()
     return app.exec_()
 

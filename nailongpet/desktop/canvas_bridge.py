@@ -66,7 +66,7 @@ class CanvasBridge(QObject):
         self._kind = kind
         self._requested = True
         if not (os.environ.get("CANVAS_TOKEN", "").strip() or token_store.get_token()):
-            self._say("还没配 Canvas token\n运行：python -m nailongpet.canvas.setup_token", 8000)
+            self._ask_token()
             return
         if self._data and time.time() - self._at < CACHE_SECONDS:
             self._report(self._data)
@@ -105,8 +105,11 @@ class CanvasBridge(QObject):
         if self._shutting_down:
             return
         if data.get("_error"):
-            if self._kind != "auto":
-                self._say("Canvas 没连上：\n" + data["_error"][:70], 7000)
+            text = data["_error"]
+            if "401" in text or "revoked" in text.lower():
+                self._ask_token("Canvas token 失效了")
+            elif self._kind != "auto":
+                self._say("Canvas 没连上：\n" + text[:70], 7000)
             return
         self._data, self._at = data, time.time()
         self._report(data)
@@ -175,17 +178,25 @@ class CanvasBridge(QObject):
         self._say(("接下来 {0}：".format(window) if window else "接下来：")
                   + "\n" + "\n".join(body) + self._tail(data), 7000)
 
+    def _ask_token(self, head="还没配 Canvas token"):
+        """引导填/更新 token：气泡里给一行可点的入口，点了直接开设置框。"""
+        self.pet.show_bubble_lines(head, [("· 点这里填写 Canvas token", {"action": "settings"})], 12000)
+
     def _say(self, text, msec=3000):
         self.pet.show_bubble(text, msec)
 
     # ---------- 详情窗口 ----------
-    def open_viewer(self, note="正在打开详情窗口…", focus=None):
+    def open_viewer(self, note="正在打开详情窗口…", focus=None, settings=False):
         """起一个独立进程跑 viewer；focus 让它打开就选中那条作业。"""
         alive = self._viewer is not None and getattr(self._viewer, "poll", lambda: 1)() is None
         if alive:                           # 已经开着就别开第二个
             self._say("详情窗口已经开着了，切过去看吧", 2500)
             return False
-        cmd = [_pythonw(), "-m", VIEWER_MODULE] + (["--focus", focus] if focus else [])
+        cmd = [_pythonw(), "-m", VIEWER_MODULE]
+        if focus:
+            cmd += ["--focus", focus]
+        if settings:
+            cmd += ["--settings"]
         try:
             self._viewer = subprocess.Popen(cmd, cwd=str(ROOT),
                                             env=dict(os.environ, PYTHONPATH=str(ROOT)),
@@ -201,6 +212,9 @@ class CanvasBridge(QObject):
     def _on_link_clicked(self, payload):
         """气泡里点了作业名 → 打开详情窗口并定位到这条。"""
         if isinstance(payload, dict):
+            if payload.get("action") == "settings":
+                self.open_viewer("在详情窗口里点 Settings 填 token", settings=True)
+                return
             title = (payload.get("title") or "").strip()
             self.open_viewer("已打开详情窗口 · " + title[:18], focus=title)
 

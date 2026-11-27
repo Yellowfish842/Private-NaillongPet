@@ -1,11 +1,12 @@
 """PetWindow —— 桌面宠物主窗口（骨架 v0）。
 
 你负责的 desktop base 的核心。其他三个模块只通过
-    - 四个信号 (sig_open_schedule / ... )
+    - 六个信号 (sig_open_schedule / ... / sig_bubble_link )
     - show_bubble(text)
 来跟它打交道，不许直接 import 它。
 
-v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单。
+v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单；
+菜单动作可被外部模块接管（menu_handler）。
 v1 要做的：把占位圆形换成奶龙的帧动画（QMovie 或自绘帧表）。
 """
 import json
@@ -121,7 +122,7 @@ class PetWindow(QWidget):
         self.bubble.follow(self.frameGeometry())
 
     def open_menu(self):
-        """弹出四个入口菜单（右键 / 双击都能调）。"""
+        """弹出功能菜单（右键 / 双击都能调）。"""
         menu = QMenu(self)
         menu.setStyleSheet(
             "QMenu{background:#fffdf5;border:1px solid #e8c96a;border-radius:8px;padding:4px;}"
