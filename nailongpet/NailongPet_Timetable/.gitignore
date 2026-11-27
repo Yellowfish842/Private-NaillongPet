@@ -25,3 +25,6 @@ data/panel_gui_check.png
 data/timetable-export.json
 data/selfcheck-export.json
 data/real_timetable.png
+
+# 本地 AI 配置（含密钥，别提交）
+data/ai_config.json
