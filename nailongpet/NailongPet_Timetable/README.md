@@ -34,7 +34,7 @@ NailongPet_Timetable/
 │  ├─ dialogs.py           课程 / 课节 / 学期 / AI 识别预览 / 长文本 五个对话框
 │  ├─ panel.py             独立面板（工具栏 + 周视图 + 信息栏 + 底栏）
 │  └─ integrate.py         接入器：把面板挂到已有 PetWindow 上
-├─ tests/                  178 个测试（数据层、抽取、AI 识别、网页解析都是无界面可跑）
+├─ tests/                  188 个测试（数据层、抽取、AI 识别、网页解析都是无界面可跑）
 ├─ tools/
 │  ├─ gui_check.py         面板像素自检：色块数量 / 位置 / 颜色 / 时间栏裁字 / 预览框作息 / 交互逐项核对
 │  ├─ integration_check.py 接入自检：真开一次桌宠，点一次「📅 课表」
@@ -275,7 +275,7 @@ API，让它读成结构化课表。
 
 | 方式 | 适合谁 | 怎么工作 |
 | --- | --- | --- |
-| **本机 westlake 命令**（推荐） | 已经装了 `westlake-survival` 的人 | 调 `westlake sis schedule --json` 拿节次；JSON 读不懂就退到 `westlake sis ical` |
+| **本机 westlake 命令**（推荐） | 已经装了 `westlake-survival` 的人 | 优先用它的 Python API `westlake_survival.sis.get_schedule()`；拿不到再退到 `westlake sis ical --out` |
 | **ICS 地址 / 文件** | 学校/工具能给出 `.ics` | 直接解析，和「从文件导入」同一条路 |
 | **网页登录** | 有普通「用户名+密码」表单的教务系统 | 找登录页里带密码框的表单，带 hidden 字段 POST，拿到课表页后解析表格 |
 | **网页文件** | 登录有验证码 / 页面是 JS 渲染 | 浏览器里另存课表页为 `.html`，选它解析（最稳的兜底） |
@@ -284,6 +284,8 @@ API，让它读成结构化课表。
 
 - **密码不落盘**。对话框里输入的密码只活在这一次抓取里；`data/campus.json` 只存来源、地址、账号、命令这些不敏感的东西。
 - 推荐走 `westlake-survival`：它把统一身份认证（IAM OAuth2）、凭据存系统钥匙串这些事都处理好了，
+  装好先跑 `westlake doctor` 体检、再跑 `westlake` 打开网页设置页填一次学号密码（这一步只能你自己做），
+  之后本模块就能直接读课表。
   本模块只是调它的命令，不碰你的密码。
 - `--web` 那条是自己实现的**通用**表单登录，能过普通用户名/密码页；
   **不支持验证码、短信二步验证、JS 渲染登录**——遇到这类就用「网页文件」。
@@ -296,7 +298,11 @@ API，让它读成结构化课表。
 命令行：
 
 ```powershell
-& $py -m timetable.campus --check                        # 体检：命令 / 登录页能不能通
+pip install westlake-survival                            # 一次性：装上才有"推荐"那条路
+westlake doctor                                          # 体检：解释器 / 依赖 / 钥匙串 / 账号 / 网络
+westlake                                                 # 打开网页设置页，自己填一次学号密码（Agent 别代填）
+
+& $py -m timetable.campus --check                        # 体检：命令 / 登录页能不能通（会转述上面 doctor 的结论）
 & $py -m timetable.campus                                # 自动挑一种，只打印预览
 & $py -m timetable.campus --ics https://…/kb.ics         # 从 ICS 地址
 & $py -m timetable.campus --from-html 课表.html           # 解析另存的网页
@@ -454,7 +460,7 @@ API，让它读成结构化课表。
 ## 自检与测试
 
 ```powershell
-& $py -m unittest discover -s tests -v      # 178 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / 网页解析 / SQLite / 服务 / 探测 / Canvas
+& $py -m unittest discover -s tests -v      # 188 个用例：周次 / ICS / 抽取 / AI 解析 / 作息 / 网页解析 / class-session 转换 / SQLite / 服务 / 探测 / Canvas
 & $py tools\gui_check.py                    # 面板像素自检
 & $py tools\integration_check.py            # 接入自检（会短暂弹出桌宠）
 & $py tools\ai_check.py                     # AI 识别自检（本机假 OpenAI 服务，不联网）

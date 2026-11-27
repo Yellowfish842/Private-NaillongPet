@@ -285,44 +285,155 @@ class IcsTests(_ServerCase):
                 campus.fetch(campus.CampusProfile(source="ics", ics_file=str(path)))
 
 
+class FakeSession:
+    """替身：只用属性，模拟 westlake_survival 的 ClassSession。"""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+def _session(title="高等数学", weekday=1, start="08:00", end="09:40",
+             raw=None, weeks=(1, 2, 3, 4), code="MATH101", teacher="王建国", room="A201"):
+    from datetime import time
+    return FakeSession(
+        title=title, course_code=code, teacher=teacher, room=room, weekday=weekday,
+        start_time=time(*[int(part) for part in start.split(":")]),
+        end_time=time(*[int(part) for part in end.split(":")]),
+        weeks=weeks, raw=raw or {},
+    )
+
+
+class ClassSessionConversionTests(unittest.TestCase):
+    def test_periods_come_from_raw(self):
+        payload = campus.payload_from_class_sessions(
+            [_session(raw={"时间": "1-2节 08:00-09:40"})])
+        self.assertEqual(len(payload["sessions"]), 1)
+        item = payload["sessions"][0]
+        self.assertEqual((item["start_period"], item["end_period"]), (1, 2))
+        self.assertNotIn("periods", payload)          # 有节次就别推作息
+
+    def test_weeks_are_formatted(self):
+        payload = campus.payload_from_class_sessions([_session(weeks=(1, 3, 5, 6, 7))])
+        self.assertEqual(payload["sessions"][0]["weeks"], "1,3,5-7周")
+
+    def test_no_weeks_means_every_week(self):
+        payload = campus.payload_from_class_sessions([_session(weeks=None)])
+        self.assertNotIn("weeks", payload["sessions"][0])
+
+    def test_time_only_derives_periods(self):
+        sessions = [_session(title="课{0}".format(index), weekday=index,
+                             start="{0:02d}:00".format(8 + index),
+                             end="{0:02d}:40".format(9 + index), weeks=None)
+                    for index in range(1, 6)]
+        payload = campus.payload_from_class_sessions(sessions)
+        self.assertEqual(len(payload["periods"]), 5)
+        self.assertTrue(any("只有时间没有节次" in str(w) for w in payload["warnings"]))
+
+    def test_rows_without_time_or_period_are_dropped(self):
+        payload = campus.payload_from_class_sessions(
+            [FakeSession(title="没时间", weekday=1, start_time=None, end_time=None,
+                         weeks=None, raw={})])
+        self.assertEqual(payload["sessions"], [])
+        self.assertTrue(payload["warnings"])
+
+
 class SurvivalTests(unittest.TestCase):
-    def test_json_from_cli(self):
-        items = [{"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2},
-                 {"course": "数据结构", "weekday": 2, "start_period": 3, "end_period": 4}]
-        output = "提示信息\n" + json.dumps({"sessions": items}, ensure_ascii=False)
-        with mock.patch.object(campus, "_run",
-                               return_value=(0, output, "")):
-            result = campus.fetch_survival(campus.CampusProfile(command="westlake"))
+    def test_python_api_is_used_first(self):
+        sessions = [_session(), _session(weekday=3),
+                    _session(title="数据结构", weekday=2, code="CS201",
+                             raw={"时间": "3-4节 10:00-11:40"})]
+        with mock.patch.object(campus, "survival_sessions", return_value=sessions), \
+                mock.patch.object(campus, "find_survival_command", return_value=""):
+            result = campus.fetch_survival()
         self.assertTrue(result.ok)
-        self.assertEqual(len(result.payload["sessions"]), 2)
-        self.assertIn("westlake sis schedule", result.source)
+        self.assertEqual(len(result.payload["sessions"]), 3)
+        self.assertEqual(result.source, "westlake_survival")
+        self.assertEqual(len(result.payload["courses"]), 2)
 
-    def test_falls_back_to_ics(self):
-        with mock.patch.object(campus, "_run",
-                               side_effect=[(0, "not json", ""), (0, ICS_TEXT, "")]):
-            result = campus.fetch_survival(campus.CampusProfile(command="westlake"))
+    def test_empty_python_api_falls_back_to_ical(self):
+        with mock.patch.object(campus, "survival_sessions", return_value=[]), \
+                mock.patch.object(campus, "_survival_ical", return_value=ICS_TEXT):
+            result = campus.fetch_survival()
         self.assertTrue(result.ics_text)
-        self.assertIn("改用 ICS", " ".join(result.notes))
+        self.assertIn("改用 CLI 导出的 ICS", " ".join(result.notes))
 
-    def test_missing_command_message(self):
-        with mock.patch.object(campus, "find_survival_command", return_value=""):
+    def test_credentials_error_is_passed_through(self):
+        error = campus.CampusError("westlake_survival 取课表失败：未配置校园账号")
+        with mock.patch.object(campus, "survival_sessions", side_effect=error):
             with self.assertRaises(campus.CampusError) as ctx:
-                campus.fetch_survival(campus.CampusProfile())
+                campus.fetch_survival()
+        self.assertIn("未配置", str(ctx.exception))
+
+    def test_nothing_installed_message(self):
+        with mock.patch.object(campus, "survival_sessions", return_value=None), \
+                mock.patch.object(campus, "find_survival_command", return_value=""):
+            with self.assertRaises(campus.CampusError) as ctx:
+                campus.fetch_survival()
         self.assertIn("pip install westlake-survival", str(ctx.exception))
 
-    def test_command_failure_is_reported(self):
-        with mock.patch.object(campus, "_run", return_value=(2, "", "VPN 没连上")):
+    def test_ical_command_failure_is_reported(self):
+        with mock.patch.object(campus, "survival_sessions", return_value=None), \
+                mock.patch.object(campus, "find_survival_command", return_value="westlake"), \
+                mock.patch.object(campus, "_run", return_value=(2, "", "VPN 没连上")):
             with self.assertRaises(campus.CampusError) as ctx:
-                campus.fetch_survival(campus.CampusProfile(command="westlake"))
+                campus.fetch_survival()
         self.assertIn("VPN 没连上", str(ctx.exception))
 
     def test_auto_prefers_survival(self):
         with mock.patch.object(campus, "find_survival_command", return_value="westlake"), \
                 mock.patch.object(campus, "fetch_survival",
-                                  return_value=campus.CampusResult(source="fake",
-                                                                   payload={"sessions": [1]})):
+                                  return_value=campus.CampusResult(
+                                      source="fake", payload={"sessions": [1]})):
             result = campus.fetch(campus.CampusProfile())
         self.assertEqual(result.source, "fake")
+
+
+class DoctorTests(unittest.TestCase):
+    DOCTOR = {
+        "ok": True,
+        "checks": [
+            {"key": "python", "name": "解释器", "status": "ok", "detail": "3.13.17"},
+            {"key": "credentials", "name": "校园账号", "status": "warn",
+             "detail": "未配置", "fix": "运行 westlake 打开设置页填一次"},
+        ],
+    }
+
+    def test_marks_and_fix_hint(self):
+        with mock.patch.object(campus, "_run",
+                               return_value=(0, json.dumps(self.DOCTOR), "")):
+            lines = campus._doctor_lines("westlake")
+        self.assertTrue(any(line.startswith("✓ 解释器") for line in lines))
+        self.assertTrue(any(line.startswith("! 校园账号") for line in lines))
+        self.assertTrue(any("运行 westlake" in line for line in lines))
+
+    def test_broken_doctor_output(self):
+        with mock.patch.object(campus, "_run", return_value=(1, "not json", "boom")):
+            lines = campus._doctor_lines("westlake")
+        self.assertTrue(any("没给出结构化结果" in line for line in lines))
+
+
+class CheckTests(unittest.TestCase):
+    def test_missing_package_and_command(self):
+        with mock.patch.object(campus, "_survival_available", return_value=False), \
+                mock.patch.object(campus, "find_survival_command", return_value=""):
+            lines = campus.check(campus.CampusProfile())
+        self.assertTrue(any("pip install westlake-survival" in line for line in lines))
+        self.assertTrue(any("VPN" in line for line in lines))
+
+    def test_check_runs_doctor_when_command_present(self):
+        with mock.patch.object(campus, "_survival_available", return_value=True), \
+                mock.patch.object(campus, "find_survival_command", return_value="westlake"), \
+                mock.patch.object(campus, "_doctor_lines", return_value=["✓ 假 doctor"]):
+            lines = campus.check(campus.CampusProfile())
+        self.assertIn("✓ 假 doctor", lines)
+
+    def test_check_flags_shibboleth_login_page(self):
+        with mock.patch.object(campus, "_survival_available", return_value=True), \
+                mock.patch.object(campus, "find_survival_command", return_value=""), \
+                mock.patch.object(campus, "_request",
+                                  return_value=(200, "<html>欢迎</html>", "https://idp/")):
+            lines = campus.check(campus.CampusProfile(login_url="https://idp/"))
+        self.assertTrue(any("Shibboleth" in line for line in lines))
 
 
 class HtmlFileTests(unittest.TestCase):
@@ -357,14 +468,6 @@ class ApplyTests(unittest.TestCase):
             applied = campus.apply(service, result)
             self.assertTrue(applied.ok, applied.message)
             self.assertGreaterEqual(len(service.board().sessions), 2)
-
-
-class CheckTests(unittest.TestCase):
-    def test_check_without_command(self):
-        with mock.patch.object(campus, "find_survival_command", return_value=""):
-            lines = campus.check(campus.CampusProfile())
-        self.assertTrue(any("pip install westlake-survival" in line for line in lines))
-        self.assertTrue(any("VPN" in line for line in lines))
 
 
 class ProfileTests(unittest.TestCase):

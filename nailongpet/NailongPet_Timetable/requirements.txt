@@ -24,3 +24,10 @@ PyQtWebEngine>=5.15,<5.16
 #
 # AI 识别用的 HTTP 客户端优先用 requests（项目里已经装了），
 # 没有 requests 会自动退回标准库 urllib，所以 requests 也不算硬依赖。
+
+# ---- 可选：从 i西湖 / 教务系统直接抓课表（timetable/campus.py）----
+# 装上之后，面板「导入 → 从 i西湖抓取课表…」会优先用它的 Python API 取课表；
+# 统一身份认证、凭据存系统钥匙串都交给它，本包不碰你的密码。
+# 不装也能用：ICS 地址、网页另存解析这两条路不需要它。
+# 装好后：westlake doctor 体检 → 运行 westlake 打开网页设置页填一次学号密码。
+# westlake-survival>=2026.10.29

@@ -7,8 +7,9 @@
    这些坑社区工具 `westlake-survival` 已经踩过一遍了（凭据存系统钥匙串）。
    装了它，本模块直接调它的 CLI，不碰你的密码：
 
-       westlake sis schedule --json     # 节次列表
-       westlake sis ical                # 课表 .ics
+       westlake sis ical --out kb.ics   # 课表 .ics（CLI 只有这一个导出）
+   本模块优先用它的 Python API：westlake_survival.sis.get_schedule()，
+   拿不到再退回 CLI 导出的 .ics。
 
    注意：SIS / AMS 只在**校园网或学校 VPN** 内可达。
 
@@ -508,57 +509,135 @@ def payload_from_items(items: list, term: dict | None = None,
     return payload
 
 
-def fetch_survival(profile: CampusProfile | None = None) -> CampusResult:
-    """走本机 westlake 命令：先要 JSON，拿不到再要 ICS。"""
-    profile = profile or CampusProfile()
+def survival_sessions():
+    """用 westlake_survival 的 Python API 拿课表节次；没装就返回 None。
+
+    这是最靠谱的一条：``get_schedule()`` 已经把 SIS 的表格解析成
+    ``ClassSession(title/course_code/teacher/room/weekday/start_time/end_time/weeks)``，
+    我们只做"翻译"，不重复解析网页。
+    """
+    try:
+        from westlake_survival.sis import get_schedule
+    except Exception:                    # noqa: BLE001 - 没装 / 装坏了都算没有
+        return None
+    try:
+        sessions = get_schedule()
+    except Exception as exc:             # noqa: BLE001 - 没配账号、不在校园网都走这里
+        raise CampusError(
+            "westlake_survival 取课表失败：{0}\n"
+            "多半是这两件事之一：\n"
+            "  · 还没配账号：在校园网 / VPN 里跑一次 westlake（打开设置页填学号密码），"
+            "或 westlake setup --terminal\n"
+            "  · 不在校园网且没连 VPN：先连 vpn.westlake.edu.cn，再用 westlake vpn status 确认"
+            .format(str(exc).strip() or type(exc).__name__)
+        ) from exc
+    return list(sessions or [])
+
+
+def _hhmm(value) -> str:
+    """datetime.time / "08:20:00" / "08:20" → "08:20"。"""
+    if value is None:
+        return ""
+    return _time_text(value) or _time_text(str(value))
+
+
+def _slot_from_raw(raw) -> tuple[int, int] | None:
+    """westlake 的 raw 里有原始字段（常见是「时间」那一列），能抠出节次就用节次。"""
+    if not isinstance(raw, dict):
+        return None
+    from . import htmlgrade              # 只借它的节次正则
+
+    for value in raw.values():
+        if not isinstance(value, str):
+            continue
+        slot = htmlgrade._periods_of(value)
+        if slot is not None:
+            return slot
+    return None
+
+
+def payload_from_class_sessions(sessions) -> dict:
+    """``ClassSession`` 列表 → 课表 payload。"""
+    from . import weeks as wk
+
+    items: list[dict] = []
+    for session in sessions or []:
+        title = str(getattr(session, "title", "") or "").strip()
+        if not title:
+            continue
+        weekday = _weekday_of(getattr(session, "weekday", None))
+        if weekday is None:
+            continue
+        start, end = _hhmm(getattr(session, "start_time", None)), _hhmm(getattr(session, "end_time", None))
+        item = {
+            "course": title,
+            "code": str(getattr(session, "course_code", "") or "").strip(),
+            "teacher": str(getattr(session, "teacher", "") or "").strip(),
+            "location": str(getattr(session, "room", "") or "").strip(),
+            "weekday": weekday,
+        }
+        if start:
+            item["start"], item["end"] = start, end or start
+        weeks = getattr(session, "weeks", None)
+        if weeks:
+            try:
+                item["weeks"] = wk.format_weeks(weeks)
+            except Exception:            # noqa: BLE001 - 周次写不出来就别写
+                pass
+        slot = _slot_from_raw(getattr(session, "raw", None))
+        if slot is not None:
+            item["start_period"], item["end_period"] = slot
+        if "start_period" not in item and "start" not in item:
+            continue                     # 时间和节次都没有，这行没法排
+        items.append(item)
+    if not items:
+        return {"version": 1, "term": {}, "courses": [], "sessions": [],
+                "warnings": ["westlake 返回了课表，但里面没有能用的节次（时间和节次都空）"]}
+    return payload_from_items(items)
+
+
+def _survival_ical(profile: CampusProfile) -> str:
+    """退路：让 CLI 导出一份 .ics，再交给 ICS 解析。"""
     command = find_survival_command(profile)
     if not command:
         raise CampusError(
-            "没找到 westlake 命令。装一下：pip install westlake-survival\n"
-            "装完先在校园网 / VPN 里跑一次 westlake sis schedule 确认能用。"
+            "没找到 westlake 命令，也没有可用的 Python API。装一下：pip install westlake-survival\n"
+            "装完在校园网 / VPN 里跑一次 westlake sis ical 确认能导出。"
         )
-    notes = ["命令：{0}".format(command)]
+    with tempfile.TemporaryDirectory(prefix="westlake-ical-") as folder:
+        target = Path(folder) / "schedule.ics"
+        code, out, err = _run([command, "sis", "ical", "--out", str(target)],
+                              timeout=CLI_TIMEOUT)
+        if target.is_file():
+            text = target.read_text(encoding="utf-8", errors="replace")
+            if "BEGIN:VCALENDAR" in text.upper():
+                return text
+        message = ((err or out).strip().splitlines() or ["没有输出"])[-1]
+        raise CampusError("westlake sis ical 失败（退出码 {0}）：{1}".format(code, message))
 
-    code, out, err = _run([command, "sis", "schedule", "--json"], timeout=CLI_TIMEOUT)
-    if code != 0 and not out.strip():
-        message = (err or out).strip().splitlines()
-        raise CampusError("westlake sis schedule 失败（退出码 {0}）：{1}".format(
-            code, message[-1] if message else "没有输出"))
 
-    data = _json_from_output(out)
-    items = None
-    if isinstance(data, dict):
-        for key in ("sessions", "schedule", "items", "classes", "data", "rows"):
-            if isinstance(data.get(key), list):
-                items = data[key]
-                break
-        if items is None and isinstance(data.get("data"), dict):
-            inner = data["data"]
-            for key in ("sessions", "schedule", "items", "classes", "rows"):
-                if isinstance(inner.get(key), list):
-                    items = inner[key]
-                    break
-    elif isinstance(data, list):
-        items = data
+def fetch_survival(profile: CampusProfile | None = None) -> CampusResult:
+    """走 westlake_survival：优先 Python API，其次 CLI 导出的 ICS。
 
-    if items:
-        payload = payload_from_items(items)
+    注意：``sis schedule`` **没有 --json**（装好后 --help 只列出 --help 本身），
+    所以别照着文档猜参数——要么用 Python API，要么让它导出 .ics。
+    """
+    profile = profile or CampusProfile()
+    notes: list[str] = []
+
+    sessions = survival_sessions()
+    if sessions is not None:
+        payload = payload_from_class_sessions(sessions)
         if payload.get("sessions"):
-            return CampusResult(source="westlake sis schedule --json",
-                                payload=payload, notes=notes)
+            notes.append("来源：westlake_survival 的 get_schedule()")
+            if find_survival_command(profile):
+                notes.append("命令：{0}".format(find_survival_command(profile)))
+            return CampusResult(source="westlake_survival", payload=payload, notes=notes)
+        notes.append("Python API 返回了 {0} 条，但都没法排进课表".format(len(sessions)))
 
-    # JSON 没解析出来：退到 ICS
-    code, out, err = _run([command, "sis", "ical"], timeout=CLI_TIMEOUT)
-    text = (out or "").strip()
-    if code == 0 and "BEGIN:VCALENDAR" in text.upper():
-        notes.append("JSON 没读懂，改用 ICS")
-        return CampusResult(source="westlake sis ical", ics_text=text, notes=notes)
-
-    raise CampusError(
-        "westlake 命令没给出可用的课表。\n"
-        "stdout 前 200 字：{0}\nstderr 前 200 字：{1}".format(out.strip()[:200],
-                                                              err.strip()[:200])
-    )
+    text = _survival_ical(profile)
+    notes.append("改用 CLI 导出的 ICS")
+    return CampusResult(source="westlake sis ical", ics_text=text, notes=notes)
 
 
 # ----------------------------------------------------------------------
@@ -783,7 +862,7 @@ def fetch(profile: CampusProfile | None = None, dump: Path | None = None) -> Cam
             source = "html"
         elif profile.ics_url or profile.ics_file:
             source = "ics"
-        elif find_survival_command(profile):
+        elif _survival_available() or find_survival_command(profile):
             source = "survival"
         elif profile.username and profile.password:
             source = "web"
@@ -826,25 +905,61 @@ def apply(service, result: CampusResult, origin: Path | str = "") -> object:
 # ----------------------------------------------------------------------
 # 体检
 # ----------------------------------------------------------------------
+def _survival_available() -> bool:
+    """装没装 westlake_survival（只看能不能 import，不触发取数）。"""
+    try:
+        import westlake_survival  # noqa: F401
+    except Exception:                       # noqa: BLE001
+        return False
+    return True
+
+
+def _doctor_lines(command: str) -> list[str]:
+    """把 ``westlake doctor --json`` 的结论翻成几行人话。"""
+    try:
+        code, out, err = _run([command, "doctor", "--json"], timeout=90)
+    except CampusError as exc:
+        return ["✗ westlake doctor 跑不起来：{0}".format(exc)]
+    data = _json_from_output(out)
+    if not isinstance(data, dict) or not data.get("checks"):
+        message = ((err or out).strip().splitlines() or ["没有输出"])[-1]
+        return ["✗ westlake doctor 没给出结构化结果（退出码 {0}）：{1}".format(code, message)]
+
+    marks = {"ok": "✓", "warn": "!", "fail": "✗", "error": "✗"}
+    lines: list[str] = []
+    for check in data.get("checks") or []:
+        if not isinstance(check, dict):
+            continue
+        name = str(check.get("name") or check.get("key") or "?")
+        status = str(check.get("status") or "").lower()
+        detail = str(check.get("detail") or "").strip()
+        fix = str(check.get("fix") or "").strip()
+        line = "{0} {1}：{2}".format(marks.get(status, "·"), name, detail)
+        lines.append(line)
+        if fix and status in ("warn", "fail", "error"):
+            lines.append("    → " + fix)
+    return lines
+
+
 def check(profile: CampusProfile | None = None) -> list[str]:
-    """把"为什么抓不到"拆成几条能自己核对的话。"""
+    """体检：装没装、配没配账号、网络通不通、能不能解析。
+
+    只做"能自己核对"的事，不承诺一定成功（校园网 / VPN 我这边替不了）。
+    """
     profile = profile or CampusProfile()
     lines: list[str] = []
+
+    if _survival_available():
+        lines.append("✓ 装了 westlake_survival（优先用它的 Python API 取课表）")
+    else:
+        lines.append("· 没装 westlake_survival（pip install westlake-survival 后可用）")
+
     command = find_survival_command(profile)
     if command:
         lines.append("✓ 找到 westlake 命令：{0}".format(command))
-        try:
-            code, out, err = _run([command, "sis", "schedule", "--json"], timeout=30)
-            tail = (err or out).strip().splitlines()
-            if code == 0:
-                lines.append("✓ westlake sis schedule 能跑（退出码 0）")
-            else:
-                lines.append("✗ westlake sis schedule 退出码 {0}：{1}".format(
-                    code, tail[-1] if tail else ""))
-        except CampusError as exc:
-            lines.append("✗ {0}".format(exc))
+        lines.extend(_doctor_lines(command))
     else:
-        lines.append("· 没找到 westlake 命令（pip install westlake-survival 后可用）")
+        lines.append("· 没找到 westlake 命令（不影响 Python API；只是少了一条 CLI 退路）")
 
     # 只在用户真填了地址时才联网探测：默认值不主动去打，免得离线时卡住
     for url, label in ((profile.login_url, "登录页"), (profile.schedule_url, "课表页")):
@@ -861,6 +976,7 @@ def check(profile: CampusProfile | None = None) -> list[str]:
                     "请用 westlake-survival，或者用「网页文件」把课表页另存后解析")
         except CampusError as exc:
             lines.append("✗ {0} 打不开：{1}".format(label, exc))
+
     if not profile.login_url:
         lines.append("· 没填登录页，跳过探测（西湖默认是 {0}，不用填也能用）".format(
             DEFAULT_LOGIN_URL))
