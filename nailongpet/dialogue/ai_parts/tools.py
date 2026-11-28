@@ -243,6 +243,19 @@ def tool_definitions():
     return [t["definition"] for t in TOOLS.values()]
 
 
+# ---------------------------------------------------------------------------
+# 本地工具集（2026-11-28，四个梯队）：资料库检索 / 课表 / 时间 / 天气 /
+# 计算器 / Python 沙箱 / 词典 / 百科 / 长期记忆。定义与执行体在
+# local_tools.py，这里合并进注册表——payload 组装与分发逻辑不变，
+# test_tool_registry 的「定义与执行体一一对应」自检自动覆盖新工具。
+# ---------------------------------------------------------------------------
+try:
+    from .local_tools import LOCAL_TOOLS
+except ImportError:          # 被当成普通脚本运行
+    from ai_parts.local_tools import LOCAL_TOOLS
+TOOLS.update(LOCAL_TOOLS)
+
+
 # 兼容别名：外部/老测试仍按这两个名字引用（web_search 在前，顺序即旧约定）
 WEB_SEARCH_TOOLS = [TOOLS["web_search"]["definition"]]
 READ_WEBPAGE_TOOLS = [TOOLS["read_webpage"]["definition"]]

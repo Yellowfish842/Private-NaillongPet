@@ -1,0 +1,932 @@
+"""本地工具集（四个梯队）：定义 + 执行体，注册表合并进 ai_parts/tools.py。
+
+第一梯队（项目现成数据，接上就用）
+    search_materials  资料库检索（NailongPet_Materials 的 SQLite + 关键词打分）
+    get_schedule      课表查询（NailongPet_Timetable 的 Service/Board）
+第二梯队（环境感知）
+    get_current_time  当前日期时间（模型自己不知道今天是几号星期几）
+    get_weather       天气（Open-Meteo，免费无密钥）
+第三梯队（严谨与知识）
+    calculator        AST 白名单求值的精确计算器（杜绝口算错误）
+    run_python        隔离子进程执行 Python 代码（计算/日期推算/文本处理）
+    dict_lookup       英文词典（FreeDictionary API，免费）
+    wiki_summary      百科摘要（Wikipedia REST；大陆网络可能不可达，
+                      失败时自动建议模型改用 web_search）
+第四梯队（长期个性化）
+    remember / recall 长期记忆（config_dir/memory.db，SQLite kv）
+
+服务注入：app.py 启动时 set_services() 注入主界面用的同一批实例
+（同一份数据、同一套备份策略）；未注入（如 python -m nailongpet.dialogue
+独立运行）时懒加载默认实例。拿不到服务一律返回人话降级文案——
+工具永不抛异常，与 tools.py 注册表的约定一致。
+"""
+import ast
+import math
+import re
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from urllib.parse import quote
+
+try:
+    import requests
+except ImportError:          # 缺库时推迟到调用时报人话错误
+    requests = None
+
+WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+# ---------------------------------------------------------------------------
+# 服务注入与懒加载
+# ---------------------------------------------------------------------------
+
+_UNSET = object()
+_injected = {"materials": _UNSET, "timetable": _UNSET}
+
+
+def set_services(materials, timetable):
+    """app.py 启动时注入运行中的服务实例（可为 None 表示模块没加载）。"""
+    _injected["materials"] = materials
+    _injected["timetable"] = timetable
+
+
+def reset_services():
+    """恢复懒加载模式（测试 / 独立脚本用）。"""
+    _injected["materials"] = _UNSET
+    _injected["timetable"] = _UNSET
+
+
+def get_materials_service():
+    """资料库服务；拿不到返回 None（调用方给降级文案）。"""
+    if _injected["materials"] is _UNSET:
+        try:
+            from ...NailongPet_Materials.materials.api import get_service
+            _injected["materials"] = get_service()
+        except Exception:
+            _injected["materials"] = None
+    return _injected["materials"]
+
+
+def get_timetable_service():
+    """课表服务；拿不到返回 None。懒加载时禁用演示数据（不悄悄写库）。"""
+    if _injected["timetable"] is _UNSET:
+        try:
+            from ...NailongPet_Timetable.timetable.service import TimetableService
+            _injected["timetable"] = TimetableService(allow_demo=False)
+        except Exception:
+            _injected["timetable"] = None
+    return _injected["timetable"]
+
+
+# ---------------------------------------------------------------------------
+# 第一梯队：资料库检索 / 课表
+# ---------------------------------------------------------------------------
+
+def _tool_search_materials(args, config):
+    """search_materials 执行体：查用户上传的课件资料。"""
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return None
+    svc = get_materials_service()
+    if svc is None:
+        return "资料库模块没有加载，无法检索。请凭已有知识回答。"
+    try:
+        hits = svc.search_hits(query, limit=5)
+    except Exception as e:
+        return "资料库检索失败（%s）。请凭已有知识回答。" % e
+    if not hits:
+        return ("资料库里没有找到与「%s」相关的资料。可以换更核心的关键词"
+                "再试一次，或凭已有知识回答并注明出处不是课件。" % query)
+    lines = ["【资料库检索结果 · %s】" % query]
+    for i, hit in enumerate(hits, 1):
+        lines.append("%d. 《%s》（%s）" % (i, hit.get("title", ""),
+                                          hit.get("course", "")))
+        snippet = re.sub(r"\s+", " ", str(hit.get("snippet") or "")).strip()
+        if snippet:
+            lines.append("   %s" % snippet[:500])
+        path = str(hit.get("path") or "")
+        if path:
+            lines.append("   文件：%s" % path)
+    lines.append("（以上是用户自己的课件资料摘录，回答时优先依据这些内容，"
+                 "引用时注明出自《标题》；资料没覆盖的部分再凭已有知识补充。）")
+    return "\n".join(lines)
+
+
+def _parse_schedule_day(raw):
+    """date 参数：today / tomorrow / YYYY-MM-DD；无效返回 None。"""
+    text = str(raw or "").strip().lower()
+    if text in ("", "today", "今天"):
+        return date.today()
+    if text in ("tomorrow", "明天"):
+        return date.today() + timedelta(days=1)
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _schedule_line(board, session):
+    """一节课压成一行：08:00-09:40（第1-2节）课程名 @地点（教师：X）。"""
+    teacher = str(session.teacher or "").strip()
+    if not teacher:
+        course = board.course_of(session)
+        teacher = str(getattr(course, "teacher", "") or "") if course else ""
+    line = "%s（%s）%s" % (board.period_text(session),
+                           board.period_label(session),
+                           board.course_name(session))
+    location = str(session.location or "").strip()
+    if location:
+        line += " @%s" % location
+    if teacher:
+        line += "（教师：%s）" % teacher
+    return line
+
+
+def _week_text(board, week):
+    """周次描述：label 是日期区间时补上「第 X 周」，避免只见区间不见周数。"""
+    label = str(board.week_label(week) or "").strip()
+    if "第" in label and "周" in label:
+        return label
+    return "第 %d 周（%s）" % (week, label) if label else "第 %d 周" % week
+
+
+def _format_schedule_day(board, day):
+    week = board.current_week(day)
+    sessions = board.sessions_of_day(day)
+    lines = ["【课表 · %s（%s，%s）】" % (
+        day.isoformat(), WEEKDAY_NAMES[day.isoweekday() - 1],
+        _week_text(board, week))]
+    if not sessions:
+        lines.append("这一天没有安排课程。")
+    for s in sessions:
+        lines.append(_schedule_line(board, s))
+    if day == date.today():
+        upcoming = board.next_class(datetime.now())
+        if upcoming is not None:
+            session, moment = upcoming
+            lines.append("下一节课：%s %s %s" % (
+                moment.strftime("%m-%d %H:%M"), board.course_name(session),
+                board.period_text(session)))
+        elif sessions:
+            lines.append("今天的课都上完了。")
+    return "\n".join(lines)
+
+
+def _format_schedule_week(board, week):
+    total = board.total_weeks()
+    if week < 1 or week > total:
+        return "第 %d 周超出学期范围（共 %d 周）。" % (week, total)
+    dates = board.week_dates(week)
+    day_map = board.day_map(week)
+    lines = ["【课表 · %s（%s ~ %s）】" % (
+        _week_text(board, week), dates[0].isoformat(), dates[-1].isoformat())]
+    for weekday in range(1, 8):
+        sessions = day_map.get(weekday) or []
+        if not sessions:
+            continue
+        lines.append("%s（%s）：" % (WEEKDAY_NAMES[weekday - 1],
+                                     dates[weekday - 1].isoformat()))
+        for s in sessions:
+            lines.append("  " + _schedule_line(board, s))
+    if len(lines) == 1:
+        lines.append("这一周没有安排课程。")
+    return "\n".join(lines)
+
+
+def _tool_get_schedule(args, config):
+    """get_schedule 执行体：按天或按周查课表。"""
+    svc = get_timetable_service()
+    if svc is None:
+        return "课表模块没有加载，无法查询。请告诉用户暂时查不到课表。"
+    try:
+        board = svc.board()
+    except Exception as e:
+        return "课表读取失败（%s）。" % e
+    week_arg = args.get("week")
+    if week_arg is not None and not str(args.get("date") or "").strip():
+        try:
+            week = int(week_arg)
+        except (TypeError, ValueError):
+            return "week 参数无效（给 1~%d 的整数）。" % board.total_weeks()
+        return _format_schedule_week(board, week)
+    day = _parse_schedule_day(args.get("date"))
+    if day is None:
+        return ("date 参数无效：用 today、tomorrow 或 YYYY-MM-DD；"
+                "查整周用 week 参数（第几周）。")
+    try:
+        return _format_schedule_day(board, day)
+    except Exception as e:
+        return "课表整理失败（%s）。" % e
+
+
+# ---------------------------------------------------------------------------
+# 第二梯队：时间 / 天气
+# ---------------------------------------------------------------------------
+
+def _tool_get_current_time(args, config):
+    """get_current_time 执行体：报当前日期、星期、时间。"""
+    now = datetime.now()
+    lines = ["现在是 %s %s %s。" % (
+        now.strftime("%Y年%m月%d日"),
+        WEEKDAY_NAMES[now.isoweekday() - 1],
+        now.strftime("%H:%M"))]
+    try:
+        svc = get_timetable_service()
+        if svc is not None:
+            board = svc.board()
+            term_name = str(getattr(board.term, "name", "") or "").strip()
+            prefix = ("%s " % term_name) if term_name else ""
+            week = board.current_week(now.date())
+            lines.append("教学周：%s%s，今天是%s。" % (
+                prefix, _week_text(board, week),
+                WEEKDAY_NAMES[now.isoweekday() - 1]))
+    except Exception:
+        pass                       # 课表不可用不影响报时间
+    lines.append("回答「今天/明天/这几天」类问题时以此为准。")
+    return "\n".join(lines)
+
+
+# WMO 天气码 → 中文（覆盖常用段）
+_WMO_CODES = {
+    0: "晴", 1: "基本晴", 2: "局部多云", 3: "阴",
+    45: "有雾", 48: "雾凇",
+    51: "轻毛毛雨", 53: "毛毛雨", 55: "浓毛毛雨",
+    56: "冻毛毛雨", 57: "冻毛毛雨",
+    61: "小雨", 63: "中雨", 65: "大雨", 66: "冻雨", 67: "冻雨",
+    71: "小雪", 73: "中雪", 75: "大雪", 77: "雪粒",
+    80: "阵雨", 81: "阵雨", 82: "强阵雨", 85: "阵雪", 86: "阵雪",
+    95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "雷阵雨伴冰雹",
+}
+
+
+def _wmo_text(code):
+    try:
+        return _WMO_CODES.get(int(code), "天气码 %s" % code)
+    except (TypeError, ValueError):
+        return ""
+
+
+def _tool_get_weather(args, config):
+    """get_weather 执行体：Open-Meteo 地理编码 + 当前/今明两天预报。"""
+    if requests is None:
+        return "缺少 requests 库，天气查询不可用。请凭已有知识回答并注明。"
+    location = (str(args.get("location") or "").strip()
+                or str(config.get("weather_location") or "杭州"))
+    try:
+        geo = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": location, "count": 1, "language": "zh",
+                    "format": "json"},
+            timeout=(5, 8)).json()
+    except Exception as e:
+        return ("天气查询失败（%s）。涉及具体天气的问题可改用 web_search "
+                "搜索「%s 天气」。" % (e, location))
+    results = (geo or {}).get("results") or []
+    if not results:
+        return ("没有找到城市「%s」，换更标准的城市名再试一次；"
+                "也可以用 web_search 搜索。" % location)
+    spot = results[0]
+    name = spot.get("name") or location
+    try:
+        data = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": spot.get("latitude"),
+                "longitude": spot.get("longitude"),
+                "current": "temperature_2m,apparent_temperature,"
+                           "relative_humidity_2m,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_max,"
+                         "temperature_2m_min,precipitation_probability_max",
+                "timezone": "auto", "forecast_days": 2,
+            },
+            timeout=(5, 8)).json()
+    except Exception as e:
+        return ("天气查询失败（%s）。涉及具体天气的问题可改用 web_search "
+                "搜索「%s 天气」。" % (e, name))
+    try:
+        current = data["current"]
+        daily = data["daily"]
+        now_text = "%s，%.1f°C（体感 %.1f°C），湿度 %s%%，风速 %.0f km/h" % (
+            _wmo_text(current.get("weather_code")),
+            float(current.get("temperature_2m")),
+            float(current.get("apparent_temperature")),
+            current.get("relative_humidity_2m"),
+            float(current.get("wind_speed_10m") or 0))
+        lines = ["【%s天气】现在：%s" % (name, now_text)]
+        labels = ("今天", "明天")
+        for i in range(min(2, len(daily.get("time") or []))):
+            lines.append("%s（%s）：%.0f~%.0f°C，%s，降水概率 %s%%" % (
+                labels[i], daily["time"][i],
+                float(daily["temperature_2m_min"][i]),
+                float(daily["temperature_2m_max"][i]),
+                _wmo_text(daily["weather_code"][i]),
+                daily.get("precipitation_probability_max", [""] * 2)[i]))
+        return "\n".join(lines)
+    except (KeyError, TypeError, ValueError, IndexError) as e:
+        return ("天气数据解析失败（%s）。可改用 web_search 搜「%s 天气」。"
+                % (e, name))
+
+
+# ---------------------------------------------------------------------------
+# 第三梯队：计算 / Python / 词典 / 百科
+# ---------------------------------------------------------------------------
+
+_CALC_FUNCS = {
+    "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "asin": math.asin, "acos": math.acos, "atan": math.atan,
+    "log": math.log, "log2": math.log2, "log10": math.log10,
+    "exp": math.exp, "abs": abs, "round": round,
+    "floor": math.floor, "ceil": math.ceil,
+    "factorial": math.factorial, "gcd": math.gcd,
+    "degrees": math.degrees, "radians": math.radians,
+    "pow": pow, "min": min, "max": max, "sum": sum,
+}
+_CALC_NAMES = {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf}
+
+
+def _calc_node(node):
+    """AST 白名单求值：数字 / 四则与乘方 / 指定函数 / 常量，其余全拒。"""
+    if isinstance(node, ast.Expression):
+        return _calc_node(node.body)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) \
+                and not isinstance(node.value, bool):
+            return node.value
+        raise ValueError("只支持数字")
+    if isinstance(node, ast.Name):
+        if node.id in _CALC_NAMES:
+            return _CALC_NAMES[node.id]
+        raise ValueError("不认识的符号「%s」" % node.id)
+    if isinstance(node, ast.UnaryOp):
+        value = _calc_node(node.operand)
+        if isinstance(node.op, ast.UAdd):
+            return +value
+        if isinstance(node.op, ast.USub):
+            return -value
+        raise ValueError("不支持的一元运算")
+    if isinstance(node, ast.BinOp):
+        left, right = _calc_node(node.left), _calc_node(node.right)
+        op = type(node.op)
+        if op is ast.Add:
+            return left + right
+        if op is ast.Sub:
+            return left - right
+        if op is ast.Mult:
+            return left * right
+        if op is ast.Div:
+            return left / right
+        if op is ast.FloorDiv:
+            return left // right
+        if op is ast.Mod:
+            return left % right
+        if op is ast.Pow:
+            if isinstance(left, int) and isinstance(right, int) and right != 0 \
+                    and abs(right) * math.log10(max(abs(left), 2)) > 10000:
+                raise ValueError("数值过大")
+            return left ** right
+        raise ValueError("不支持的运算符")
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) \
+                or node.func.id not in _CALC_FUNCS:
+            raise ValueError("不支持的函数")
+        if node.keywords:
+            raise ValueError("不支持关键字参数")
+        operands = [_calc_node(arg) for arg in node.args]
+        if node.func.id == "factorial" and operands \
+                and isinstance(operands[0], int) and operands[0] > 10000:
+            raise ValueError("数值过大")
+        return _CALC_FUNCS[node.func.id](*operands)
+    raise ValueError("不支持的表达式")
+
+
+def _tool_calculator(args, config):
+    """calculator 执行体：精确算术，模型不许心算。"""
+    raw = str(args.get("expression") or "").strip()
+    if not raw:
+        return None
+    expr = raw.replace("×", "*").replace("÷", "/").replace("^", "**")
+    try:
+        value = _calc_node(ast.parse(expr, mode="eval"))
+    except (ValueError, ZeroDivisionError, OverflowError, SyntaxError) as e:
+        return ("表达式「%s」无法计算（%s）。请用 Python 语法改写"
+                "（乘方 **、开方 sqrt()、对数 log()）后重试。" % (raw, e))
+    if isinstance(value, complex):
+        return "「%s」= %s（复数）" % (raw, value)
+    if isinstance(value, float):
+        if value.is_integer() and abs(value) < 1e15:
+            value = int(value)
+        else:
+            value = round(value, 10)
+    return "「%s」= %s" % (raw, value)
+
+
+_PY_TIMEOUT_S = 15          # 子进程执行上限（秒）
+_PY_OUTPUT_CHARS = 3000     # 回传给模型的输出上限（字符）
+
+
+def _tool_run_python(args, config):
+    """run_python 执行体：隔离子进程跑代码，回传 stdout/stderr。"""
+    code = str(args.get("code") or "").strip()
+    if not code:
+        return None
+    import subprocess
+    import sys
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", "-c", code],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL,
+            timeout=_PY_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return ("代码执行超过 %d 秒被终止。请简化计算，纯算术改用 "
+                "calculator 工具。" % _PY_TIMEOUT_S)
+    except OSError as e:
+        return "无法启动 Python 子进程（%s）。请改用 calculator。" % e
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    parts = []
+    if out:
+        parts.append("stdout:\n%s" % out)
+    if err:
+        parts.append("stderr:\n%s" % err)
+    if not parts:
+        parts.append("（无输出。注意：想看到结果必须 print()。）")
+    text = "\n".join(parts)
+    if len(text) > _PY_OUTPUT_CHARS:
+        text = text[:_PY_OUTPUT_CHARS] + "\n…（输出过长已截断）"
+    if proc.returncode != 0:
+        return "【代码执行出错，exit=%d】\n%s" % (proc.returncode, text)
+    return "【代码执行结果】\n%s" % text
+
+
+def _tool_dict_lookup(args, config):
+    """dict_lookup 执行体：FreeDictionary API 查英文词。"""
+    word = str(args.get("word") or "").strip()
+    if not word:
+        return None
+    if requests is None:
+        return "缺少 requests 库，词典查询不可用。请凭已有知识回答。"
+    if not re.fullmatch(r"[A-Za-z][A-Za-z'\- ]{0,40}", word):
+        return ("词典只支持英文单词或短语。中文词语解释请凭已有知识，"
+                "或用 web_search 搜索。")
+    try:
+        resp = requests.get(
+            "https://api.dictionaryapi.dev/api/v2/entries/en/"
+            + quote(word), timeout=(5, 10))
+    except Exception as e:
+        return "词典查询失败（%s）。可凭已有知识回答，或用 web_search 搜「%s 释义」。" % (e, word)
+    if resp.status_code == 404:
+        return "词典里没有查到「%s」，请确认拼写后再试，或用 web_search 搜索。" % word
+    if resp.status_code != 200:
+        return "词典查询失败（HTTP %d）。可凭已有知识回答或改用 web_search。" % resp.status_code
+    try:
+        data = resp.json()
+    except ValueError:
+        return "词典返回内容无法解析。可凭已有知识回答或改用 web_search。"
+    entry = data[0] if isinstance(data, list) and data else None
+    if not isinstance(entry, dict):
+        return "没有查到「%s」的词条。" % word
+    title = str(entry.get("word") or word)
+    phonetic = str(entry.get("phonetic") or "").strip()
+    if not phonetic:
+        for item in entry.get("phonetics") or []:
+            text = str(item.get("text") or "").strip()
+            if text:
+                phonetic = text
+                break
+    head = "【%s】%s" % (title, phonetic if phonetic.startswith("/")
+                         else ("/%s/" % phonetic if phonetic else ""))
+    lines = [head]
+    for meaning in (entry.get("meanings") or [])[:3]:
+        lines.append("%s:" % meaning.get("partOfSpeech", ""))
+        for definition in (meaning.get("definitions") or [])[:2]:
+            lines.append("  - %s" % definition.get("definition", ""))
+            example = str(definition.get("example") or "").strip()
+            if example:
+                lines.append("    例：%s" % example)
+    return "\n".join(lines)
+
+
+def _wiki_fetch(lang, title):
+    """单语言百科摘要；拿不到返回 None（由调用方决定降级）。"""
+    url = ("https://%s.wikipedia.org/api/rest_v1/page/summary/%s"
+           % (lang, quote(title.strip().replace(" ", "_"))))
+    try:
+        resp = requests.get(url, timeout=(5, 8), headers={
+            "Accept": "application/json",
+            "User-Agent": "NailongPet/1.0 (desktop pet chat tool)",
+        })
+    except Exception:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    extract = str(data.get("extract") or "").strip()
+    if not extract:
+        return None
+    shown = (data.get("titles") or {}).get("normalized") or title
+    page = ((data.get("content_urls") or {}).get("desktop") or {}).get("page") or url
+    return "【百科 · %s】\n%s\n（来源：%s）" % (shown, extract, page)
+
+
+def _tool_wiki_summary(args, config):
+    """wiki_summary 执行体：中文优先、英文兜底，都失败建议 web_search。"""
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return None
+    if requests is None:
+        return "缺少 requests 库，百科查询不可用。请凭已有知识回答。"
+    lang = str(args.get("lang") or "zh").strip().lower() or "zh"
+    if lang not in ("zh", "en"):
+        lang = "zh"
+    for candidate in ([lang, "en"] if lang != "en" else ["en"]):
+        result = _wiki_fetch(candidate, title)
+        if result is not None:
+            return result
+    return ("百科没有找到「%s」（或当前网络访问不了维基百科）。"
+            "请改用 web_search 搜索，或凭已有知识回答并注明。" % title)
+
+
+# ---------------------------------------------------------------------------
+# 第四梯队：长期记忆（SQLite kv）
+# ---------------------------------------------------------------------------
+
+def _memory_db_path():
+    """记忆库路径：config_dir/memory.db（和聊天配置同目录）。"""
+    from .. import ai_config
+    return ai_config._config_dir() / "memory.db"
+
+
+def _memory_conn():
+    path = _memory_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10.0)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS memory ("
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL)")
+    return conn
+
+
+def _tool_remember(args, config):
+    """remember 执行体：key=value 存进长期记忆（同 key 覆盖更新）。"""
+    key = str(args.get("key") or "").strip()
+    value = str(args.get("value") or "").strip()
+    if not key or not value:
+        return None
+    key, value = key[:60], value[:2000]
+    try:
+        with closing(_memory_conn()) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO memory(key, value, updated) "
+                "VALUES(?, ?, ?)",
+                (key, value, datetime.now().isoformat(timespec="seconds")))
+    except sqlite3.Error as e:
+        return "没记住（数据库错误：%s）。请告诉用户记忆功能暂时不可用。" % e
+    return ("已记住「%s = %s」。之后用户问起时用 recall 工具查到。"
+            % (key, value))
+
+
+def _tool_recall(args, config):
+    """recall 执行体：按 key 精确查 → 模糊查 → 列出全部记忆。"""
+    key = str(args.get("key") or "").strip()
+    try:
+        with closing(_memory_conn()) as conn:
+            if key:
+                row = conn.execute(
+                    "SELECT key, value, updated FROM memory WHERE key = ?",
+                    (key,)).fetchone()
+                if row is not None:
+                    return "【记忆 · %s】%s（记录于 %s）" % row
+                fuzzy = conn.execute(
+                    "SELECT key, value, updated FROM memory "
+                    "WHERE key LIKE ? ORDER BY updated DESC LIMIT 10",
+                    ("%" + key + "%",)).fetchall()
+                if fuzzy:
+                    lines = ["没有正好叫「%s」的记忆，相关的有：" % key]
+                    lines += ["- %s = %s（%s）" % r for r in fuzzy]
+                    return "\n".join(lines)
+                rows = conn.execute(
+                    "SELECT key FROM memory ORDER BY updated DESC"
+                ).fetchall()
+                keys = "、".join(r[0] for r in rows[:20]) or "（还没有任何记忆）"
+                return "没有「%s」这条记忆。目前记着的有：%s" % (key, keys)
+            rows = conn.execute(
+                "SELECT key, value, updated FROM memory "
+                "ORDER BY updated DESC LIMIT 20").fetchall()
+    except sqlite3.Error as e:
+        return "读取记忆失败（%s）。" % e
+    if not rows:
+        return "还没有长期记忆。可以请用户说「记住……」来创建。"
+    return "【长期记忆（最近 %d 条）】\n%s" % (
+        len(rows), "\n".join("- %s = %s（%s）" % r for r in rows))
+
+
+# ---------------------------------------------------------------------------
+# 注册表：name → definition/handler/timeout/status/invalid_msg
+# 合并进 ai_parts/tools.py 的 TOOLS，payload 组装与分发自动跟随。
+# ---------------------------------------------------------------------------
+
+def _local_defs():
+    return {
+        "search_materials": {
+            "type": "function",
+            "function": {
+                "name": "search_materials",
+                "description": (
+                    "检索用户自己的课件资料库（如高等数学、计算机导论的"
+                    "讲义笔记）。用户问课程内容、概念讲解、作业相关问题时"
+                    "先调用它，优先依据资料内容回答，比联网搜索更贴合"
+                    "用户的课程。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "检索关键词（从问题里提炼核心词，中英文均可）",
+                        },
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        "get_schedule": {
+            "type": "function",
+            "function": {
+                "name": "get_schedule",
+                "description": (
+                    "查询用户挂在桌宠里的真实课表。用户问「今天/明天有什么课」"
+                    "「我哪天有空」「第几周上什么」时调用。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "date": {
+                            "type": "string",
+                            "description": ("查某天：today / tomorrow / "
+                                            "YYYY-MM-DD；缺省查今天"),
+                        },
+                        "week": {
+                            "type": "integer",
+                            "description": "查整周课表时给第几周（1 起）；给了 week 就不要给 date",
+                        },
+                    },
+                },
+            },
+        },
+        "get_current_time": {
+            "type": "function",
+            "function": {
+                "name": "get_current_time",
+                "description": (
+                    "获取当前日期、星期、时间和教学周。涉及「今天/明天/"
+                    "现在几点/还有几天」等时间问题、需要推算相对日期时"
+                    "先调用它，不要凭感觉猜日期。"
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        "get_weather": {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": (
+                    "查询城市当前天气和今明两天预报。用户问天气、要不要"
+                    "带伞穿衣时调用；查不到再考虑 web_search。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "城市名（如「杭州」）；不填用默认城市",
+                        },
+                    },
+                },
+            },
+        },
+        "calculator": {
+            "type": "function",
+            "function": {
+                "name": "calculator",
+                "description": (
+                    "精确计算器。任何数字计算（四则、乘方、开方、对数、"
+                    "三角函数、阶乘）都必须用它，禁止心算；表达式用 "
+                    "Python 语法。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "expression": {
+                            "type": "string",
+                            "description": "算式，如 (3.5+1.2)*2 或 sqrt(2)",
+                        },
+                    },
+                    "required": ["expression"],
+                },
+            },
+        },
+        "run_python": {
+            "type": "function",
+            "function": {
+                "name": "run_python",
+                "description": (
+                    "在隔离的 Python 子进程里执行一段代码并返回输出。适合"
+                    "calculator 表达不了的精确计算、日期推算、数据/文本"
+                    "处理。代码必须 print() 结果；不要读写大量文件、"
+                    "不要联网、不要执行任何破坏性操作。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "description": "要执行的 Python 代码（单独子进程，无持久状态）",
+                        },
+                    },
+                    "required": ["code"],
+                },
+            },
+        },
+        "dict_lookup": {
+            "type": "function",
+            "function": {
+                "name": "dict_lookup",
+                "description": (
+                    "查英文单词/短语的词典释义、音标和例句。用户问某个"
+                    "英文词什么意思、怎么用时调用，比凭记忆背词典可靠。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "word": {
+                            "type": "string",
+                            "description": "英文单词或短语（如 carry out）",
+                        },
+                    },
+                    "required": ["word"],
+                },
+            },
+        },
+        "wiki_summary": {
+            "type": "function",
+            "function": {
+                "name": "wiki_summary",
+                "description": (
+                    "查人物、地点、作品、概念等条目的百科摘要（中文优先，"
+                    "自动回退英文）。需要某个实体的背景介绍时调用。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "条目标题（如 西湖大学）",
+                        },
+                        "lang": {
+                            "type": "string",
+                            "description": "zh 或 en，缺省 zh",
+                        },
+                    },
+                    "required": ["title"],
+                },
+            },
+        },
+        "remember": {
+            "type": "function",
+            "function": {
+                "name": "remember",
+                "description": (
+                    "把一条长期记忆写进桌宠的记事本（跨会话保存）。用户说"
+                    "「记住……」「以后提醒我我喜欢……」时调用。key 用简短"
+                    "名词（如 咖啡偏好），value 写具体内容。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "记忆条目名（简短，如 考试安排）",
+                        },
+                        "value": {
+                            "type": "string",
+                            "description": "要记住的具体内容",
+                        },
+                    },
+                    "required": ["key", "value"],
+                },
+            },
+        },
+        "recall": {
+            "type": "function",
+            "function": {
+                "name": "recall",
+                "description": (
+                    "读取长期记忆。key 精确或模糊匹配；不给 key 则列出"
+                    "最近的全部记忆。回答涉及用户偏好、既定事实时先"
+                    "recall 再回答。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "要查的条目名；缺省列出全部",
+                        },
+                    },
+                },
+            },
+        },
+    }
+
+
+_DEFS = _local_defs()
+
+LOCAL_TOOLS = {
+    # ---- 第一梯队 ----
+    "search_materials": {
+        "definition": _DEFS["search_materials"],
+        "handler": _tool_search_materials,
+        "timeout_s": 15,
+        "status": "正在检索资料库: {query}",
+        "invalid_msg": "参数无效：search_materials 需要检索关键词 query。",
+        "collect_sources": False,
+    },
+    "get_schedule": {
+        "definition": _DEFS["get_schedule"],
+        "handler": _tool_get_schedule,
+        "timeout_s": 15,
+        "status": "正在查看课表…",
+        "invalid_msg": "参数无效：date 用 today/tomorrow/YYYY-MM-DD，week 用整数。",
+        "collect_sources": False,
+    },
+    # ---- 第二梯队 ----
+    "get_current_time": {
+        "definition": _DEFS["get_current_time"],
+        "handler": _tool_get_current_time,
+        "timeout_s": 5,
+        "status": "正在看时间…",
+        "invalid_msg": "参数无效。",
+        "collect_sources": False,
+    },
+    "get_weather": {
+        "definition": _DEFS["get_weather"],
+        "handler": _tool_get_weather,
+        "timeout_s": 25,
+        "status": "正在查天气…",
+        "invalid_msg": "参数无效：location 给城市名。",
+        "collect_sources": False,
+    },
+    # ---- 第三梯队 ----
+    "calculator": {
+        "definition": _DEFS["calculator"],
+        "handler": _tool_calculator,
+        "timeout_s": 5,
+        "status": "正在计算: {expression}",
+        "invalid_msg": "参数无效：calculator 需要 expression 表达式。",
+        "collect_sources": False,
+    },
+    "run_python": {
+        "definition": _DEFS["run_python"],
+        "handler": _tool_run_python,
+        "timeout_s": 25,
+        "status": "正在运行 Python 代码…",
+        "invalid_msg": "参数无效：run_python 需要 code 代码。",
+        "collect_sources": False,
+    },
+    "dict_lookup": {
+        "definition": _DEFS["dict_lookup"],
+        "handler": _tool_dict_lookup,
+        "timeout_s": 15,
+        "status": "正在查词典: {word}",
+        "invalid_msg": "参数无效：dict_lookup 需要 word 单词。",
+        "collect_sources": False,
+    },
+    "wiki_summary": {
+        "definition": _DEFS["wiki_summary"],
+        "handler": _tool_wiki_summary,
+        "timeout_s": 20,
+        "status": "正在查百科: {title}",
+        "invalid_msg": "参数无效：wiki_summary 需要 title 条目名。",
+        "collect_sources": False,
+    },
+    # ---- 第四梯队 ----
+    "remember": {
+        "definition": _DEFS["remember"],
+        "handler": _tool_remember,
+        "timeout_s": 5,
+        "status": "正在记下: {key}",
+        "invalid_msg": "参数无效：remember 需要 key 和 value。",
+        "collect_sources": False,
+    },
+    "recall": {
+        "definition": _DEFS["recall"],
+        "handler": _tool_recall,
+        "timeout_s": 5,
+        "status": "正在翻记忆…",
+        "invalid_msg": "参数无效。",
+        "collect_sources": False,
+    },
+}

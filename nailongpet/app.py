@@ -232,6 +232,12 @@ def main(argv=None):
         timetable_service = TimetableService(
             data_dir=timetable_dir, allow_demo=not args.no_timetable_demo)
 
+    # 本地工具注入：聊天 AI 的 search_materials / get_schedule 工具直接用
+    # 主界面这同一批 service 实例（同一份数据、同一套备份策略）。service
+    # 为 None（模块没加载）时工具会返回人话降级文案，不会崩。
+    from .dialogue.ai_parts import local_tools
+    local_tools.set_services(service, timetable_service)
+
     ui = UnifiedApp(app, service, timetable_service,
                     auto_canvas=not args.selftest)
     app.aboutToQuit.connect(ui.shutdown)
