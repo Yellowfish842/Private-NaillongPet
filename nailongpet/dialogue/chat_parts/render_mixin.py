@@ -198,7 +198,9 @@ class BubbleRenderMixin(object):
                               int(tokens.get("completion") or 0)))
                 body += ('<div style="font-size:10px; color:#9aa9c2;'
                          ' margin-top:2px;">%s</div>' % tip)
-        # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开
+        # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开。
+        # 编号用来源自带的 n（模型回答里 [n] 对应的全局序号），保持
+        # 正文引用与链接区一一对应；旧数据/无 n 时按展示顺序编号。
         if (sources and role == "assistant" and not pending
                 and not error):
             cite = []
@@ -207,9 +209,13 @@ class BubbleRenderMixin(object):
                     continue
                 title = str(s.get("title") or s.get("url") or "来源")
                 t = title if len(title) <= 34 else title[:33] + "…"
+                try:
+                    num = int(s.get("n") or (i + 1))
+                except (TypeError, ValueError):
+                    num = i + 1
                 cite.append('<a href="%s" style="color:#2b5bd7;'
                             ' font-size:11px;">[%d] %s</a>'
-                            % (_esc_html(str(s.get("url"))), i + 1,
+                            % (_esc_html(str(s.get("url"))), num,
                                _esc_html(t)))
             if cite:
                 body += ('<div style="margin-top:4px; color:#9aa9c2;'

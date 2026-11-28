@@ -65,6 +65,7 @@ try:
         _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
         WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
         MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
+        _renumber_results, filter_useful_sources, strip_answer_links,
     )
 except ImportError:  # 被当成普通脚本运行
     from ai_parts.http import (
@@ -86,6 +87,7 @@ except ImportError:  # 被当成普通脚本运行
         _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
         WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
         MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
+        _renumber_results, filter_useful_sources, strip_answer_links,
     )
 
 def build_system_prompt(config):
@@ -136,7 +138,9 @@ class ChatClient(QThread):
         self._payload = {"config": dict(config), "messages": messages}
         self._stop = threading.Event()
         self.usage = None               # 全部轮次合计的 token 用量（可能为 None）
-        self.sources = []               # 认真模式：本次回答引用的来源列表
+        self.sources = []               # 本次检索到的全部来源（原始收集，去重）
+        self.used_sources = None        # 精选后的来源（run() 末尾计算；None=未跑完）
+        self.read_urls = set()          # read_webpage 实际打开读过的链接
         self.reasoning_text = ""        # 本次回复累计的思考过程全文
 
     def _exec_tool(self, tool_call):
@@ -156,6 +160,12 @@ class ChatClient(QThread):
         spec = TOOLS.get(name)
         if spec is None:
             return "工具调用参数无效，请直接凭已有知识回答。"
+        # read_webpage 打开过的链接 = 模型明确用到的资料（来源精选的
+        # 一级信号，比「搜索命中」可靠）；无论读取成败都记录。
+        if name == "read_webpage":
+            u = str(args.get("url") or "").strip()
+            if u.startswith(("http://", "https://")):
+                self.read_urls.add(u)
         # 状态提示只在必填参数齐全时发（与旧行为一致：无效参数不打扰用户）
         required = (spec["definition"].get("function", {})
                     .get("parameters", {}).get("required") or [])
@@ -179,6 +189,9 @@ class ChatClient(QThread):
             return spec.get("invalid_msg",
                             "工具调用参数无效，请直接凭已有知识回答。")
         if spec.get("collect_sources"):
+            # 全局续号：多轮搜索的序号连续（不每轮从 1 重来），模型
+            # 据此写的 [n] 引用才能与 self.sources 的序号一一对应
+            result = _renumber_results(result, len(self.sources))
             for s in _extract_sources(result):     # 收集来源（去重）
                 if all(s.get("url") != old.get("url")
                        for old in self.sources):
@@ -287,6 +300,11 @@ class ChatClient(QThread):
                 self.sig_failed.emit("网络异常：%s" % e)
             return
         self.usage = usage_total
+        # 来源精选：只留回答真正用到的（[n] 引用 / read_webpage 读过 /
+        # 正文里出现链接的），而不是把检索到的网页全部堆给用户。
+        # 在原文上判定（回答文本的链接清理在 UI 层完成，不影响这里）。
+        self.used_sources = filter_useful_sources(
+            self.sources, "".join(chunks), self.read_urls)
         if not self._stop.is_set():
             self.sig_done.emit("".join(chunks))
 

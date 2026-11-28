@@ -249,8 +249,12 @@ class SessionsMixin(object):
                     lines.append("")
                     lines.append("引用来源：")
                     for i, s in enumerate(srcs, 1):
+                        try:               # n=回答里 [n] 引用的全局序号
+                            num = int(s.get("n") or i)
+                        except (TypeError, ValueError, AttributeError):
+                            num = i
                         lines.append("%d. [%s](%s)" % (
-                            i, s.get("title") or s.get("url") or "",
+                            num, s.get("title") or s.get("url") or "",
                             s.get("url") or ""))
             lines.append("")
         downloads = Path.home() / "Downloads"

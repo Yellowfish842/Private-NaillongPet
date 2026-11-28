@@ -2,14 +2,16 @@
 
 try:
     from .. import ai_config
-    from ..ai_client import ChatClient, build_image_content, ChatError
+    from ..ai_client import (ChatClient, build_image_content, ChatError,
+                             strip_answer_links)
     from ..compaction import build_model_history
     from ..file_extract import extract_text
     from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
                          _sessions_save, _usage_to_tokens)
 except ImportError:
     import ai_config
-    from ai_client import ChatClient, build_image_content, ChatError
+    from ai_client import (ChatClient, build_image_content, ChatError,
+                           strip_answer_links)
     from compaction import build_model_history
     from file_extract import extract_text
     from chat_parts.common import (THINKING_TEXT, _flatten_for_model,
@@ -249,12 +251,26 @@ class SendStreamMixin(object):
         self._reset_send_button()
 
     def _finish_reply(self):
+        # 认真模式：模型有时会在回答末尾自写「参考资料/来源」网址清单，
+        # 与程序附在气泡下方的来源链接区重复且编号对不上（用户观感：
+        # 两处网址互相矛盾）。这里把链接类内容从正文里清掉，只保留下方
+        # 链接区作为唯一来源展示（strip 幂等，正文语义不动）。
+        if self._cfg.get("serious_mode"):
+            cleaned = strip_answer_links(self._full_reply)
+            if cleaned.strip():
+                self._full_reply = cleaned
         reply_view_index = self._stream_view_index
         usage = self._client.usage if self._client is not None else None
         tokens = _usage_to_tokens(usage, self._full_reply)
-        # 认真模式：本次回答引用的来源（气泡底部可点击链接）
-        sources = list(getattr(self._client, "sources", []) or []) \
-            if self._client is not None else []
+        # 认真模式：本次回答引用的来源（气泡底部可点击链接）。
+        # 优先取精选结果（只含回答真正用到的：[n] 引用 / 读过正文 /
+        # 正文出现链接），检索到但没用到的网页不再全部堆上去。
+        if self._client is not None:
+            used = getattr(self._client, "used_sources", None)
+            sources = list(used) if used is not None else list(
+                getattr(self._client, "sources", []) or [])
+        else:
+            sources = []
         # 思考模型的思考过程全文（气泡上方灰色块 + 历史留存）
         reasoning = str(getattr(self._client, "reasoning_text", "") or "") \
             if self._client is not None else ""

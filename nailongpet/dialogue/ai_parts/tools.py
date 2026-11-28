@@ -6,6 +6,7 @@ patch 面挂在 facade 命名空间上，运行时解析保证替身生效。
 """
 import hashlib
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -304,3 +305,163 @@ def _extract_sources(result_text, cap=8):
         if len(sources) >= cap:
             break
     return sources
+
+
+def _renumber_results(result_text, start):
+    """把搜索结果文本的「N.」序号改为从 start+1 起的全局续号。
+
+    一次回答里模型可能搜索多轮，而每轮结果原本都从 1 开始编号——
+    模型据其写的 [n] 引用无法唯一定位到一条来源。改为跨轮连续编号
+    后，「结果里的编号 == self.sources 的序号（1 起）」恒成立，
+    回答里的 [n] 才能精确映射到一条来源。纯函数。
+    """
+    import re
+    counter = {"n": start}
+
+    def _sub(_m):
+        counter["n"] += 1
+        return "%d. " % counter["n"]
+
+    return re.sub(r"(?m)^\d+\.\s", _sub, result_text)
+
+
+# ---------------------------------------------------------------------------
+# 认真模式来源精选与回答链接清理（2026-11-28）
+#
+# 用户痛点：① 模型有时在回答末尾自写「参考资料/来源」网址清单，与
+# 程序附在气泡下方的来源链接区重复且编号对不上（两处网址互相矛盾）；
+# ② 链接区把检索到的网页全部堆上去，而不是只留真正有用的。
+# ---------------------------------------------------------------------------
+
+# 裸 URL（供「这条来源是否被回答用到」与参考小节判定用）：
+# 在中文标点/括号/引号处截断，避免把句尾标点吞进链接
+_USED_URL_RE = re.compile(
+    r"https?://[^\s（）()【】\[\]{}<>\"'，。；、！？…·]+", re.I)
+
+# 内联 Markdown 链接：[文字](url) / ![alt](url)
+_MD_LINK_RE = re.compile(
+    r"!?\[([^\]\n]{1,100})\]\(\s*(?:https?://[^)\s]+)\s*\)")
+
+# 「参考资料 / 来源」小节标题行（整行只有标题本身，可带 #/*/【】/序号装饰）
+_REF_HEADER_WORDS = frozenset((
+    "参考资料", "参考来源", "参考链接", "参考文档", "参考书目", "参考文献",
+    "引用来源", "引用链接", "来源链接", "相关链接",
+    "参考", "引用", "来源", "出处", "链接",
+    "数据来源", "信息来源", "资料来源", "内容来源",
+    "references", "reference", "sources", "source",
+))
+_REF_HEADER_PREFIX_RE = re.compile(
+    r"^(?:#{1,6}\s*|[-*>•]+\s*|\d{1,2}\s*[.、)]\s*"
+    r"|[一二三四五六七八九十]+\s*[、.]\s*)+")
+
+
+def _is_ref_header(line):
+    """整行是否只是「参考资料/来源」这类小节标题（不含正文内容）。"""
+    s = (line or "").strip()
+    s = _REF_HEADER_PREFIX_RE.sub("", s)
+    s = s.rstrip(":： \t")
+    s = s.strip("*_`【】[]()（）")
+    if not s or len(s) > 10:
+        return False
+    return s.lower() in _REF_HEADER_WORDS
+
+
+# 整行只有链接：可带列表符 / 序号 / [n] 引用号 / 「来源：」前缀，可有句尾标点
+_URL_LINE_RE = re.compile(
+    r"^(?:[-*•]\s*|\d{1,2}\s*[.、)]\s*|[［\[]\d{1,2}[］\]]\s*"
+    r"|(?:参考|来源|引用|链接|出处|原文)\s*[:：]\s*)*"
+    r"https?://\S+?[。．，,;；！？]?\s*$", re.I)
+_MD_LINK_LINE_RE = re.compile(
+    r"^(?:[-*•]\s*|\d{1,2}\s*[.、)]\s*|[［\[]\d{1,2}[］\]]\s*)*"
+    r"!?\[[^\]\n]{1,100}\]\(\s*https?://[^)\s]+\s*\)"
+    r"[。．，,;；！？]?\s*$")
+
+
+def strip_answer_links(text):
+    """清理回答文本里的链接类内容（认真模式完成后调用）。
+
+    只清「引用清单」性质的内容，正文语义不动：
+    1. 末尾的「参考资料/来源」小节：最后一个标题行之后若全是链接类
+       内容（各行都含 URL 或是不超过 40 字的备注），从标题行起整段删；
+    2. 末尾散落的纯链接行（裸 URL 行 / Markdown 链接行）连同尾部
+       空行逐行删；
+    3. 正文内联的 Markdown 链接 [文字](url) 只留文字——[1](url) 变
+       [1]（引用编号保留，与下方链接区的编号对应），
+       [新华网](url) 变 新华网。
+    正文中间的裸 URL（如「官网是 https://...」）保留——那是有语义的
+    正文，不是引用清单。函数幂等，重复调用结果一致。
+    """
+    if not text:
+        return text
+    lines = text.split("\n")
+    # 1) 末尾「参考资料/来源」小节（只看最后一个标题行，避免误删正文）
+    for i in range(len(lines) - 1, 0, -1):
+        if _is_ref_header(lines[i]):
+            after = [l for l in lines[i + 1:] if l.strip()]
+            if after and all(_USED_URL_RE.search(l)
+                             or len(l.strip()) <= 40 for l in after):
+                lines = lines[:i]
+            break
+    # 2) 末尾散落的纯链接行 + 尾部空行
+    while lines and (not lines[-1].strip()
+                     or _URL_LINE_RE.match(lines[-1].strip())
+                     or _MD_LINK_LINE_RE.match(lines[-1].strip())):
+        lines.pop()
+    text = "\n".join(lines)
+    # 3) 内联 Markdown 链接只留文字；纯数字标签是引用编号，保留方括号
+    #    （[2](url) → [2]，与下方链接区的编号对应）
+    def _md_link_sub(m):
+        label = (m.group(1) or "").strip()
+        if re.fullmatch(r"\d{1,2}", label):
+            return "[%s]" % label
+        return label
+
+    text = _MD_LINK_RE.sub(_md_link_sub, text)
+    return text.rstrip()
+
+
+def _cited_numbers(text):
+    """提取回答里的引用编号集合：[3] / ［3］（含 [3](url) 形式）都算。"""
+    return {int(m.group(1))
+            for m in re.finditer(r"[\[［](\d{1,2})[\]］]", text or "")}
+
+
+def _norm_url(u):
+    """来源 URL 归一化（比较用）：去空白与尾斜杠、小写。"""
+    return str(u or "").strip().rstrip("/").lower()
+
+
+def filter_useful_sources(sources, reply_text, read_urls=(), cap=8):
+    """精选来源：只保留回答真正用到的，而不是检索到的全部网页。
+
+    判定按优先级分两档（对应认真模式的 [n] 引用守则）：
+    1. 回答里以 [n] 编号引用的，或被 read_webpage 打开读过正文的
+       ——模型明确用到的，最可靠；
+    2. 回答文本里出现了完整 URL 的（模型自己列出的参考链接）；
+    3. 两档都判不出 → 退回全量（宁多勿缺，与旧行为一致）。
+    保留条目附带 n=原始编号，气泡/导出按它显示，与回答里的 [n]
+    编号一一对应（不再按展示顺序重排）。纯函数。
+    """
+    items = [s for s in (sources or [])
+             if isinstance(s, dict) and str(s.get("url") or "").strip()]
+    if not items:
+        return []
+    text = reply_text or ""
+    cited = _cited_numbers(text)
+    in_text = {_norm_url(u) for u in _USED_URL_RE.findall(text)}
+    reads = {_norm_url(u) for u in (read_urls or []) if u}
+
+    def _with_n(s, i):
+        out = dict(s)
+        out["n"] = i + 1
+        return out
+
+    tier1 = [_with_n(s, i) for i, s in enumerate(items)
+             if (i + 1) in cited or _norm_url(s.get("url")) in reads]
+    if tier1:
+        return tier1[:cap]
+    tier2 = [_with_n(s, i) for i, s in enumerate(items)
+             if _norm_url(s.get("url")) in in_text]
+    if tier2:
+        return tier2[:cap]
+    return [_with_n(s, i) for i, s in enumerate(items)][:cap]

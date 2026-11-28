@@ -19,6 +19,7 @@ from nailongpet.dialogue import ai_client
 from nailongpet.dialogue import chat_window as cw
 from nailongpet.dialogue.ai_client import (
     ChatClient, ChatError, _extract_sources, build_system_prompt,
+    filter_useful_sources, strip_answer_links,
 )
 from nailongpet.dialogue.ai_config import SERIOUS_RULES
 
@@ -786,6 +787,235 @@ class StepsBubbleTests(unittest.TestCase):
 def ChatClientWindow():
     """构造一个最小 ChatWindow（测试隔离历史路径后调用）。"""
     return cw.ChatWindow()
+
+
+class SourceFilterTests(unittest.TestCase):
+    """来源精选 filter_useful_sources：只留回答真正用到的来源。
+
+    用户需求：气泡下方链接区不该堆上检索到的全部网页，只放最有用的
+    （回答里 [n] 引用过的 / read_webpage 读过正文的 / 正文出现链接的）。
+    """
+
+    SRCS = [
+        {"title": "天气网", "url": "https://a.com/1"},
+        {"title": "百科", "url": "https://b.com/2"},
+        {"title": "新闻", "url": "https://c.com/3"},
+    ]
+
+    def test_keeps_cited_only_and_carries_original_number(self):
+        used = filter_useful_sources(self.SRCS, "今天晴。[1] 明天雨。[3]")
+        self.assertEqual(used, [
+            {"title": "天气网", "url": "https://a.com/1", "n": 1},
+            {"title": "新闻", "url": "https://c.com/3", "n": 3}])
+
+    def test_read_urls_count_as_used(self):
+        used = filter_useful_sources(self.SRCS, "没写引用编号。",
+                                     read_urls=["https://b.com/2/"])
+        self.assertEqual(used, [
+            {"title": "百科", "url": "https://b.com/2", "n": 2}])
+
+    def test_urls_in_text_count_as_used(self):
+        # 模型没标 [n]，但自己在回答里列出了链接 → 算被用到
+        text = "结论如下。\n来源：\n- https://c.com/3"
+        used = filter_useful_sources(self.SRCS, text)
+        self.assertEqual(used, [
+            {"title": "新闻", "url": "https://c.com/3", "n": 3}])
+
+    def test_cited_beats_listed(self):
+        # 又标了 [n] 又列了一堆链接：以编号引用为准（编号是更强信号）
+        text = "答案。[1]\n参考资料：\n1. https://a.com/1\n2. https://b.com/2"
+        used = filter_useful_sources(self.SRCS, text)
+        self.assertEqual([s["n"] for s in used], [1])
+
+    def test_falls_back_to_all_when_no_signal(self):
+        used = filter_useful_sources(self.SRCS, "没有任何引用的回答。")
+        self.assertEqual([s["n"] for s in used], [1, 2, 3])
+
+    def test_empty_sources(self):
+        self.assertEqual(filter_useful_sources([], "答案 [1]"), [])
+        self.assertEqual(filter_useful_sources(None, "答案"), [])
+
+
+class StripAnswerLinksTests(unittest.TestCase):
+    """strip_answer_links：清掉模型自写的参考清单/链接，只留链接区。"""
+
+    def test_strip_trailing_reference_section(self):
+        text = ("今天杭州晴，25 度。[1]\n\n"
+                "参考资料：\n"
+                "1. [杭州天气](https://a.com/1)\n"
+                "2. [气温实况](https://b.com/2)")
+        self.assertEqual(strip_answer_links(text), "今天杭州晴，25 度。[1]")
+
+    def test_strip_trailing_bare_url_lines(self):
+        text = "结论。[1]\n\n来源：\n- https://a.com/1\n- https://b.com/2"
+        self.assertEqual(strip_answer_links(text), "结论。[1]")
+
+    def test_strip_trailing_urls_without_header(self):
+        text = "结论。\n\nhttps://a.com/1\nhttps://b.com/2"
+        self.assertEqual(strip_answer_links(text), "结论。")
+
+    def test_inline_markdown_link_keeps_label_and_citation(self):
+        text = "根据[新华网](https://xhnews.net)报道 [2](https://c.com/3)。"
+        self.assertEqual(strip_answer_links(text),
+                         "根据新华网报道 [2]。")
+
+    def test_keeps_body_without_links_untouched(self):
+        text = "这是**普通**回答，含 [3] 号引用与 $x^2$ 公式。\n"
+        self.assertEqual(strip_answer_links(text),
+                         "这是**普通**回答，含 [3] 号引用与 $x^2$ 公式。")
+
+    def test_keeps_mid_text_bare_url_and_attribution(self):
+        # 正文语义不动：中间的裸 URL、无链接的「来源：xxx」署名都保留
+        text = "官网是 https://www.gov.cn，注意甄别。\n来源：中国气象局"
+        self.assertEqual(strip_answer_links(text), text)
+
+    def test_idempotent(self):
+        text = "答案。[1]\n\n参考资料：\n1. [x](https://a.com)"
+        once = strip_answer_links(text)
+        self.assertEqual(strip_answer_links(once), once)
+
+
+class GlobalRenumberTests(unittest.TestCase):
+    """多轮搜索全局续号：模型看到的编号 == sources 序号，[n] 可精确定位。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def test_two_searches_renumber_and_filter(self):
+        def tool_ev(qid, q):
+            return [{"finish_reason": "tool_calls",
+                     "tool_calls": [{"id": qid, "type": "function",
+                                     "function": {"name": "web_search",
+                                                  "arguments": q}}]}]
+        rounds = {
+            "n": 0,
+            "events": [tool_ev("c1", '{"query": "杭州天气"}'),
+                       tool_ev("c2", '{"query": "杭州气温"}'),
+                       [{"text": "今天晴 [3]。"}, {"finish_reason": "stop",
+                                                   "tool_calls": []}]],
+        }
+
+        def fake_stream(payload, stop_event):
+            i = rounds["n"]
+            rounds["n"] += 1
+            rounds["last_payload"] = payload
+            yield from rounds["events"][i]
+
+        res1 = "1. 天气网（https://a.com/1）\n   摘要：晴\n" \
+               "2. 百科（https://b.com/2）\n   摘要：x"
+        res2 = "1. 气温实况（https://c.com/3）\n   摘要：25 度\n" \
+               "2. 旅游网（https://d.com/4）\n   摘要：y"
+        c = ChatClient({"api_key": "k", "serious_mode": True}, [], "问题")
+        with mock.patch.object(ai_client, "_stream_round",
+                               side_effect=fake_stream), \
+                mock.patch.object(ai_client, "web_search",
+                                  side_effect=[res1, res2]):
+            c.run()
+        # 第二轮结果在模型看到时已续号为 3、4
+        tool_msg = rounds["last_payload"]["messages"][-1]
+        self.assertEqual(tool_msg["role"], "tool")
+        self.assertIn("3. 气温实况（https://c.com/3）", tool_msg["content"])
+        self.assertIn("4. 旅游网（https://d.com/4）", tool_msg["content"])
+        # 原始收集 4 条；回答只引用了 [3] → 精选只留第 3 条（带原编号）
+        self.assertEqual(len(c.sources), 4)
+        self.assertEqual(c.used_sources,
+                         [{"title": "气温实况", "url": "https://c.com/3",
+                           "n": 3}])
+
+    def test_no_citation_falls_back_to_all(self):
+        ev = [{"finish_reason": "stop", "tool_calls": []}]
+        c = ChatClient({"api_key": "k"}, [], "问题")
+        with mock.patch.object(ai_client, "_stream_round",
+                               side_effect=lambda p, s: iter(ev)):
+            c.run()
+        self.assertEqual(c.used_sources, [])
+
+
+class SeriousFinishReplyTests(unittest.TestCase):
+    """完成收尾：认真模式清掉正文链接清单 + 只用精选来源渲染/落历史。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cw._HISTORY_PATH = cls.tmp / "h.json"
+        cw._SESSIONS_PATH = cls.tmp / "s.json"
+        cw._SESSIONS_DIR = cls.tmp / "sess"
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+        self._store["serious_mode"] = True
+        p1 = mock.patch.object(cw.ai_config, "load_config",
+                               side_effect=lambda: dict(self._store))
+        p2 = mock.patch.object(cw.ai_config, "save_config",
+                               side_effect=lambda c: self._store.update(c))
+        p1.start(); p2.start()
+        self._patches = (p1, p2)
+        cw._history_clear()
+        self.win = cw.ChatWindow()
+
+    def tearDown(self):
+        self.win.close()
+        for p in self._patches:
+            p.stop()
+        cw._history_clear()
+
+    class _FakeClient(QThread):
+        sig_delta = pyqtSignal(str)
+        sig_reasoning = pyqtSignal(str)
+        sig_done = pyqtSignal(str)
+        sig_failed = pyqtSignal(str)
+        sig_status = pyqtSignal(str)
+
+        def __init__(self, config, history, user_text, parent=None):
+            super().__init__(parent)
+            self.config = config
+            self.sources = []
+            self.used_sources = None
+            self.usage = None
+            self.reasoning_text = ""
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+    def test_finish_strips_links_and_uses_used_sources(self):
+        used = [{"title": "天气网", "url": "https://a.com/1", "n": 1}]
+        with mock.patch.object(cw, "ChatClient", self._FakeClient):
+            self.win._launch_request("问题")
+            client = self.win._client
+            client.used_sources = used
+            self.win._on_done(
+                "今天杭州晴。[1]\n\n参考资料：\n1. [天气网](https://a.com/1)"
+                "\n2. https://b.com/2")
+        entry = self.win._history[-1]
+        self.assertEqual(entry["content"], "今天杭州晴。[1]")
+        self.assertEqual(entry["sources"], used)
+        doc = self.win._view.document().toPlainText()
+        self.assertNotIn("参考资料：", doc)
+        self.assertNotIn("https://b.com/2", doc)
+        self.assertIn("[1] 天气网", doc)          # 链接区按原编号展示
+
+    def test_chat_mode_keeps_text_and_raw_sources(self):
+        self._store["serious_mode"] = False
+        raw = [{"title": "t", "url": "https://a.com"}]
+        with mock.patch.object(cw, "ChatClient", self._FakeClient):
+            self.win._launch_request("问题")
+            client = self.win._client
+            client.sources = raw                  # 无 used_sources（旧替身）
+            self.win._on_done("看看这个 https://a.com 好玩吧！")
+        entry = self.win._history[-1]
+        self.assertEqual(entry["content"], "看看这个 https://a.com 好玩吧！")
+        self.assertEqual(entry["sources"], raw)
 
 
 if __name__ == "__main__":
