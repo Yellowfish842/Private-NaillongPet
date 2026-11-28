@@ -170,14 +170,19 @@ class SettingsFlowMixin(object):
         """按「开启人设」开关显隐预设下拉、启停角色卡编辑（锁定时全部只读）。
 
         认真模式开启时人设卡整体不参与回答（守则明确不注入人设），
-        三件套一并灰置并说明原因。
+        三件套一并灰置并说明原因。人设锁定（会话模式）时角色卡保持
+        可用但只读——禁用态会让滚轮/滚动条全部失效，长人设没法滚动
+        查看全文。
         """
         serious = self._serious_on()
         on = (self._ck_persona.isChecked() and not self._persona_locked
               and not serious)
         self._lab_preset.setVisible(on)
         self._cb_persona_preset.setVisible(on)
-        self._ed_prompt.setEnabled(on)
+        # 只读但可滚动：锁定态保持启用（否则看不到人设全文），
+        # 未开启人设/认真模式接管时才整体禁用
+        self._ed_prompt.setEnabled(on or self._persona_locked)
+        self._ed_prompt.setReadOnly(not on)
         self._lab_prompt.setEnabled(on)
         # 角色卡配色单一来源：会话锁定=浅蓝灰只读；认真模式接管=蓝色
         # 锁定；正常=默认外观
@@ -185,6 +190,9 @@ class SettingsFlowMixin(object):
             self._ed_prompt.setStyleSheet(
                 "QPlainTextEdit { background-color:#eef3fa;"
                 " color:#8294b4; }")
+            self._ed_prompt.setToolTip(
+                "人设在对话创建时已锁定，仅可查看；内容较长时可用滚轮"
+                "或拖动右侧滚动条上下翻看")
         elif serious:
             self._ed_prompt.setStyleSheet(_main()._BLUE_PROMPT_SS)
         else:

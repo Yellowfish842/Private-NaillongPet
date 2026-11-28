@@ -573,6 +573,8 @@ class PersonaSwitchTests(unittest.TestCase):
                                  persona_locked=True)
         self.assertFalse(dlg2._ck_persona.isEnabled())
         self.assertTrue(dlg2._ed_prompt.isReadOnly())
+        # 锁定只读但保持启用：禁用态滚轮/滚动条失效，长人设没法查看
+        self.assertTrue(dlg2._ed_prompt.isEnabled())
         dlg2.close()
 
     def test_collect_settings_carries_enabled(self):
