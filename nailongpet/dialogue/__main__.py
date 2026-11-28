@@ -8,10 +8,14 @@ os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 from PyQt5.QtWidgets import QApplication
 
+from . import petlog
 from .chat_window import ChatWindow
 
 
 def main():
+    # 证据管道：聊天窗单独调试时，异常同样自动落 logs/nailongpet.log
+    petlog.setup_logging()
+
     app = QApplication(sys.argv)
     win = ChatWindow()
     win.show_chat()

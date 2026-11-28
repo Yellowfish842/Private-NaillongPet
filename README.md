@@ -147,3 +147,45 @@ groups, stats = group_assignments(data["assignments"])
 2. 要不要交由 `submission_types` 决定：`["none"]`（点名、课堂参与）和 `excused`
    都不算欠交，**不标红**。红牌只留给"要交 + 没交 + 过期"。
 3. `snapshot()` 发十几次请求，**必须放 QThread 里**，不要在 UI 线程调用。
+
+## 证据管道（`nailongpet/petlog.py`）
+
+一句话：**让程序自己留下证据，而不是靠肉眼观察 + 文字转述**。
+三个入口（`app.py` / `desktop/main.py` / `dialogue/__main__.py`）已接入，
+启动即生效，日志写在 `logs/nailongpet.log`（自动轮转，2MB × 3 份）。
+
+自动捕获五类平时会丢掉的现场：
+
+1. 主线程未捕获异常
+2. 子线程未捕获异常（threading.excepthook）
+3. Qt 槽函数里的异常（接管 `sys.excepthook` 后 PyQt5 会转交，不再静默闪退）
+4. Qt 层 warning/critical（比如跨线程用 QPixmap 这类经典坑）
+5. 所有打到 stderr 的内容（PyQt 打印的后台线程崩溃栈等，打包成 .app 后终端看不到，这里都能留下）
+
+后台线程/槽函数想单独加保险（异常照常抛出，只是先落日志）：
+
+```python
+from nailongpet.petlog import log_errors
+
+class FetchThread(QThread):
+    @log_errors("Canvas 拉取")
+    def run(self):
+        ...
+```
+
+出 bug 时一条命令生成可粘贴的报告：
+
+```bash
+python -m nailongpet.petlog          # 环境信息 + 最近 120 行
+python -m nailongpet.petlog 400      # 自定义行数
+python -m nailongpet.petlog --path   # 日志文件在哪
+python -m nailongpet.petlog --clear  # 当前日志挪到带时间戳备份，重新记
+```
+
+配套两条工作纪律：
+
+- **报 bug 用报告，不用形容词**：把上面命令的输出（+ 截图）直接贴给 AI，
+  并附上"期望行为 / 实际行为 / 复现步骤"。证据比描述值钱十倍。
+- **bug 只修一次**：每修好一个 bug，先让 AI 在 `dialogue/tests/` 写一个能
+  复现它的测试（红），修到全绿后永久保留。根目录散落的 `dnd_*.py`
+  探针脚本就是没归档的"手搓测试"，修完新 bug 记得把复现用例归位到 tests/。

@@ -64,6 +64,13 @@ TMP_DIR = Path(tempfile.gettempdir())
 
 
 def main():
+    # 证据管道：desktop 目录被单独拷出（无 nailongpet 包）时静默跳过
+    try:
+        from nailongpet import petlog
+        petlog.setup_logging()
+    except ImportError:
+        pass
+
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     # 兜底：WebEngine 在 QApplication 之后才被懒加载导入时也允许补导入。

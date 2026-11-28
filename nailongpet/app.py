@@ -199,6 +199,10 @@ def main(argv=None):
     parser.add_argument("--debug", action="store_true", help="保留桌宠启动调试参数")
     args = parser.parse_args(argv)
 
+    # 证据管道：所有未捕获异常 / Qt 警告 / stderr 输出自动落 logs/nailongpet.log
+    from . import petlog
+    petlog.setup_logging()
+
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     # 兜底：即使 WebEngine 在创建 QApplication 之后才被懒加载导入，

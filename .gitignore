@@ -8,6 +8,7 @@ __pycache__/
 # ---- 运行产物（随时可重建，不进版本库）----
 canvas_cache.db
 *.log
+/logs/
 
 # ---- 便携版分发包（424MB 内置运行时，体积远超 GitHub 限制，按需另行分发）----
 /NailongPet-Portable/
