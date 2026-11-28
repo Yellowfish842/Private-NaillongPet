@@ -77,6 +77,39 @@ class MultiRoundE2E(unittest.TestCase):
         self.assertEqual(r["done"], ["北京今天最高 12℃，最低 3℃。"])
         print("STATUS 提示:", r["status"])
 
+    def test_local_tools_not_counted_against_web_rounds(self):
+        """轮数修复：联网额度用尽后本地工具仍可用（tools 只摘 web 三件套）。
+
+        闲聊上限 4 轮联网：连打 4 轮 web_search 后，第 5 轮请求的
+        tools 应不含 web_search 但仍含 calculator；calculator 这轮
+        不消耗联网额度，模型能继续用本地工具直到给出最终回答。
+        """
+        rounds = [mock_llm.tool_call_round(
+            tid="call_w%d" % i, name="web_search",
+            args='{"query": "新闻%d"}' % i) for i in range(4)]
+        rounds.append(mock_llm.tool_call_round(
+            tid="call_c", name="calculator", args='{"expression": "1+1"}'))
+        rounds.append(mock_llm.text_round("答案是 2。"))
+        with MockLLM(rounds=rounds) as srv:
+            with unittest.mock.patch.object(
+                    ai_client, "web_search",
+                    return_value="1. 某新闻（https://example.com/n）\n   摘要：x"):
+                r = run_client(srv.config, [], "多轮问题")
+        self.assertEqual(r["failed"], [], "不应失败: %s" % r["failed"])
+        self.assertEqual(r["done"], ["答案是 2。"])
+        self.assertEqual(len(srv.requests), 6, "应有 6 轮请求")
+        tool_names = lambda i: {t["function"]["name"]
+                                for t in srv.requests[i].get("tools") or []}
+        # 前 4 轮：联网额度未用尽，web 三件套在场
+        for i in range(4):
+            self.assertIn("web_search", tool_names(i))
+        # 第 5、6 轮（web 轮数已满 4）：只摘联网，本地工具仍在
+        for i in (4, 5):
+            self.assertNotIn("web_search", tool_names(i))
+            self.assertNotIn("read_webpage", tool_names(i))
+            self.assertIn("calculator", tool_names(i))
+            self.assertIn("get_schedule", tool_names(i))
+
 
 if __name__ == "__main__":
     unittest.main()

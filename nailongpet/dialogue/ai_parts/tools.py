@@ -142,9 +142,11 @@ def _tool_webpage_def():
             "function": {
                 "name": "web_search",
                 "description": (
-                    "联网搜索引擎。当用户的问题涉及新闻、时事、价格、天气、"
-                    "最新动态等你不确定或知识可能过时的内容时，先调用它搜索，"
-                    "再依据结果回答。闲聊、创作、常识类问题不要调用。"
+                    "联网搜索引擎。当用户的问题涉及新闻、时事、价格、"
+                    "最新动态等你不确定或知识可能过时的内容时，先调用它"
+                    "搜索，再依据结果回答。天气、时间、课表等本地工具"
+                    "能查的问题不要用本工具（天气用 get_weather）。"
+                    "闲聊、创作、常识类问题不要调用。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -238,9 +240,19 @@ TOOLS = {
 }
 
 
-def tool_definitions():
-    """payload["tools"] 用：全部注册工具的 OpenAI function 定义列表。"""
-    return [t["definition"] for t in TOOLS.values()]
+# 联网工具名单：受「联网搜索」开关与联网轮数上限共同约束的三件套。
+# 其余工具（计算器/课表/记忆等）不依赖联网，恒可用。
+WEB_TOOL_NAMES = frozenset({"web_search", "read_webpage", "read_spill"})
+
+
+def tool_definitions(include_web=True):
+    """payload["tools"] 用：注册工具的 OpenAI function 定义列表。
+
+    include_web=False 时只返回本地工具——用户关掉「联网搜索」
+    （或联网轮数用尽）后，模型仍能查课表、算数、翻记忆。
+    """
+    return [spec["definition"] for name, spec in TOOLS.items()
+            if include_web or name not in WEB_TOOL_NAMES]
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +289,8 @@ def _canonical_args(raw):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
 
 
-MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里模型最多自主调用工具的轮数
+MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里联网工具（web 三件套）的轮数上限
+TOTAL_TOOL_CAP = 12     # 全部工具轮数的安全兜底（防模型死循环烧 token）
 
 
 def _extract_sources(result_text, cap=8):

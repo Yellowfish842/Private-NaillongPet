@@ -47,6 +47,31 @@ class RegistryIntegrityTests(unittest.TestCase):
                          ["read_webpage"])
 
 
+class WebToolToggleTests(unittest.TestCase):
+    """联网开关语义修复：关联网只摘 web 三件套，本地工具恒可用。"""
+
+    def test_include_web_false_keeps_local_tools(self):
+        names = {d["function"]["name"]
+                 for d in tool_definitions(include_web=False)}
+        self.assertEqual(names & {"web_search", "read_webpage", "read_spill"},
+                         set())
+        for local in ("calculator", "run_python", "get_schedule",
+                      "get_current_time", "get_weather", "remember",
+                      "recall", "search_materials", "dict_lookup",
+                      "wiki_summary"):
+            self.assertIn(local, names)
+
+    def test_include_web_default_full(self):
+        names = {d["function"]["name"] for d in tool_definitions()}
+        self.assertEqual(names, set(TOOLS))
+
+    def test_web_search_description_delegates_weather(self):
+        """web_search 描述不再把「天气」列为触发场景，交给 get_weather。"""
+        desc = TOOLS["web_search"]["definition"]["function"]["description"]
+        self.assertNotIn("价格、天气、", desc)      # 旧的并列触发列表已删
+        self.assertIn("get_weather", desc)          # 明确指去本地天气工具
+
+
 class SpillSaveTests(unittest.TestCase):
     """_spill_save：长文落盘、短文跳过、TTL 清理。"""
 

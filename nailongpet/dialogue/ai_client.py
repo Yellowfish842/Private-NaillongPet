@@ -64,7 +64,7 @@ try:
         _TOOLS, _spill_save, _tool_web_search, _tool_read_webpage,
         _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
         WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
-        MAX_SEARCH_ROUNDS, _extract_sources,
+        MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
     )
 except ImportError:  # 被当成普通脚本运行
     from ai_parts.http import (
@@ -85,7 +85,7 @@ except ImportError:  # 被当成普通脚本运行
         _TOOLS, _spill_save, _tool_web_search, _tool_read_webpage,
         _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
         WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
-        MAX_SEARCH_ROUNDS, _extract_sources,
+        MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
     )
 
 def build_system_prompt(config):
@@ -197,20 +197,26 @@ class ChatClient(QThread):
         max_rounds = (int(cfg.get("max_tool_rounds", 6)) if serious
                       else MAX_SEARCH_ROUNDS)
         messages = list(self._payload["messages"])
-        # 认真模式的定义就是「先查证」：即使全局/会话关了闲聊搜索，
-        # 也强制启用工具（用户手动开认真模式即表示要联网查证）
-        use_tools = bool(cfg.get("web_search", True)) or serious
+        # 联网工具开关：闲聊模式用户可关；认真模式强制开（用户手动开
+        # 认真模式即表示要联网查证）。本地工具（计算器/课表/记忆等）
+        # 不依赖联网，恒注入——关「联网搜索」只摘掉 web_search 三件套。
+        web_enabled = bool(cfg.get("web_search", True)) or serious
+        use_tools = True
         # 方案三：本轮回合内的重复工具调用检测（同名同参 → 提醒模型）。
         # 生命周期是「一次回复」，跨消息不提醒——避免误伤合理的再次搜索。
         seen_calls = {}
-        searches = 0
+        web_rounds = 0      # 联网工具轮数（受 max_rounds 限制）
+        total_rounds = 0    # 全部工具轮数（安全兜底，防死循环烧 token）
         chunks = []
         usage_total = None
         try:
             while True:
                 payload = {"config": cfg, "messages": messages}
-                if use_tools and searches < max_rounds:
-                    payload["tools"] = tool_definitions()
+                if use_tools and total_rounds < TOTAL_TOOL_CAP:
+                    # 联网额度用尽后只注入本地工具，模型仍能查课表/
+                    # 算数/翻记忆，不会被一刀切断掉全部工具。
+                    payload["tools"] = tool_definitions(
+                        include_web=web_enabled and web_rounds < max_rounds)
                 round_text = []
                 tool_calls = []
                 try:
@@ -232,7 +238,7 @@ class ChatClient(QThread):
                 except ChatError:
                     # 个别网关不支持 tools 参数：第一轮就失败时，
                     # 降级为不带工具重试一次（鉴权/网络错误会再次失败并上报）
-                    if use_tools and searches == 0 and not chunks:
+                    if use_tools and total_rounds == 0 and not chunks:
                         use_tools = False
                         continue
                     raise
@@ -240,8 +246,13 @@ class ChatClient(QThread):
                     return
                 if not tool_calls:
                     break               # 模型给出最终回答，收工
-                # 模型要求联网搜索：执行后把结果作为 tool 消息回传，继续下一轮
-                searches += 1
+                # 模型要求调用工具：执行后把结果作为 tool 消息回传，
+                # 继续下一轮。轮数分开计：联网工具轮受 max_rounds 限制，
+                # 本地工具轮只受总兜底——查课表/算数不烧联网额度。
+                total_rounds += 1
+                if any((tc.get("function") or {}).get("name")
+                       in WEB_TOOL_NAMES for tc in tool_calls):
+                    web_rounds += 1
                 messages.append({
                     "role": "assistant",
                     "content": "".join(round_text) or None,
