@@ -1,0 +1,733 @@
+"""气泡渲染 mixin：HTML 组装、Markdown/公式渲染、流式整泡重画、历史重建。"""
+
+import uuid
+from pathlib import Path
+
+from PyQt5.QtCore import QUrl
+from PyQt5.QtGui import QTextCursor, QImage, QTextDocument
+
+try:
+    from .. import math_render
+    from ..markdown_render import _esc_html, _md_html, _fit_display_width
+    from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
+                         _history_save, _history_clear, _new_session_dict,
+                         _sessions_save)
+except ImportError:
+    import math_render
+    from markdown_render import _esc_html, _md_html, _fit_display_width
+    from chat_parts.common import (HISTORY_LIMIT, THINKING_TEXT,
+                                   _flatten_for_model, _history_save,
+                                   _history_clear, _new_session_dict,
+                                   _sessions_save)
+
+
+class BubbleRenderMixin(object):
+    # ================= 气泡渲染 =================
+    def _esc(self, s):
+        return _esc_html(s)
+
+    def _attachment_chip_html(self, path, is_image=False, meta=None):
+        """附件 chip：浅灰小胶囊（图标 + 文件名 + 类型），内嵌在消息
+        文字流里，视觉宽度基本固定（约三分之一对话区）。
+
+        文件名按显示宽度（全角=2 半角=1）截断出固定预算，末尾固定
+        带「[类型]」后缀。悬停弹预览：包在 <a href="attach:N"> 里，
+        highlighted 信号拿到 href 后查 _attach_hrefs 找到本地路径。
+        QTextBrowser 的 HTML 子集不支持圆角/内边距，用 &nbsp; 撑出
+        胶囊感。
+        """
+        path = str(path or "")
+        meta = meta or {}
+        name = meta.get("name") or (Path(path).name if path else "图片")
+        kind = (meta.get("kind") or Path(path).suffix.lstrip(".")
+                or ("图片" if is_image else "文件")).upper()
+        body_budget = 14                       # 显示宽度预算（半角单位）
+        shown = _fit_display_width(name, body_budget)
+        shown = "%s[%s]" % (shown, kind[:6])   # 末尾固定显示类型
+        if is_image and path:
+            icon = ('<img src="%s" width="16" height="16">'
+                    % Path(path).as_posix())
+        else:
+            icon = meta.get("icon") or ("🖼" if is_image else "📄")
+        href = "attach:%d" % self._attach_hrefs_seq
+        self._attach_hrefs[href] = path
+        self._attach_hrefs_seq += 1
+        return ('<a href="%s" style="color:#2b4a7a; '
+                'background-color:#eef3fa;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
+                % (href, icon, _esc_html(shown)))
+
+    def _greeting_hero_html(self, text):
+        """空会话问候：AI Life OS 式 hero 卡——顶部主蓝细条 + 橙色眉标
+        + 藏青大标题 + 蓝灰副行，替代普通欢迎气泡（截图同款观感）。"""
+        title = _esc_html(text or "嗨！有什么想聊的尽管说～")
+        return (
+            '<table width="100%%" cellspacing="0" cellpadding="0" '
+            'border="1" bordercolor="#dfe8f4" bgcolor="#ffffff">'
+            '<tr><td bgcolor="#2b5bd7">'
+            '<div style="font-size:4px;">&nbsp;</div></td></tr>'
+            '<tr><td style="padding:16px;">'
+            '<div style="color:#e8862e; font-size:10px; font-weight:600;">'
+            'WITH NAILONG · EVERY DAY</div>'
+            '<div style="font-size:20px; font-weight:700; color:#16294d;'
+            ' margin:6px 0 4px 0;">%s</div>'
+            '<div style="font-size:12px; color:#8294b4;">'
+            '随手聊天 · 发图片 · 丢文档进来问</div>'
+            '</td></tr></table>') % title
+
+    def _bubble_html(self, role, text, pending=False, error=False,
+                     image_paths=None, files=None, message_id=None,
+                     tokens=None, sources=None, steps=None, reasoning=None,
+                     elapsed=None, greeting=False):
+        # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
+        if greeting and role == "assistant" and not error and not pending:
+            return self._greeting_hero_html(text)
+        # 发送者行：奶龙用圆角头像图；「我」右侧显示人形头像
+        if role == "assistant":
+            who = ('<img src="nailong-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">奶龙</span>')
+            color = "#c0392b" if error else "#33415e"
+        else:
+            who = ('<img src="user-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">我</span>')
+            color = "#1f3a66"
+        # 流式期间同样走渲染（用户要求「先渲染再流式输出」）：每个
+        # 批次到达后整泡重画 Markdown/公式渲染结果，而非先吐纯文本
+        # 最后一次性渲染。复制代码登记与「复制代码」链接留到完成后。
+        code_sink = [] if (role == "assistant" and not error
+                           and not pending) else None
+        if role == "assistant" and not error and not pending:
+            # 助手回复（已完成）：Markdown 渲染（代码块登记供「复制代码」）
+            shown = self._math_markdown_html(
+                text or "", code_key=message_id, code_sink=code_sink)
+            if message_id:
+                self._code_blocks[message_id] = code_sink
+        elif role == "assistant" and pending:
+            # 流式中的助手回复：增量先经文本级渲染再上屏；公式按原始
+            # LaTeX 高亮显示（不做 WebEngine 位图渲染，杜绝重入风暴），
+            # 完成后 _replace_pending_bubble 才渲染成图片
+            shown = self._math_markdown_html(text or "", math_images=False)
+        elif role == "user" and not error:
+            # 用户消息：纯文本排版，但同样渲染闭合公式
+            shown = self._math_plain_html(text or "")
+        else:
+            # 错误提示：纯文本 + 换行
+            shown = _esc_html(text or "").replace("\n", "<br>")
+        if pending:
+            shown += '<span style="color:#2b5bd7;">▍</span>'
+        # Pi 式 agent 过程区（流式中）：步骤行（🔍搜索/📖读网页/💭思考）
+        # + 分隔线，置于正文之前——多轮工具调用过程对用户透明。
+        pre = []
+        if pending and role == "assistant":
+            # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
+            pre.append('<div style="color:#e8862e; font-size:11px;'
+                       ' font-weight:600;">生成中…</div>')
+        elif (role == "assistant" and not error and not pending
+                and elapsed):
+            # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
+            try:
+                secs = max(0.0, float(elapsed))
+            except (TypeError, ValueError):
+                secs = 0.0
+            pre.append('<div style="color:#94a3bd; font-size:11px;">'
+                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
+        if pending and steps:
+            for s in steps:
+                pre.append('<div style="color:#8a99b0; font-size:11px;">%s'
+                           '</div>' % _esc_html(s))
+            pre.append('<div style="color:#d9e3f2; font-size:10px;">'
+                       '────────────</div>')
+        # 思考过程：流式中是前置区块（正文随后流式插入）；完成后沉淀
+        # 为回答上方的灰色小字块（展示截断 600 字，全文存历史）。
+        if reasoning is not None and role == "assistant":
+            r = reasoning if len(reasoning) <= 600 else reasoning[:600] + "……"
+            block = ('<div style="color:#93a1b8; font-size:11px;">'
+                     '思考过程：%s</div>'
+                     % _esc_html(r).replace("\n", "<br>"))
+            if pending:
+                pre.append(block)
+            else:
+                shown = block + shown
+        if pre:
+            shown = "".join(pre) + shown
+        # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流，
+        # 悬停出预览（attach: 链接 + highlighted 信号）。
+        chips = []
+        for p in (image_paths or []):
+            chips.append(self._attachment_chip_html(p, is_image=True))
+        for f in (files or []):
+            chips.append(self._attachment_chip_html(
+                f.get("path") or "", is_image=False, meta=f))
+        chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
+        # 气泡：奶龙回复=白色卡片容器靠左；我=浅蓝卡片容器靠右
+        # （豆包式；表格 align="right" 实证生效 → QTextTableFormat 对齐）。
+        # 流式/错误=色块（流式受 UTF-16 位置追踪限制，不能包表格）。
+        if role == "assistant" and not error and not pending:
+            body = ('<table width="100%%" cellspacing="0" cellpadding="8" '
+                    'border="1" bordercolor="#dfe8f4" bgcolor="#ffffff">'
+                    '<tr><td>%s%s</td></tr></table>') % (chip_html, shown)
+        elif role == "user" and not error:
+            body = ('<table align="right" width="72%%" cellspacing="0" '
+                    'cellpadding="8" border="1" bordercolor="#d4e3f8" '
+                    'bgcolor="#e9f1fd"><tr><td><span style="color:%s;">'
+                    '%s%s</span></td></tr></table>') % (color, chip_html,
+                                                        shown)
+        else:
+            bg = "#fdecec" if error else "#eef4ff"
+            body = ('<span style="background-color:%s; color:%s;">%s%s</span>'
+                    ) % (bg, color, chip_html, shown)
+        if not body.strip():
+            body = ('<span style="background-color:#eef4ff; color:%s;">'
+                    '（图片）</span>') % (color,)
+        # 本次回复的 token 消耗（气泡下方小字）
+        if role == "assistant" and not pending and not error and tokens:
+            try:
+                total = int(tokens.get("total") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if total > 0:
+                if tokens.get("estimated"):
+                    tip = "本次回复约消耗 %d tokens" % total
+                else:
+                    tip = ("本次消耗 %d tokens（提问 %d + 回复 %d）"
+                           % (total, int(tokens.get("prompt") or 0),
+                              int(tokens.get("completion") or 0)))
+                body += ('<div style="font-size:10px; color:#9aa9c2;'
+                         ' margin-top:2px;">%s</div>' % tip)
+        # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开
+        if (sources and role == "assistant" and not pending
+                and not error):
+            cite = []
+            for i, s in enumerate(sources[:8]):
+                if not isinstance(s, dict) or not (s.get("url") or ""):
+                    continue
+                title = str(s.get("title") or s.get("url") or "来源")
+                t = title if len(title) <= 34 else title[:33] + "…"
+                cite.append('<a href="%s" style="color:#2b5bd7;'
+                            ' font-size:11px;">[%d] %s</a>'
+                            % (_esc_html(str(s.get("url"))), i + 1,
+                               _esc_html(t)))
+            if cite:
+                body += ('<div style="margin-top:4px; color:#9aa9c2;'
+                         ' font-size:11px;">来源：%s</div>'
+                         % "&nbsp;".join(cite))
+        # 动作行：独立小按钮（复制 / 删除 / 失败重试）。
+        # 删除=连着上面的提问一起删（一对）；多选模式已按需求移除。
+        if message_id:
+            links = []
+            if role == "assistant" and not error and not pending:
+                links.append('<a href="copymsg:%s" style="color:#2b5bd7;'
+                             ' background:#eef4fe; border:1px solid #cfdff6;'
+                             ' font-size:11px; text-decoration:none;">'
+                             '⧉ 复制</a>' % message_id)
+            if role == "assistant" and error:
+                links.append('<a href="retry:%s" style="color:#c0392b;'
+                             ' background:#fdf0ee; border:1px solid #ecc8c2;'
+                             ' font-size:11px; text-decoration:none;">'
+                             '↻ 重试</a>' % message_id)
+            links.append('<a href="delmsg:%s" style="color:#a2402c;'
+                         ' background:#faf1ee; border:1px solid #e8cfc6;'
+                         ' font-size:11px; text-decoration:none;">'
+                         '删除</a>' % message_id)
+            body += ('<div style="margin-top:3px;">%s</div>'
+                     % '&nbsp;&nbsp;'.join(links))
+        # 发送者行：奶龙靠左（名字=点缀橙）；我靠右（名字=蓝灰）。注意
+        # append() 会丢弃 div 的 align/text-align（实验实证），所以右
+        # 对齐用无边框小表格实现。
+        name_color = "#e8862e" if role == "assistant" else "#7d8db1"
+        if role == "assistant":
+            head = ('<div><span style="font-size:11px; color:%s;">'
+                    '%s</span></div>') % (name_color, who)
+        else:
+            head = ('<table align="right" border="0" cellspacing="0" '
+                    'cellpadding="0"><tr><td><span style="font-size:11px; '
+                    'color:%s;">%s</span></td></tr></table>') % (name_color,
+                                                                 who)
+        return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
+
+    def _append_bubble(self, role, text, pending=False, error=False,
+                       image_paths=None, files=None, ghost=False):
+        """ghost=True 表示不进入 _history 的提示气泡（欢迎语等），
+        不参与「回复 <-> 历史」配对，也不会被删除操作命中。"""
+        if not pending and self._stream_start is not None:
+            self._flush_streaming_bubble()
+        # 公共：维护逻辑消息列表
+        message = {"role": role, "text": text or "", "error": bool(error)}
+        # ghost 气泡（欢迎语等）不分配 id：不显示“选择删除”入口
+        if role == "assistant" and not pending and not ghost:
+            message["id"] = uuid.uuid4().hex
+        if ghost:
+            message["ghost"] = True
+        paths = [str(p) for p in (image_paths or [])]
+        if paths:
+            message["images"] = paths
+            message["thumbs"] = [self._thumb_data_url(p) for p in paths]
+        if files:
+            message["files"] = list(files)
+        self._history_view_messages.append(message)
+        if pending:
+            self._stream_view_index = len(self._history_view_messages) - 1
+
+        # 写入 QTextDocument
+        self._ensure_image_resources(paths)
+        start, end = self._append_html_region(self._bubble_html(
+            role, text, pending, error, paths, files,
+            message_id=None if pending else message.get("id"),
+            greeting=ghost))
+        if pending:
+            self._stream_bubble_start = start
+            self._stream_end = end
+            self._stream_start = end - len(
+                (text + "▍").encode("utf-16-le")) // 2
+            self._stream_placeholder = True
+        self._scroll_bottom()
+
+    def _append_html_region(self, html):
+        """在文档末尾追加 HTML，返回精确区间 (start, end)。
+
+        不用 QTextBrowser.append() 的两个原因（流式重画逐帧调用，
+        缺陷会被放大成可见 bug）：
+        1. append 只在「末块非空」时才补段落分隔，而调用方按
+           previous_end+1 估算区间起点——用户气泡是表格，表格后必
+           有一个隐式空末块，于是每帧重画都残留一个空段落，气泡前
+           堆积大量空行；
+        2. append 内部 ensureCursorVisible() 会把视口强行拽到底部，
+           用户流式期间往上翻会被反复拉回，自家的 at_bottom 跟随
+           逻辑形同虚设。
+        这里用光标显式插入：末块有文字时先 insertBlock 起新段；
+        空末块（表格后的隐式空段）直接并入，起点即插入点，逐帧
+        精确、不残留。
+        """
+        doc = self._view.document()
+        cursor = QTextCursor(doc)
+        cursor.movePosition(QTextCursor.End)
+        if not doc.isEmpty() and cursor.block().text():
+            cursor.insertBlock()
+        start = cursor.position()
+        cursor.insertHtml(html)
+        cursor.movePosition(QTextCursor.End)
+        return start, cursor.position()
+
+    def _ensure_image_resources(self, paths):
+        """把本地图片注册进 QTextDocument 供 <img> 显示。"""
+        doc = self._view.document()
+        for p in (paths or []):
+            if doc.resource(QTextDocument.ImageResource,
+                            QUrl(Path(p).as_posix())).isNull():
+                doc.addResource(QTextDocument.ImageResource,
+                                QUrl(Path(p).as_posix()), QImage(p))
+
+    # ---------------- 公式渲染（MathJax SVG -> 高清图片内嵌） ----------------
+    def _math_max_width(self):
+        """公式图片最大显示宽度（跟随视图宽度，带下限兜底）。"""
+        try:
+            w = self._view.viewport().width()
+        except RuntimeError:
+            w = 0
+        return max(220, w - 48) if w and w > 300 else 324
+
+    def _math_segment_html(self, kind, content, color):
+        """单个公式片段 -> 内嵌高清 <img>；渲染失败回退原始 LaTeX 文本。"""
+        display = (kind == "block")
+        result = math_render.render_png(content, color=color, display=display)
+        if result is None:
+            # 回退：保留原始 LaTeX（便于复制，也不丢信息）
+            raw = ("$$%s$$" % content.strip()) if kind == "block" \
+                else ("$%s$" % content)
+            return ('<span style="font-family:Menlo,Consolas,monospace; '
+                    'font-size:12px; color:#55708f;">%s</span>'
+                    % _esc_html(raw))
+        png, w, h = result
+        doc = self._view.document()
+        img = QImage.fromData(png)
+        url = "math:" + math_render.cache_key(content, display, color)
+        doc.addResource(QTextDocument.ImageResource, QUrl(url), img)
+        max_w = self._math_max_width()
+        if w > max_w:
+            h = max(1, round(h * max_w / w))
+            w = max_w
+        if kind == "block":
+            # 显式 top/bottom（Qt 对 margin 简写支持不稳），给公式留呼吸感
+            return ('<div align="center" '
+                    'style="margin-top:6px; margin-bottom:6px;">'
+                    '<img src="%s" width="%d" height="%d"></div>'
+                    % (url, w, h))
+        # vertical-align:middle + 位图内竖向补偿（_inline_pad_ex）共同
+        # 实现数学中轴对齐：位图中心被补到公式中轴上，再对正文居中
+        return ('<img src="%s" width="%d" height="%d" '
+                'style="vertical-align:middle;">' % (url, w, h))
+
+    @staticmethod
+    def _has_math(segments):
+        return any(kind != "text" for kind, _ in segments)
+
+    def _math_markdown_html(self, text, code_key=None, code_sink=None,
+                            math_images=True):
+        """已完成助手回复：公式占位 -> Markdown 渲染 -> 占位替换为公式图片。
+
+        占位符方案保证公式内容不会被 Markdown 规则（转义/加粗/表格）
+        破坏，也保证代码块内的 $ 不会被误判（split_math 已处理）。
+
+        math_images=False（流式中）：公式不做 WebEngine 位图渲染，显示
+        为原始 LaTeX 等宽高亮——流式重画由定时器驱动，render_png 的
+        嵌套事件循环期间增量信号可重入渲染（JS 结果槽 'r0' 被覆盖、
+        每次等满超时），曾把 UI 线程压垮（内存暴涨死机）；完成后
+        _replace_pending_bubble 走完整渲染，公式此时才变成图片。
+        """
+        segments = math_render.split_math(text)
+        if not self._has_math(segments):
+            return _md_html(text, code_key=code_key, code_sink=code_sink)
+        pieces, table = [], {}
+        for idx, (kind, content) in enumerate(segments):
+            if kind == "text":
+                pieces.append(content)
+                continue
+            ph = "\x02MATH%d\x03" % idx
+            pieces.append(ph)
+            if math_images:
+                table[ph] = self._math_segment_html(
+                    kind, content, math_render.COLOR_ASSISTANT)
+            else:
+                raw = ("$$%s$$" % content.strip()) if kind == "block" \
+                    else ("$%s$" % content)
+                table[ph] = ('<code style="font-family:Menlo,Consolas,'
+                             'monospace; font-size:12px; color:#55708f;">%s'
+                             '</code>' % _esc_html(raw))
+        joined = _md_html("".join(pieces), code_key=code_key,
+                          code_sink=code_sink)
+        for ph, html in table.items():
+            joined = joined.replace(ph, html)
+        return joined
+
+    def _math_plain_html(self, text):
+        """用户消息（纯文本排版）中同样支持公式。"""
+        segments = math_render.split_math(text)
+        if not self._has_math(segments):
+            return _esc_html(text or "").replace("\n", "<br>")
+        parts = []
+        for kind, content in segments:
+            if kind == "text":
+                parts.append(_esc_html(content).replace("\n", "<br>"))
+            else:
+                parts.append(self._math_segment_html(
+                    kind, content, math_render.COLOR_USER))
+        return "".join(parts)
+
+    def _update_streaming_bubble(self):
+        """兼容旧调用：把待刷新的增量排入定时器。"""
+        if not self._stream_pending_text:
+            return
+        if not self._stream_timer.isActive():
+            self._stream_timer.start(30)
+
+    def _flush_streaming_bubble(self):
+        """流式合批刷新（渲染式流式）：把自上次重画以来的增量先经过
+        Markdown/公式渲染，再整泡重画上屏。
+
+        旧实现按 UTF-16 游标把纯文本增量插进文档、完成后才整泡渲染；
+        改为「先渲染再输出」后统一走 _rewrite_pending_bubble——增量
+        不再直接插入，_stream_pending_text 只作脏标记。30ms 合批 +
+        120ms 节流由 _rewrite_pending_bubble 内部保证。
+        """
+        if self._stream_timer.isActive():
+            self._stream_timer.stop()
+        if self._stream_start is None or not self._stream_pending_text:
+            return
+        self._rewrite_pending_bubble()
+
+    def _rewrite_pending_bubble(self):
+        """整泡重画待回复气泡（渲染式流式的唯一上屏路径）。
+
+        步骤块/思考区/正文增量变化时都走这里：增量先经 Markdown/公式
+        渲染再重画。直接调用（步骤切换等低频事件）立即重画；由定时器
+        驱动的正文重画带 120ms 节流，避免长回答 O(n²) 重画拖慢 UI。
+        重画后重算流式游标标记，待落脏标记一并清空。
+        """
+        if self._stream_start is None:
+            return
+        if self._stream_pending_text:
+            import time as _time
+            now = _time.monotonic()
+            if (self._stream_last_rewrite
+                    and now - self._stream_last_rewrite < 0.12):
+                # 距上次重画太近：排定下一次（合批节流）
+                if not self._stream_timer.isActive():
+                    self._stream_timer.start(30)
+                return
+            self._stream_last_rewrite = now
+        sb = self._view.verticalScrollBar()
+        old_value = sb.value()
+        at_bottom = old_value >= sb.maximum() - 12
+        cursor = QTextCursor(self._view.document())
+        cursor.setPosition(self._stream_bubble_start)
+        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+        cursor.removeSelectedText()
+        reasoning = self._stream_reasoning \
+            if self._stream_reasoning_shown else None
+        text = self._full_reply
+        placeholder = not (reasoning or text)
+        if placeholder:
+            text = THINKING_TEXT
+        start, end = self._append_html_region(self._bubble_html(
+            "assistant", text, pending=True, steps=self._stream_steps,
+            reasoning=reasoning))
+        self._stream_bubble_start = start
+        self._stream_end = end
+        self._stream_start = end - len(
+            (text + "▍").encode("utf-16-le")) // 2
+        self._stream_placeholder = placeholder
+        self._stream_trailing_cr = text.endswith("\r")
+        self._stream_pending_text = ""   # 待落脏标记已随重画消费
+        if at_bottom:
+            sb.setValue(sb.maximum())
+
+    def _reset_stream_pending(self):
+        if self._stream_timer.isActive():
+            self._stream_timer.stop()
+        self._stream_pending_text = ""
+        self._stream_last_rewrite = 0.0
+        self._stream_start = None
+        self._stream_view_index = None
+        self._stream_end = None
+        self._stream_bubble_start = None
+        self._stream_placeholder = False
+        self._stream_trailing_cr = False
+
+    def _replace_pending_bubble(self, text, error=False, tokens=None,
+                                sources=None, reasoning=None, elapsed=None):
+        if self._stream_start is None:
+            return
+        # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
+        idx = self._stream_view_index
+        self._history_view_messages[idx] = {
+            "role": "assistant", "text": text or "", "error": bool(error),
+            "id": uuid.uuid4().hex}
+        if tokens and not error:
+            self._history_view_messages[idx]["tokens"] = dict(tokens)
+        if sources:
+            self._history_view_messages[idx]["sources"] = list(sources)
+        if reasoning:
+            self._history_view_messages[idx]["reasoning"] = str(reasoning)
+        if elapsed is not None and not error:
+            self._history_view_messages[idx]["elapsed"] = elapsed
+        sb = self._view.verticalScrollBar()
+        old_value = sb.value()
+        at_bottom = old_value >= sb.maximum() - 12
+        cursor = QTextCursor(self._view.document())
+        cursor.setPosition(self._stream_bubble_start)
+        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+        cursor.removeSelectedText()
+        self._reset_stream_pending()
+        m = self._history_view_messages[idx]
+        self._append_html_region(self._bubble_html(
+            "assistant", m["text"], error=bool(error),
+            message_id=m["id"],
+            tokens=m.get("tokens"), sources=m.get("sources"),
+            reasoning=m.get("reasoning"), elapsed=m.get("elapsed")))
+        sb.setValue(sb.maximum() if at_bottom else old_value)
+
+    def _remove_pending_bubble(self):
+        if self._stream_start is None:
+            return
+        del self._history_view_messages[self._stream_view_index]
+        sb = self._view.verticalScrollBar()
+        old_value = sb.value()
+        cursor = QTextCursor(self._view.document())
+        cursor.setPosition(self._stream_bubble_start)
+        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+        cursor.removeSelectedText()
+        self._reset_stream_pending()
+        sb.setValue(old_value)
+
+    def _render_history(self):
+        self._reset_stream_pending()
+        self._reply_history_indices.clear()
+        if not self._history:
+            self._history_view_messages = [
+                {"role": "assistant", "text": self._greeting_text(),
+                 "ghost": True}]
+        else:
+            self._history_view_messages = []
+            pending_users = []
+            for index, history_message in enumerate(self._history):
+                role = history_message.get("role")
+                content = history_message.get("content", "")
+                if isinstance(content, list):
+                    content = _flatten_for_model(history_message).get("content", "")
+                message = {"role": role, "text": content}
+                # 错误回复（_on_failed 写入时带 ⚠️ 前缀）：重建视图时
+                # 保留错误标记，重开后仍渲染成红色气泡 + 重试链接，
+                # 否则会被当成正常回复走白卡 Markdown 渲染。
+                if (role == "assistant" and isinstance(content, str)
+                        and content.startswith("⚠️")):
+                    message["error"] = True
+                paths = history_message.get("images") or []
+                if paths:
+                    message["images"] = [str(p) for p in paths]
+                    message["thumbs"] = [self._thumb_data_url(p)
+                                         for p in paths]
+                file_meta = history_message.get("files") or []
+                if file_meta:
+                    message["files"] = list(file_meta)
+                if role == "user":
+                    pending_users.append(index)
+                elif role == "assistant":
+                    message_id = uuid.uuid4().hex
+                    message["id"] = message_id
+                    if isinstance(history_message.get("tokens"), dict):
+                        message["tokens"] = dict(history_message["tokens"])
+                    if history_message.get("reasoning"):
+                        message["reasoning"] = str(
+                            history_message["reasoning"])
+                    if isinstance(history_message.get("elapsed"),
+                                  (int, float)):
+                        message["elapsed"] = float(
+                            history_message["elapsed"])
+                    self._reply_history_indices[message_id] = {
+                        "assistant": index,
+                        "users": pending_users[:],
+                    }
+                    pending_users.clear()
+                self._history_view_messages.append(message)
+        self._render_native_history()
+
+    def _render_native_history(self):
+        """按逻辑消息列表重画 QTextDocument。"""
+        self._view.clear()
+        self._ensure_avatar_resource()   # clear() 会顺带清掉文档资源缓存
+        self._code_blocks.clear()        # 重画后各消息重新登记自己的代码块
+        self._attach_hrefs.clear()       # 重画后各 chip 重新登记悬停预览路径
+        for m in self._history_view_messages:
+            paths = [str(p) for p in (m.get("images") or [])]
+            self._ensure_image_resources(paths)
+            mid = m.get("id")
+            deletable = (m.get("role") == "assistant"
+                         and not m.get("ghost") and mid)
+            self._append_html_region(self._bubble_html(
+                m.get("role"), m.get("text", ""),
+                error=bool(m.get("error")),
+                image_paths=paths, files=m.get("files") or [],
+                message_id=mid if deletable else None,
+                tokens=m.get("tokens"), sources=m.get("sources"),
+                reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                greeting=bool(m.get("ghost"))))
+        self._update_token_total()
+        self._scroll_bottom()
+
+    def _sync_reply_history_indices(self):
+        """Rebuild stable reply mappings after history trimming or appending."""
+        assistant_views = [m for m in self._history_view_messages
+                           if m.get("role") == "assistant"
+                           and m.get("id") and not m.get("ghost")]
+        history_assistants = [i for i, m in enumerate(self._history)
+                              if m.get("role") == "assistant"]
+        mapping = {}
+        for view, index in zip(assistant_views, history_assistants):
+            users = []
+            for prior in range(index - 1, -1, -1):
+                if self._history[prior].get("role") == "assistant":
+                    break
+                if self._history[prior].get("role") == "user":
+                    users.insert(0, prior)
+            mapping[view["id"]] = {"assistant": index, "users": users}
+        self._reply_history_indices = mapping
+
+    def _register_reply_message(self, view_index):
+        if view_index is None or not (0 <= view_index < len(self._history_view_messages)):
+            return
+        message = self._history_view_messages[view_index]
+        if message.get("role") != "assistant" or not message.get("id"):
+            return
+        self._sync_reply_history_indices()
+
+    def _delete_reply_pair(self, mid):
+        """删除一条回复及它对应的提问（一对）。多选模式已移除。
+
+        mid：消息视图 id（错误回复同样支持——失败记录也没必要留）。
+        删光全部消息时：整个会话重置为空白对话（人设/独立设置一并
+        清除），而不是留下一个还挂着旧人设标题的空壳。
+        """
+        if self._stream_start is not None or (
+                self._client is not None and self._client.isRunning()):
+            self._set_status("请等奶龙回复完成后再删除")
+            return
+        mapping = self._reply_history_indices.get(mid)
+        if not mapping:
+            return
+        remove_indices = {mapping["assistant"]}
+        remove_indices.update(mapping.get("users") or [])
+        updated = [m for i, m in enumerate(self._history)
+                   if i not in remove_indices]
+        try:
+            if self._cfg.get("remember", True):
+                _history_save(updated)
+            else:
+                _history_clear()
+        except OSError as exc:
+            self._set_status("保存删除结果失败，聊天记录未更改：%s" % exc)
+            return
+        self._history = updated
+        if not updated:
+            self._reset_current_session_blank()
+            self._flash_feedback("已删光：对话已重置为空白")
+            return
+        self._session_sync()
+        self._render_history()
+        self._flash_feedback("已删除这组提问和回复")
+
+    def _reset_current_session_blank(self):
+        """把当前会话整体重置为空白对话（原地替换，不新增侧栏条目）。
+
+        清空消息、人设、独立大脑（随机度/回复长度等回落全局）、标题
+        与人设标签；对话页面回到只有通用问候语的初始状态。
+        """
+        old = self._session or {}
+        sessions = (self._sessions_data or {}).get("sessions", [])
+        fresh = _new_session_dict()
+        idx = next((i for i, s in enumerate(sessions)
+                    if s.get("id") == old.get("id")), None)
+        if idx is not None:
+            sessions[idx] = fresh
+        else:
+            sessions.insert(0, fresh)
+        self._sessions_data["active_id"] = fresh["id"]
+        self._apply_session(fresh)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)      # 空列表快照
+            except Exception:
+                pass
+        else:
+            _history_clear()
+        self._refresh_sidebar()
+
+    def _greeting_text(self):
+        """空历史时的欢迎语：从人设提取名字，提不到就用通用问候。
+
+        用会话级生效人设（brain 优先）而非全局配置——删光消息重置
+        成空白会话后，旧人设的名字不该再出现在问候语里；人设开关
+        关闭时也只用通用问候。
+        """
+        import re
+        prompt = (self._effective_persona() if self._persona_enabled()
+                  else "").strip()
+        m = re.search(r"你是([\u4e00-\u9fa5A-Za-z0-9]{1,12})", prompt)
+        name = m.group(1) if m else ""
+        if name and not any(w in name for w in ("一个", "一名", "只")):
+            return "嗨，我是%s！有什么想聊的尽管说～" % name
+        if name:
+            name = name.split("一个")[0].split("一名")[0]
+            if name:
+                return "嗨，我是%s！有什么想聊的尽管说～" % name
+        return "嗨！有什么想聊的尽管说～（也可以发图片给我看）"
+
+    def _scroll_bottom(self):
+        sb = self._view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _trim_history(self):
+        if len(self._history) > HISTORY_LIMIT:
+            self._history = self._history[-HISTORY_LIMIT:]

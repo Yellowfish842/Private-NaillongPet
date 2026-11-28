@@ -1,0 +1,259 @@
+"""窗口壳 mixin：消息区视图构建、打开/拖动、附件预览弹窗、事件收尾。"""
+
+from pathlib import Path
+
+from PyQt5.QtCore import Qt, QUrl, QSize
+from PyQt5.QtGui import (QPixmap, QCursor, QDesktopServices, QTextDocument)
+from PyQt5.QtWidgets import (QLabel, QTextBrowser, QFrame, QApplication,
+                             QToolTip)
+
+try:
+    from .. import ai_config, avatar as avatar_mod
+    from ..file_extract import describe_file
+    from ..markdown_render import _esc_html
+    from .common import IMAGE_EXTS, _flatten_for_model
+except ImportError:
+    import ai_config
+    import avatar as avatar_mod
+    from file_extract import describe_file
+    from markdown_render import _esc_html
+    from chat_parts.common import IMAGE_EXTS, _flatten_for_model
+
+
+class WindowChromeMixin(object):
+    # ================= 消息区视图 =================
+    def _build_view(self):
+        """创建消息区视图（QTextBrowser 原生渲染，单一模式）。"""
+        self._view = QTextBrowser()
+        self._view.setFrameShape(QFrame.NoFrame)
+        self._view.setOpenLinks(False)
+        self._view.setOpenExternalLinks(False)
+        # 消息区拒收拖放：QTextBrowser 是 QAbstractScrollArea，真正接收
+        # 拖放事件的是 viewport（外壳 setAcceptDrops(False) 管不到它，
+        # 真机实测仍拖不进文件）——两层都要关，事件才能上抛到窗口。
+        self._view.setAcceptDrops(False)
+        self._view.viewport().setAcceptDrops(False)
+        self._view.setStyleSheet(
+            "QTextBrowser{background:transparent; border:none;}")
+        self._body_lay.addWidget(self._view, 1)
+        self._view.anchorClicked.connect(self._on_anchor_clicked)
+        # 悬停在附件 chip 上弹浮动预览（highlighted：进链接发 href、
+        # 离开发空串，正好对应「显示/隐藏预览」两个动作）
+        self._view.highlighted.connect(self._on_link_hovered)
+        self._ensure_avatar_resource()
+
+    def _ensure_avatar_resource(self):
+        """注册气泡发送者行头像（奶龙 + 我），56px 原图按 28px 显示（高分屏更清晰）。"""
+        try:
+            doc = self._view.document()
+        except RuntimeError:
+            return
+        # 奶龙：从待机精灵图切的圆角头像
+        url = QUrl("nailong-avatar")
+        existing = doc.resource(QTextDocument.ImageResource, url)
+        if existing is None or existing.isNull():
+            doc.addResource(QTextDocument.ImageResource, url,
+                            avatar_mod.load_avatar(56))
+        # 「我」：代码绘制的蓝底人形头像（与奶龙同风格对称）
+        url_u = QUrl("user-avatar")
+        existing_u = doc.resource(QTextDocument.ImageResource, url_u)
+        if existing_u is None or existing_u.isNull():
+            doc.addResource(QTextDocument.ImageResource, url_u,
+                            avatar_mod.load_user_avatar(56))
+
+    def _view_is_built(self):
+        return getattr(self, "_view", None) is not None
+
+    def _on_anchor_clicked(self, url):
+        """轻量模式链接：copy: 复制代码块 / copymsg: 复制整条回复 /
+        delmsg: 删除回复及提问 / retry: 重试失败回复 / file: 打开文件。"""
+        if url.scheme() == "attach":
+            return          # 附件 chip：悬停即预览，点击不导航
+        if url.scheme() == "copy":
+            # 复制代码块（copy:<消息id>:<块下标>）
+            key, _, idx_s = url.toString()[len("copy:"):].partition(":")
+            blocks = self._code_blocks.get(key) or []
+            try:
+                idx = int(idx_s.split("#")[0])
+                code_text = blocks[idx]
+            except (ValueError, IndexError):
+                return
+            QApplication.clipboard().setText(code_text)
+            self._flash_feedback("代码已复制")
+        elif url.scheme() == "copymsg":
+            # 复制整条 AI 回复的原文（Markdown 源文本，非渲染后的 HTML）
+            mid = url.toString()[len("copymsg:"):].split("#")[0]
+            mapping = self._reply_history_indices.get(mid)
+            idx = mapping.get("assistant") if mapping else None
+            if not isinstance(idx, int) or not (0 <= idx < len(self._history)):
+                return
+            content = self._history[idx].get("content")
+            if isinstance(content, list):
+                content = _flatten_for_model(self._history[idx]).get(
+                    "content", "")
+            QApplication.clipboard().setText(str(content or ""))
+            self._flash_feedback("已复制到剪贴板")
+        elif url.scheme() == "delmsg":
+            # 删除这条回复 + 它对应的提问（一对）
+            self._delete_reply_pair(
+                url.toString()[len("delmsg:"):].split("#")[0])
+        elif url.scheme() == "retry":
+            self._retry_failed(
+                url.toString()[len("retry:"):].split("#")[0])
+        elif url.scheme() == "file":
+            path = Path(url.toLocalFile())
+            if path.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        elif url.scheme() in ("http", "https"):
+            # 认真模式来源链接：系统浏览器打开
+            QDesktopServices.openUrl(url)
+
+    # ================= 附件 chip 悬停预览 =================
+    def _on_link_hovered(self, link):
+        """鼠标悬停消息区链接：attach: 开头 = 附件 chip → 弹浮动预览；
+        悬停其它链接或移开（发空串）→ 收起预览。"""
+        s = str(link or "")
+        path = self._attach_hrefs.get(s) if s.startswith("attach:") else None
+        if path and Path(path).exists():
+            self._show_attach_preview(path)
+        else:
+            self._hide_attach_preview()
+
+    def _show_attach_preview(self, path):
+        """在鼠标附近弹出无边框小窗：图片显示大图，文件显示信息卡。"""
+        p = Path(path)
+        if self._hover_preview is None:
+            lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
+                         | Qt.WindowStaysOnTopHint)
+            lbl.setStyleSheet(
+                "QLabel{background:#ffffff; border:1px solid #c9d8ee;"
+                " border-radius:8px; padding:8px; color:#33415e;}")
+            self._hover_preview = lbl
+        lbl = self._hover_preview
+        if p.suffix.lower() in IMAGE_EXTS:
+            pm = QPixmap(str(p))
+            if pm.isNull():
+                self._hide_attach_preview()
+                return
+            pm = pm.scaled(280, 280, Qt.KeepAspectRatio,
+                           Qt.SmoothTransformation)
+            lbl.setPixmap(pm)
+            lbl.resize(pm.size() + QSize(16, 16))   # QSS padding 8px 四周
+        else:
+            try:
+                meta = describe_file(str(p))
+            except Exception:
+                meta = {"icon": "📄", "name": p.name, "kind": "",
+                        "size": ""}
+            size = meta.get("size") or ""
+            lbl.setText('<div style="font-size:26px;">%s</div>'
+                        '<div style="font-size:14px;"><b>%s</b></div>'
+                        '<div style="font-size:12px; color:#888888;">%s%s</div>'
+                        % (meta.get("icon", "📄"),
+                           _esc_html(meta.get("name") or p.name),
+                           _esc_html(str(meta.get("kind") or "").upper()),
+                           (" · " + size) if size else ""))
+            lbl.adjustSize()
+        # 显示在鼠标附近并整体收进屏幕内
+        g = QCursor.pos()
+        screen = QApplication.screenAt(g) or QApplication.primaryScreen()
+        if screen is not None:
+            av = screen.availableGeometry()
+            x = max(min(g.x() + 18, av.right() - lbl.width() - 4),
+                    av.left() + 4)
+            y = max(min(g.y() + 18, av.bottom() - lbl.height() - 4),
+                    av.top() + 4)
+            lbl.move(x, y)
+        lbl.show()
+        lbl.raise_()
+
+    def _hide_attach_preview(self):
+        if self._hover_preview is not None and self._hover_preview.isVisible():
+            self._hover_preview.hide()
+
+    def _flash_feedback(self, text):
+        """操作反馈：状态栏 + 鼠标附近气泡双保险（状态栏可能被忽略）。"""
+        self._set_status(text)
+        try:
+            QToolTip.showText(QCursor.pos(), text, self)
+        except RuntimeError:
+            pass
+
+    # ================= 聊天窗口拖动 =================
+    def _drag_chat_window(self, x, y):
+        """拖动标题栏；越过边界后立即按阻力返回，不使用慢动画。"""
+        bounds = self.screen().availableGeometry() if self.screen() else None
+        if bounds is None:
+            self.move(x, y)
+            return
+        max_x = bounds.right() - self.width() + 1
+        max_y = bounds.bottom() - self.height() + 1
+        clamped_x = max(bounds.left(), min(int(x), max_x))
+        clamped_y = max(bounds.top(), min(int(y), max_y))
+        # 严格钳制：不会把标题栏拖到屏幕外，也不会产生页面级过冲。
+        self.move(clamped_x, clamped_y)
+
+
+    # ================= 打开 =================
+    def show_chat(self):
+        """打开窗口。配置刚被改过（比如刚登录）时重新加载。"""
+        was_logged = bool(self._cfg.get("api_key"))
+        self._cfg = self._effective_cfg()
+        self._sync_serious_btn()   # 认真模式按钮跟随最新配置
+        if ai_config.is_logged_in(self._cfg):
+            if not was_logged and not self._history:
+                self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
+            self._set_status("")
+        else:
+            self._set_status("未登录：点「大脑设置」填 API Key 就能聊啦")
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._input.setFocus()
+
+    def show_bubble(self, text):
+        """兼容外部调用（PetWindow.show_bubble 同名不同义，这里就是聊天气泡）。"""
+        self._append_bubble("assistant", text, ghost=True)
+
+    # ================= 事件 =================
+    def eventFilter(self, obj, event):
+        from PyQt5.QtCore import QEvent
+        if obj is self._input and event.type() == QEvent.KeyPress:
+            # ⌘V（macOS Command = Qt.MetaModifier）兜底入口：剪贴板里是
+            # 文件时直接加附件。拖放依赖 macOS 拖拽会话（本应用真机一直
+            # 不触发），剪贴板链路完全独立、可靠——Finder 里 ⌘C 复制
+            # 文件后到这里 ⌘V 即可。剪贴板没有文件则放行走默认文本粘贴。
+            if event.key() == Qt.Key_V and \
+                    event.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
+                try:
+                    md = QApplication.clipboard().mimeData()
+                    if md.hasUrls():
+                        paths = [u.toLocalFile() for u in md.urls()
+                                 if u.isLocalFile()]
+                        if paths:
+                            self._add_attachments(paths)
+                            return True
+                except Exception:
+                    pass
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and \
+                    not event.modifiers() & Qt.ShiftModifier:
+                self.send()
+                return True
+        return super().eventFilter(obj, event)
+
+    def closeEvent(self, e):
+        self._stream_generation += 1
+        if self._stream_start is not None:
+            if self._client is not None:
+                self._client.cancel()
+            if self._full_reply:
+                self._finish_reply()
+            else:
+                self._remove_pending_bubble()
+                self._reset_send_button()
+        self._reset_stream_pending()
+        if not self._cleanup_client():
+            e.ignore()
+            self._set_status("上一条请求仍在停止，请稍后关闭")
+            return
+        super().closeEvent(e)

@@ -1,0 +1,353 @@
+"""多会话 mixin：会话表读写、切换/删除/导出、侧栏联动、独立大脑合并。"""
+
+from pathlib import Path
+
+from PyQt5.QtCore import QUrl
+from PyQt5.QtGui import QDesktopServices
+
+try:
+    from .. import ai_config
+    from .common import (_flatten_for_model, _history_clear, _history_save,
+                         _new_session_dict, _plain_messages, _sessions_load,
+                         _sessions_save)
+except ImportError:
+    import ai_config
+    from chat_parts.common import (_flatten_for_model, _history_clear,
+                                   _history_save, _new_session_dict,
+                                   _plain_messages, _sessions_load,
+                                   _sessions_save)
+
+
+class SessionsMixin(object):
+    # ================= 对话历史（多会话）=================
+    def _session_init(self):
+        """载入会话表：恢复上次对话（含各自人设），或迁移/新建。"""
+        try:
+            data = _sessions_load()
+        except Exception:
+            data = {"version": 1, "active_id": None, "sessions": []}
+        sessions = [s for s in data.get("sessions") or []
+                    if isinstance(s, dict) and s.get("id")]
+        active = next((s for s in sessions
+                       if s.get("id") == data.get("active_id")), None)
+        if active is None and sessions:
+            active = max(sessions, key=lambda s: s.get("updated") or 0)
+        if active is None:
+            active = _new_session_dict()
+            sessions.insert(0, active)
+        self._sessions_data = {"version": 1,
+                               "active_id": active["id"],
+                               "sessions": sessions}
+        self._session = active
+        self._apply_session(active)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+
+    def _effective_persona(self):
+        """当前生效人设：会话级优先，未设置则用全局配置。"""
+        p = (self._session or {}).get("persona_prompt")
+        if p is None:
+            p = self._cfg.get("persona_prompt") or ""
+        return p
+
+    def _persona_enabled(self):
+        """当前会话是否开启人设：会话 brain 优先，未设置回落全局。"""
+        brain = (self._session or {}).get("brain") or {}
+        v = brain.get("persona_enabled")
+        if v is None:
+            v = self._cfg.get("persona_enabled", True)
+        return bool(v)
+
+    def _apply_session(self, session):
+        """把指定会话载入界面：消息、独立大脑、视图重置。"""
+        self._session = session
+        self._session_brain_of(session)      # 旧会话无 brain 时迁移（原地写回）
+        self._history = []
+        if self._cfg.get("remember", True):
+            self._history = [dict(m) for m in (session.get("messages") or [])]
+        self._cfg = self._effective_cfg()    # 会话大脑优先，缺省回落全局
+        # 认真模式是会话级配置：切换会话后按钮必须跟随新会话的真实状态
+        if getattr(self, "_btn_serious", None) is not None:
+            self._sync_serious_btn()
+        self._history_view_messages = []
+        self._reply_history_indices.clear()
+        self._reset_stream_pending()
+        self._render_history()
+        # 有专属人设但还没有标签时，让 AI 总结一个「傲娇奶龙」式标签
+        self._ensure_persona_label()
+
+    # ================= 会话独立大脑 =================
+    def _session_brain_of(self, session):
+        """取会话的大脑 dict；旧会话（无 brain 字段）自动迁移并原地写回。
+
+        旧语义 persona_prompt=None 表示"继承全局"；迁移时快照全局现值，
+        从此人设完全归会话所有（全局改动不再影响已有奶龙）。
+        persona_prompt 镜像字段同步维护（persona_label/侧栏沿用）。
+        """
+        brain = dict(session.get("brain") or {})
+        if "persona_prompt" not in brain:
+            p = session.get("persona_prompt")
+            if p is None:
+                p = ai_config.load_config().get("persona_prompt") or ""
+            brain["persona_prompt"] = p or ""
+            session["brain"] = dict(brain)
+        session["persona_prompt"] = brain.get("persona_prompt") or ""
+        return brain
+
+    def _effective_cfg(self):
+        """全局配置 + 当前会话大脑合并（brain 里有的键优先）。"""
+        cfg = ai_config.load_config()
+        brain = (self._session or {}).get("brain") or {}
+        for k in ("persona_enabled", "persona_prompt", "temperature",
+                  "max_tokens", "history_limit", "web_search",
+                  "serious_mode"):
+            v = brain.get(k)
+            if v is not None:
+                cfg[k] = v
+        return cfg
+
+    def _session_sync(self):
+        """把当前消息刷回会话表（remember=False 时只记元数据）。
+
+        updated 只在消息内容真的变化时刷新（条数 + 末条摘要指纹）：
+        点开/切换对话不会把「最后活动时间」顶成打开时刻。
+        """
+        if self._session is None or self._sessions_data is None:
+            return
+        import time
+        if self._cfg.get("remember", True):
+            self._session["messages"] = _plain_messages(self._history)
+        else:
+            self._session["messages"] = []
+        fp = self._session_fingerprint()
+        if fp != self._session.get("_sync_fp"):
+            self._session["_sync_fp"] = fp
+            self._session["updated"] = time.time()
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+
+    def _session_fingerprint(self):
+        """消息内容指纹：「条数|末条内容前 80 字」。
+
+        必须是纯字符串：tuple 经 JSON 落盘再读回会变 list，
+        `tuple != list` 恒为真，导致每次点开对话都把时间刷成打开时刻。
+        """
+        if not self._history:
+            return "0|"
+        last = self._history[-1]
+        content = last.get("content")
+        if isinstance(content, list):
+            content = _flatten_for_model(last).get("content", "")
+        return "%d|%s" % (len(self._history), str(content)[:80])
+
+    def _switch_session(self, sid):
+        """切换到指定会话（当前消息先刷回）。流式进行中禁止切换。"""
+        if self._stream_start is not None or (
+                self._client is not None and self._client.isRunning()):
+            self._set_status("奶龙还在说话呢，等回复完成再切换对话")
+            return False
+        if self._session is None or sid == self._session.get("id"):
+            return True
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return False
+        self._session_sync()
+        self._apply_session(target)
+        self._sessions_data["active_id"] = sid
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        # 保持 chat_history.json 快照与当前会话一致
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except Exception:
+                pass
+        else:
+            _history_clear()
+        self._refresh_sidebar()
+        self._set_status("已切换到「%s」" % (target.get("title") or "未命名对话"))
+        return True
+
+    def _rename_session_with(self, sid, name):
+        """设置会话名（侧栏行内编辑入口；name 空 = 恢复自动命名）。"""
+        name = (name or "").strip()[:30]
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            return
+        target["title"] = name
+        target["title_set_by"] = "user" if name else "auto"
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        if self._session and self._session.get("id") == sid:
+            self._set_status("对话已改名" if name else "已恢复自动命名")
+
+    def _session_title_of(self, sid):
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        return (target or {}).get("title") or ""
+
+    def _sidebar_delete(self, sid):
+        # 确认改在侧栏按钮上做两段式点击（本项目真机弹窗不可靠）；
+        # 这里直接删除并给出反馈。
+        self._delete_session_direct(sid)
+
+    # 方案九 9.4：会话导出 Markdown ------------------------------------------------
+    def _export_session_md(self, sid):
+        """把会话导出成可读的 .md 文件；返回路径（失败抛 OSError）。
+
+        格式：# 标题 + 引言（时间/人设）+ 逐条 **用户**/**奶龙** 对话；
+        认真模式的引用来源列表（气泡 sources）一并附在对应回答后。
+        """
+        target = next((s for s in self._sessions_data.get("sessions", [])
+                       if s.get("id") == sid), None)
+        if target is None:
+            raise OSError("会话不存在或已被删除")
+        title = (target.get("title") or "未命名对话").strip()
+        import time as _time
+        updated = _time.strftime(
+            "%Y-%m-%d %H:%M", _time.localtime(target.get("updated") or 0))
+        brain = target.get("brain") or {}
+        persona = (brain.get("persona_prompt")
+                   or target.get("persona_prompt") or "").strip()
+        serious = bool(brain.get("serious_mode"))
+        lines = ["# %s" % title, ""]
+        lines.append("> 导出自 奶龙桌宠 · %s · 共 %d 条消息%s" % (
+            updated, len(target.get("messages") or []),
+            " · 认真模式（回答先联网查证）" if serious else ""))
+        if persona:
+            lines.append(">")
+            lines.append("> 人设：%s" % persona.replace("\n", " "))
+        lines.append("")
+        for m in target.get("messages") or []:
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            c = m.get("content")
+            if isinstance(c, list):        # vision 消息：只取文字部分
+                c = "".join(p.get("text", "") for p in c
+                            if isinstance(p, dict) and p.get("type") == "text")
+            c = str(c or "").strip()
+            if not c:
+                continue
+            who = "用户" if role == "user" else "奶龙"
+            lines.append("**%s**：%s" % (who, c))
+            if role == "assistant" and m.get("sources"):
+                srcs = m.get("sources") or []
+                if srcs:
+                    lines.append("")
+                    lines.append("引用来源：")
+                    for i, s in enumerate(srcs, 1):
+                        lines.append("%d. [%s](%s)" % (
+                            i, s.get("title") or s.get("url") or "",
+                            s.get("url") or ""))
+            lines.append("")
+        downloads = Path.home() / "Downloads"
+        downloads.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch for ch in title if ch not in '\\/:*?"<>|').strip()
+        fname = "奶龙对话-%s-%s.md" % (
+            safe or "未命名", _time.strftime("%Y%m%d"))
+        path = downloads / fname
+        # 同名追加序号，避免覆盖上次导出
+        k = 1
+        while path.exists():
+            k += 1
+            path = downloads / ("奶龙对话-%s-%s-%d.md" % (
+                safe or "未命名", _time.strftime("%Y%m%d"), k))
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    def _sidebar_export(self, sid):
+        """侧栏「⤓ 导出」：写 Markdown 文件并打开所在目录。"""
+        try:
+            path = self._export_session_md(sid)
+        except OSError as e:
+            self._set_status("导出失败：%s" % e)
+            return
+        self._set_status("已导出：%s" % path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    def _delete_session_direct(self, sid):
+        """删除会话（无确认框；删除当前会话时自动切到最近的一个）。"""
+        sessions = self._sessions_data.get("sessions", [])
+        target = next((s for s in sessions if s.get("id") == sid), None)
+        if target is None:
+            return
+        name = target.get("title") or "未命名对话"
+        sessions.remove(target)
+        if self._session and self._session.get("id") == sid:
+            if sessions:
+                nxt = max(sessions, key=lambda s: s.get("updated") or 0)
+            else:
+                nxt = _new_session_dict()
+                sessions.append(nxt)
+            self._apply_session(nxt)
+            self._sessions_data["active_id"] = nxt["id"]
+            if self._cfg.get("remember", True):
+                try:
+                    _history_save(self._history)
+                except Exception:
+                    pass
+            else:
+                _history_clear()
+        else:
+            self._sessions_data.setdefault("active_id", None)
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
+        self._refresh_sidebar()
+        self._set_status("已删除「%s」" % name)
+
+    def _refresh_sidebar(self):
+        """按创建时间正序刷侧栏列表（稳定排序，不随点击/更新改变）。"""
+        if self._sidebar is None or self._sessions_data is None:
+            return
+        sessions = sorted(self._sessions_data.get("sessions", []),
+                          key=lambda s: s.get("created") or 0)
+        self._sidebar.refresh(
+            sessions, active_id=(self._session or {}).get("id"))
+
+    def _sidebar_resized(self):
+        """侧栏展开/收起时同步窗口宽度（保证右侧工具行不被挤压）。"""
+        try:
+            from ..sessions_panel import SessionsSidebar
+        except ImportError:
+            from sessions_panel import SessionsSidebar
+        expanded = self._sidebar.is_expanded()
+        self._sidebar.setFixedWidth(
+            SessionsSidebar.WIDTH_EXPANDED if expanded
+            else SessionsSidebar.WIDTH_COLLAPSED)
+        if expanded:
+            # 展开需要更宽的窗口：不足则加宽，且不低于舒适宽度
+            self.resize(max(720, self.width() + SessionsSidebar.WIDTH_EXPANDED
+                            - SessionsSidebar.WIDTH_COLLAPSED),
+                        self.height())
+        else:
+            self.resize(max(470, self.width()
+                            - (SessionsSidebar.WIDTH_EXPANDED
+                               - SessionsSidebar.WIDTH_COLLAPSED)),
+                        self.height())
+
+    def _sidebar_new(self):
+        self._new_chat(confirm=True)     # 新建先进入「这个奶龙的大脑」
+        self._refresh_sidebar()
+
+    def _sidebar_switch(self, sid):
+        if self._switch_session(sid):
+            self._refresh_sidebar()
+
+    def _sidebar_rename(self, sid, name):
+        self._rename_session_with(sid, name)
+        self._refresh_sidebar()
