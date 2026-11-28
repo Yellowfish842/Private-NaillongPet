@@ -229,6 +229,65 @@ class _RootBackdrop(QWidget):
 
 
 # ============================================================================
+# macOS 原生窗口改造：自定义标题栏窗口在系统眼里仍是「普通窗口」
+# （CapsLock 切中/英等系统级输入功能只认带 Titled 掩码的 NSWindow）
+# ============================================================================
+# NSWindowStyleMask：Titled|Closable|Miniaturizable|Resizable|FullSizeContentView
+_MACOS_TITLED_MASK = 1 | 2 | 4 | 8 | (1 << 15)
+
+
+def apply_macos_native_titled(widget):
+    """把 Qt 无边框窗口原生改造成「标题栏被藏起来的普通 NSWindow」（幂等）。
+
+    背景（2026-11-28 排查）：Qt.FramelessWindowHint 会把 NSWindow 的
+    Titled 掩码位去掉（纯无边框窗口）。macOS 的「大写锁定键切换中/英」
+    由系统 TextInputMenuAgent 执行，只对普通（带 Titled 掩码）窗口生效
+    ——此前依次试过 QNSPanel（Qt.Dialog 所致）和无边框 QNSWindow，聚焦
+    时按 CapsLock 都直接落成大写锁定（真机两次复现）。Electron/VS Code
+    的自定义标题栏窗口之所以正常，是因为它们保留 Titled 掩码，只把标题
+    栏视觉上藏掉。
+
+    本函数做同样的原生改造（外观完全不变）：
+      - styleMask := Titled|Closable|Miniaturizable|Resizable|FullSizeContentView
+      - 标题文字隐藏 + 标题栏透明（内容仍铺满整个窗口）
+      - 红绿灯按钮隐藏（窗口自带 TitleBar 和 ✕）
+
+    仅 macOS 且 pyobjc 可用时生效；无头平台（offscreen/minimal）必须跳过
+    ——winId 不是真 NSView 指针，objc 调用会段错误（同 dnd_bridge 教训）。
+    """
+    import os
+    if _sys.platform != "darwin":
+        return False
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
+        return False
+    try:
+        import objc
+        view = objc.objc_object(c_void_p=int(widget.winId()))
+        win = view.window()
+        if win is None:
+            return False
+        mask = int(win.styleMask())
+        if (mask & 1) and (mask & (1 << 15)):
+            return True    # 已改造过（Titled + FullSizeContentView 均在位）
+        win.setStyleMask_(_MACOS_TITLED_MASK)
+        win.setTitlebarAppearsTransparent_(True)
+        try:
+            win.setTitleVisibility_(1)   # NSWindowTitleHidden
+        except Exception:
+            pass
+        for which in (0, 1, 2):          # close / miniaturize / zoom 按钮
+            try:
+                btn = win.standardWindowButton_(which)
+                if btn is not None:
+                    btn.setHidden_(True)
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+# ============================================================================
 # 窗口淡入（show 时自动播放，无需调用方操心）
 # ============================================================================
 class _WindowPolisher(QObject):
@@ -244,6 +303,9 @@ class _WindowPolisher(QObject):
         if obj is not self._widget:
             return False
         if event.type() == QEvent.Show:
+            # 每次显示前确保窗口是「原生普通窗口」身份（CapsLock 中英
+            # 切换等系统功能依赖 Titled 掩码；幂等，见函数注释）
+            apply_macos_native_titled(self._widget)
             self._fade()
         elif event.type() == QEvent.Resize and self._backdrop is not None:
             self._backdrop.setGeometry(self._widget.rect())
