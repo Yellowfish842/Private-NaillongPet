@@ -200,14 +200,17 @@ class NativeBubbleMathTests(unittest.TestCase):
         self.assertIn("$A$", self._doc().toPlainText())
 
     @needs_engine
-    def test_streaming_renders_math_immediately(self):
-        """渲染式流式：增量先渲染再上屏，流式中公式即为内嵌图片。"""
+    def test_streaming_shows_latex_then_math_on_finish(self):
+        """渲染式流式：增量先渲染再上屏；流式中公式显示为原始 LaTeX
+        高亮（不做 WebEngine 位图渲染——重入会压垮 UI 线程，真机死机），
+        完成后公式渲染成内嵌图片。"""
         self.win._append_bubble("assistant", "", pending=True)
         self.win._on_delta("流式中 $x$")
         self.win._flush_streaming_bubble()   # 手动触发定时器干的事
-        self.assertIn("math:", self._doc().toHtml())
         self.assertIn("流式中", self._doc().toPlainText())
-        # 完成后（_finish_reply 的 replace 路径）公式图片保持
+        self.assertIn("$x$", self._doc().toPlainText())   # 原始 LaTeX 显示
+        self.assertNotIn("math:", self._doc().toHtml())
+        # 完成后（_finish_reply 的 replace 路径）公式变成内嵌图片
         self.win._full_reply = "流式中 $x$"
         self.win._replace_pending_bubble("流式中 $x$")
         self.assertIn("math:", self._doc().toHtml())
@@ -300,9 +303,9 @@ class MarkdownTableTests(unittest.TestCase):
     def test_table_html_has_border_and_header(self):
         html = cw._md_html("| A | B |\n| --- | --- |\n| 1 | 2 |")
         self.assertIn('border="1"', html)
-        self.assertIn('bordercolor="#d9c9a0"', html)
+        self.assertIn('bordercolor="#c9d8ee"', html)
         self.assertIn("<th", html)
-        self.assertIn('bgcolor="#f7efdc"', html)
+        self.assertIn('bgcolor="#eaf1fb"', html)
 
     def test_table_alignment_markers(self):
         html = cw._md_html(
@@ -362,7 +365,7 @@ class MarkdownTableTests(unittest.TestCase):
             md_table = tables[-1]
             fmt = md_table.format()
             self.assertEqual(fmt.border(), 1.0)
-            self.assertEqual(fmt.borderBrush().color().name(), "#d9c9a0")
+            self.assertEqual(fmt.borderBrush().color().name(), "#c9d8ee")
             self.assertEqual(md_table.columns(), 2)
             # 表头单元格带底色
             cell = md_table.cellAt(0, 0)

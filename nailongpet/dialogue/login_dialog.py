@@ -129,8 +129,7 @@ class BrainDialog(QDialog):
 
     # 会话大脑拥有的键（其余设置仍为全局）
     _BRAIN_KEYS = ("persona_enabled", "persona_prompt", "temperature",
-                   "max_tokens", "context_budget", "web_search",
-                   "serious_mode")
+                   "max_tokens", "web_search", "serious_mode")
 
     def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
@@ -298,9 +297,12 @@ class BrainDialog(QDialog):
         outer.addWidget(self._banner_serious)
 
         # 内容放进滚动区：认真模式锁定/人设卡很长时页面照常可滚动查看
-        # （锁定 = 不可编辑 ≠ 不能看）
+        # （锁定 = 不可编辑 ≠ 不能看）。
+        # 注意：body 只能挂进 scroll（setWidget 会 reparent）；若先
+        # outer.addWidget(body) 再 setWidget，outer 布局残留指向 body
+        # 的空壳 item，与 widgetResizable 尺寸计算冲突 → 滚动条不出现
+        # （「锁定后页面滚不动」的根因）。
         body = QFrame()
-        outer.addWidget(body, 1)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
@@ -382,18 +384,6 @@ class BrainDialog(QDialog):
         self._lab_prompt = lab_prompt
         self._ck_persona.toggled.connect(self._on_persona_toggled)
 
-        # 方案九 9.2：把当前角色卡导出成 personas/*.json——用户可分享
-        # 该文件给别人（丢进同一目录即生效）
-        self._btn_export_persona = QPushButton("导出当前人设为卡片")
-        self._btn_export_persona.setProperty("role", "ghost")
-        self._btn_export_persona.setToolTip(
-            "把下方角色卡保存成 .json 卡片文件（personas 目录），"
-            "可分享给别人；放进同一目录即出现在人设预设里")
-        self._btn_export_persona.clicked.connect(self._export_persona_card)
-        grid.addWidget(QLabel("分享"), row, 0)
-        grid.addWidget(self._btn_export_persona, row, 1)
-        row += 1
-
         # 联网搜索
         self._ck_web = QCheckBox("联网搜索（AI 自主决定是否搜索及搜什么关键词）")
         self._ck_web.setChecked(bool(self._cfg.get("web_search", True)))
@@ -445,46 +435,16 @@ class BrainDialog(QDialog):
         grid.addWidget(lab_temp_hint, row, 1)
         row += 1
 
-        # 回复长度
-        lab_tokens = QLabel("单次回复上限 (tokens)")
+        # 回复长度/上下文预算/本地读超时不再暴露 UI（用户要求页面精简）：
+        # 闲聊 max_tokens=1024、认真模式 serious_max_tokens=4096、
+        # 上下文预算 8000、读超时 60 全部走配置默认值，代码内部生效。
+        # 仍保留隐藏的 _sp_tokens 控件：认真模式锁定时显示实际生效值。
         self._sp_tokens = QSpinBox()
         self._sp_tokens.setRange(64, 8192)
         self._sp_tokens.setSingleStep(64)
-        self._sp_tokens.setToolTip("单条回复最多生成多少 token")
-        grid.addWidget(lab_tokens, row, 0)
-        grid.addWidget(self._sp_tokens, row, 1)
-        row += 1
-
-        # 上下文预算（方案一）：超过预算的历史自动滚动成「前情纪要」
-        lab_budget = QLabel("上下文预算 (tokens)")
-        self._sp_budget = QSpinBox()
-        self._sp_budget.setRange(1000, 32000)
-        self._sp_budget.setSingleStep(500)
-        self._sp_budget.setToolTip(
-            "每次发给模型的输入 token 预算；超出的早期对话自动压缩成"
-            "「前情纪要」，奶龙仍记得大意。长对话想记得更细就调大")
-        grid.addWidget(lab_budget, row, 0)
-        grid.addWidget(self._sp_budget, row, 1)
-        row += 1
-
-        # 本地模型适配（方案八）：读超时 + Ollama 快捷按钮
-        lab_rt = QLabel("本地模型读超时（秒）")
-        self._sp_read_timeout = QSpinBox()
-        self._sp_read_timeout.setRange(10, 600)
-        self._sp_read_timeout.setSingleStep(10)
-        self._sp_read_timeout.setToolTip(
-            "等模型输出下一字的耐心上限。本地模型（Ollama/LM Studio）"
-            "首字很慢，建议 300")
-        self._btn_ollama = QPushButton("用本地模型（Ollama）")
-        self._btn_ollama.setProperty("role", "ghost")
-        self._btn_ollama.setToolTip(
-            "一键填入本机 Ollama 地址（http://localhost:11434/v1）并把"
-            "读超时调到 300 秒；需先安装并启动 Ollama")
-        self._btn_ollama.clicked.connect(self._use_local_model)
-        grid.addWidget(lab_rt, row, 0)
-        grid.addWidget(self._sp_read_timeout, row, 1)
-        grid.addWidget(self._btn_ollama, row, 2)
-        row += 1
+        self._sp_tokens.hide()
+        self._lbl_tokens_row = QLabel("单次回复上限 (tokens)")
+        self._lbl_tokens_row.hide()
 
         # 记住聊天记录（全局策略；会话模式下隐藏）
         self._ck_remember = QCheckBox("重启后保留聊天记录")
@@ -588,15 +548,6 @@ class BrainDialog(QDialog):
         self._sl_temp.setValue(int(round(temp * 10)))
         self._lbl_temp_val.setText("%.1f" % temp)
         self._sp_tokens.setValue(int(cfg.get("max_tokens", 1024)))
-        try:
-            self._sp_budget.setValue(int(cfg.get("context_budget", 8000)))
-        except (TypeError, ValueError):
-            self._sp_budget.setValue(8000)
-        try:
-            self._sp_read_timeout.setValue(
-                int(cfg.get("read_timeout_s", 60)))
-        except (TypeError, ValueError):
-            self._sp_read_timeout.setValue(60)
         self._ck_remember.setChecked(bool(cfg.get("remember", True)))
         if brain is not None:
             try:
@@ -608,11 +559,6 @@ class BrainDialog(QDialog):
             self._lbl_temp_val.setText("%.1f" % temp)
             self._sp_tokens.setValue(int(brain.get(
                 "max_tokens", cfg.get("max_tokens", 1024))))
-            try:
-                self._sp_budget.setValue(int(brain.get(
-                    "context_budget", cfg.get("context_budget", 8000))))
-            except (TypeError, ValueError):
-                self._sp_budget.setValue(8000)
         self._lbl_account.setText(self._mask_key(key))
         # 认真模式实时状态：打开设置即反映最新配置（横幅 + 蓝色锁定）
         self._sync_serious_state()
@@ -632,24 +578,38 @@ class BrainDialog(QDialog):
 
     def _sync_serious_state(self):
         """按当前配置同步认真模式状态：开启 → 顶部「正在认真中」横幅
-        + 被接管参数蓝色锁定；关闭 → 横幅隐藏、样式全部还原。
+        （附实际生效参数）+ 被接管参数蓝色锁定；关闭 → 横幅隐藏、
+        样式全部还原。
 
         设置页无开关（开/关只在聊天窗口「🎯 认真模式」按钮），这里
         只如实反映当前生效状态；每次打开设置都会重新读取配置。
         """
-        self._banner_serious.setVisible(self._serious_on())
-        self._apply_serious_locks(self._serious_on())
+        on = self._serious_on()
+        self._banner_serious.setVisible(on)
+        if on:
+            try:
+                smt = int(self._cfg.get("serious_max_tokens", 4096))
+            except (TypeError, ValueError):
+                smt = 4096
+            try:
+                st = float(self._cfg.get("serious_temperature", 0.3))
+            except (TypeError, ValueError):
+                st = 0.3
+            self._banner_serious.setText(
+                _SERIOUS_BANNER_TEXT
+                + "（回复上限 %d · 随机度 %.1f · 联网查证已开启）"
+                % (smt, st))
+        self._apply_serious_locks(on)
 
     def _apply_serious_locks(self, on):
-        """认真模式开启时锁定被接管的配置项（灰置 + 说明悬停）。
+        """认真模式开启时锁定被接管的配置项（蓝色 + 说明悬停）。
 
         认真模式有自己固定的采样预设（serious_temperature=0.3、
-        serious_max_tokens=2048）并强制先联网查证、不注入人设——这些
-        控件再动也不会生效，直接锁住；同时把「显示值」切换成实际会
-        发给模型的认真模式参数（此前显示的是用户的闲聊参数如
-        0.6/4096，与真实请求不符，造成「参数是不是没生效」的困惑）。
-        关闭后恢复用户原值。锁定的取值以 None 之外的哨兵记录，
-        对话框存活期间可在开/关之间反复切换。
+        serious_max_tokens=4096）并强制先联网查证、不注入人设——被
+        接管的控件显示为实际会发给模型的认真模式参数（用户闲聊参数
+        原值在恢复时还原，保存时不被污染）；人设/联网勾选同步显示为
+        生效状态：联网=开、人设=关（认真模式不扮演角色）。锁定的
+        取值以 None 之外的哨兵记录，对话框存活期间可反复切换。
         """
         if on:
             # 只在第一次锁定时记录用户原值（之后开/关来回切换不覆盖）
@@ -664,13 +624,6 @@ class BrainDialog(QDialog):
                 st = 0.3
             self._sl_temp.setValue(int(round(st * 10)))
             self._lbl_temp_val.setText("%.1f" % st)
-            try:
-                smt = int(self._cfg.get("serious_max_tokens", 2048))
-            except (TypeError, ValueError):
-                smt = 2048
-            smt = min(max(smt, self._sp_tokens.minimum()),
-                      self._sp_tokens.maximum())
-            self._sp_tokens.setValue(smt)
         else:
             prev = getattr(self, "_chat_before_serious", None)
             if prev is not None:
@@ -686,26 +639,30 @@ class BrainDialog(QDialog):
         self._lbl_temp_val.setStyleSheet(
             "color:#3b6ff0; font-weight:600;" if on else "")
         self._ck_web.setStyleSheet(_BLUE_CHECK_SS if on else "")
+        self._ck_persona.setStyleSheet(_BLUE_CHECK_SS if on else "")
         self._sl_temp.setEnabled(not on)
         self._sl_temp.setToolTip(
             serious_tip + "（当前显示的 %.1f 就是实际生效的认真模式随机度，"
             "回答更稳重准确）" % (self._sl_temp.value() / 10.0)
             if on else "回复的活泼程度：低=稳重准确，高=跳脱有创意")
-        self._sp_tokens.setEnabled(not on)
-        self._sp_tokens.setToolTip(
-            serious_tip + "（当前显示的 %d 就是实际生效的认真模式单次回复上限）"
-            % self._sp_tokens.value()
-            if on else "单条回复最多生成多少 token")
-        # 联网搜索：认真模式强制先查证，勾选框锁成选中
+        # 联网搜索：认真模式强制先查证，勾选框锁成选中；
+        # 人设：认真模式不扮演角色（奶龙停止角色扮演），勾选框锁成关闭
         if on:
             if getattr(self, "_web_before_serious", None) is None:
                 self._web_before_serious = self._ck_web.isChecked()
             self._ck_web.setChecked(True)
+            if getattr(self, "_persona_before_serious", None) is None:
+                self._persona_before_serious = self._ck_persona.isChecked()
+            self._ck_persona.setChecked(False)
         else:
             prev = getattr(self, "_web_before_serious", None)
             if prev is not None:
                 self._ck_web.setChecked(bool(prev))
             self._web_before_serious = None
+            prev = getattr(self, "_persona_before_serious", None)
+            if prev is not None:
+                self._ck_persona.setChecked(bool(prev))
+            self._persona_before_serious = None
         self._ck_web.setEnabled(not on)
         self._ck_web.setToolTip(
             "🔒 认真模式固定先联网查证再回答；关闭认真模式后恢复你的偏好"
@@ -833,15 +790,6 @@ class BrainDialog(QDialog):
             "奶龙的大脑已经连上啦！\n（Key 保存在%s）" % where)
 
     # ================= 设置页行为 =================
-    def _use_local_model(self):
-        """方案八：一键切换本地 Ollama——填地址 + 读超时调到 300 秒。"""
-        self._ed_base.setText("http://localhost:11434/v1")
-        self._sp_read_timeout.setValue(300)
-        self._lbl_test.setText(
-            "已切到本地 Ollama 配置。先确认 Ollama 正在运行"
-            "（终端执行 ollama serve），再用 ⟳ 拉取模型列表。")
-        self._show_login_page()
-
     def _collect_settings(self):
         serious = self._serious_on()
         web = self._ck_web.isChecked()
@@ -852,22 +800,26 @@ class BrainDialog(QDialog):
         temp = self._sl_temp.value() / 10.0
         max_tokens = self._sp_tokens.value()
         if serious and getattr(self, "_chat_before_serious", None) is not None:
-            # 锁定期间滑条/数值框显示的是认真模式固定参数（0.3/2048）；
+            # 锁定期间滑条/数值框显示的是认真模式固定参数（0.3/4096）；
             # 保存时保留用户原有的闲聊参数，关闭认真模式后不被意外覆盖
             temp = self._chat_before_serious[0] / 10.0
             max_tokens = int(self._chat_before_serious[1])
+        persona_enabled = self._ck_persona.isChecked()
+        if serious and getattr(self, "_persona_before_serious",
+                               None) is not None:
+            # 认真模式下勾选框显示为关闭（实际不扮演角色）；保存时
+            # 保留用户原值，关闭认真模式后恢复原人设开关
+            persona_enabled = bool(self._persona_before_serious)
         return {
-            "persona_enabled": self._ck_persona.isChecked(),
+            "persona_enabled": persona_enabled,
             "persona_prompt": self._ed_prompt.toPlainText().strip(),
             "web_search": web,
             "search_provider": self._cb_search.currentData() or "bing",
             "search_api_key": self._ed_search_key.text().strip(),
             "temperature": temp,
             "max_tokens": max_tokens,
-            "context_budget": self._sp_budget.value(),
             "remember": self._ck_remember.isChecked(),
             "serious_mode": serious,
-            "read_timeout_s": self._sp_read_timeout.value(),
         }
 
     # ================= 人设开关 / 预设联动 =================
@@ -920,37 +872,6 @@ class BrainDialog(QDialog):
         if card:
             self._ed_prompt.setPlainText(str(card))
 
-    def _export_persona_card(self):
-        """方案九 9.2：把当前角色卡导出为 personas 目录下的 .json 文件。"""
-        prompt = self._ed_prompt.toPlainText().strip()
-        if not prompt:
-            QMessageBox.information(self, "没有可导出的人设",
-                                    "角色卡是空的，先写点内容再导出～")
-            return
-        name = self._cb_persona_preset.currentText()
-        if not name or name.startswith("自定义"):
-            name = "我的奶龙人设"
-        name = name.replace("（已锁定，仅可查看）", "").strip()
-        try:
-            path = ai_config.save_persona_card(name, prompt)
-        except OSError as e:
-            QMessageBox.warning(self, "导出失败",
-                                "写卡片文件失败：%s" % e)
-            return
-        # 新卡立即出现在预设下拉里（同轮去重；同名内置优先）
-        cur = self._cb_persona_preset.currentIndex()
-        self._cb_persona_preset.blockSignals(True)
-        self._cb_persona_preset.clear()
-        self._cb_persona_preset.addItem("自定义（直接编辑下方角色卡）", "")
-        for cname, card in ai_config.load_persona_cards():
-            self._cb_persona_preset.addItem(cname, card)
-        self._cb_persona_preset.setCurrentIndex(max(cur, 0))
-        self._cb_persona_preset.blockSignals(False)
-        QMessageBox.information(
-            self, "已导出",
-            "人设卡片已保存到：\n%s\n\n把该文件分享给别人，"
-            "放进同一目录即可在「人设预设」里出现。" % path)
-
     # 模型大概率会拒绝扮演的贬义/侮辱性词汇（保存时提醒，不强制阻止）
     _NEGATIVE_WORDS = ("傻子", "蠢", "白痴", "笨蛋", "废物", "垃圾", "低智")
 
@@ -983,8 +904,6 @@ class BrainDialog(QDialog):
             self._cfg["search_provider"] = data.get(
                 "search_provider", "bing")
             self._cfg["search_api_key"] = data.get("search_api_key", "")
-            # 本地模型读超时同样是全局连接参数（方案八）
-            self._cfg["read_timeout_s"] = data.get("read_timeout_s", 60)
             ai_config.save_config(self._cfg)
             self.config_changed = True
             self.accept()          # 保存即关闭（新建对话流程据此创建会话）

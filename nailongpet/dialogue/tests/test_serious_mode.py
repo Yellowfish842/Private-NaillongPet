@@ -336,7 +336,7 @@ class BrainDialogLockTests(unittest.TestCase):
         self._store = dict(ai_config.DEFAULT_CONFIG)
         self._store["web_search"] = False    # 用户原有偏好：关联网
         self._store["temperature"] = 0.6     # 用户原有闲聊参数
-        self._store["max_tokens"] = 4096
+        self._store["max_tokens"] = 1500     # 用户原有闲聊回复上限（非默认值）
 
     def _open(self, serious=None):
         from nailongpet.dialogue import login_dialog as ld
@@ -360,15 +360,17 @@ class BrainDialogLockTests(unittest.TestCase):
         with p1, p2:
             dlg = ld.BrainDialog()
             self.assertFalse(dlg._sl_temp.isEnabled())
-            self.assertFalse(dlg._sp_tokens.isEnabled())
+            # 单次回复上限已从设置页移除（控件隐藏），参数进横幅
+            self.assertTrue(dlg._sp_tokens.isHidden())
             self.assertFalse(dlg._ck_web.isEnabled())
             self.assertTrue(dlg._ck_web.isChecked())   # 锁成选中
             self.assertFalse(dlg._ck_persona.isEnabled())
+            self.assertFalse(dlg._ck_persona.isChecked())  # 锁成关闭
             self.assertFalse(dlg._ed_prompt.isEnabled())
-            # 蓝色锁定外观（区别于普通灰置）
+            # 蓝色锁定外观（区别于普通灰置）：滑条+数值+勾选栏
             self.assertIn("#3b6ff0", dlg._sl_temp.styleSheet())
-            self.assertIn("#3b6ff0", dlg._sp_tokens.styleSheet())
             self.assertIn("#3b6ff0", dlg._ck_web.styleSheet())
+            self.assertIn("#3b6ff0", dlg._ck_persona.styleSheet())
             dlg.close()
 
     def test_unlocked_when_serious_off(self):
@@ -376,26 +378,27 @@ class BrainDialogLockTests(unittest.TestCase):
         with p1, p2:
             dlg = ld.BrainDialog()
             self.assertTrue(dlg._sl_temp.isEnabled())
-            self.assertTrue(dlg._sp_tokens.isEnabled())
+            self.assertTrue(dlg._sp_tokens.isHidden())  # 移除后恒隐藏
             self.assertTrue(dlg._ck_web.isEnabled())
             self.assertFalse(dlg._ck_web.isChecked())  # 恢复原偏好
             self.assertTrue(dlg._ck_persona.isEnabled())
             self.assertTrue(dlg._ed_prompt.isEnabled())
             self.assertEqual(dlg._sl_temp.styleSheet(), "")
-            self.assertEqual(dlg._sp_tokens.styleSheet(), "")
             self.assertEqual(dlg._ck_web.styleSheet(), "")
+            self.assertEqual(dlg._ck_persona.styleSheet(), "")
             dlg.close()
 
     def test_locked_displays_serious_values(self):
-        """锁定期间显示值=认真模式实际生效参数（0.3/2048）。"""
+        """锁定期间显示值=认真模式实际生效参数（随机度 0.3，回复上限
+        4096 显示在横幅里）。"""
         p1, p2, ld = self._open(serious=True)
         with p1, p2:
             dlg = ld.BrainDialog()
             self.assertEqual(dlg._sl_temp.value(), 3)
             self.assertEqual(dlg._lbl_temp_val.text(), "0.3")
-            self.assertEqual(dlg._sp_tokens.value(), 2048)
+            self.assertIn("回复上限 4096", dlg._banner_serious.text())
+            self.assertIn("随机度 0.3", dlg._banner_serious.text())
             self.assertIn("实际生效", dlg._sl_temp.toolTip())
-            self.assertIn("实际生效", dlg._sp_tokens.toolTip())
             dlg.close()
 
     def test_collect_preserves_web_preference_when_locked(self):
@@ -410,20 +413,167 @@ class BrainDialogLockTests(unittest.TestCase):
             dlg.close()
 
     def test_collect_preserves_chat_params_when_locked(self):
-        """锁定期间控件显示 0.3/2048（实际生效值）；保存仍写用户原参数。"""
+        """锁定期间控件显示 0.3（实际生效值）；保存仍写用户原参数。"""
         p1, p2, ld = self._open(serious=True)
         with p1, p2:
             dlg = ld.BrainDialog()
             self.assertEqual(dlg._sl_temp.value(), 3)
-            self.assertEqual(dlg._sp_tokens.value(), 2048)
             data = dlg._collect_settings()
             self.assertEqual(data["temperature"], 0.6)    # 保留用户参数
-            self.assertEqual(data["max_tokens"], 4096)
+            self.assertEqual(data["max_tokens"], 1500)
             # 模拟保存到全局配置：原参数不被认真模式固定值覆盖
             dlg._cfg.update(data)
             self.assertEqual(dlg._cfg["temperature"], 0.6)
-            self.assertEqual(dlg._cfg["max_tokens"], 4096)
+            self.assertEqual(dlg._cfg["max_tokens"], 1500)
             dlg.close()
+
+
+class NewChatIsolationTests(unittest.TestCase):
+    """新建对话隔离（#24）：新奶龙 brain 显式「闲聊 + 不扮演角色」，
+    当前对话的认真模式/人设不带入新对话。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cw._HISTORY_PATH = cls.tmp / "h.json"
+        cw._SESSIONS_PATH = cls.tmp / "s.json"
+        cw._SESSIONS_DIR = cls.tmp / "sess"
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+        cw._history_clear()
+
+    def test_new_chat_brain_starts_clean(self):
+        """当前会话认真中、全局人设开着：新建奶龙仍是干净闲聊脑。"""
+        self._store["persona_enabled"] = True
+        self._store["persona_prompt"] = "傲娇角色卡"
+        p1 = mock.patch.object(cw.ai_config, "load_config",
+                               side_effect=lambda: dict(self._store))
+        p2 = mock.patch.object(cw.ai_config, "save_config",
+                               side_effect=lambda c: self._store.update(c))
+        with p1, p2:
+            win = cw.ChatWindow()
+            self.assertFalse(win._cfg["serious_mode"])
+            win._btn_serious.click()          # 当前会话进入认真模式
+            self.assertTrue(win._session["brain"]["serious_mode"])
+            ok = win._new_chat(confirm=False)  # 不弹窗，直接创建
+            self.assertTrue(ok)
+            brain = win._session["brain"]
+            # 新奶龙的独立大脑：认真模式与人设都显式关闭
+            self.assertFalse(brain["serious_mode"])
+            self.assertFalse(brain["persona_enabled"])
+            self.assertEqual(brain.get("persona_prompt"), "")
+            # 生效配置同样回落：新建对话处于闲聊、无角色扮演状态
+            self.assertFalse(win._cfg["serious_mode"])
+            self.assertFalse(win._cfg["persona_enabled"])
+            win.close()
+        cw._history_clear()
+
+
+class SeriousMemoIsolationTests(unittest.TestCase):
+    """认真模式与前情纪要双向隔离（#25）：闲聊纪要（可能固化人设
+    语气）不注入认真请求，认真期间也不生成/写回新纪要；闲聊路径
+    照旧注入。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cw._HISTORY_PATH = cls.tmp / "h.json"
+        cw._SESSIONS_PATH = cls.tmp / "s.json"
+        cw._SESSIONS_DIR = cls.tmp / "sess"
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+        cw._history_clear()
+
+    def _open_window(self):
+        p1 = mock.patch.object(cw.ai_config, "load_config",
+                               side_effect=lambda: dict(self._store))
+        p2 = mock.patch.object(cw.ai_config, "save_config",
+                               side_effect=lambda c: self._store.update(c))
+        p1.start(); p2.start()
+        return cw.ChatWindow(), (p1, p2)
+
+    class _FakeClient(QThread):
+        """替身 ChatClient：记录传入的 history，不发网络。"""
+        sig_delta = pyqtSignal(str)
+        sig_reasoning = pyqtSignal(str)
+        sig_done = pyqtSignal(str)
+        sig_failed = pyqtSignal(str)
+        sig_status = pyqtSignal(str)
+
+        def __init__(self, config, history, user_text, parent=None):
+            super().__init__(parent)
+            self.config = config
+            self.history = history
+            self.user_text = user_text
+            self.sources = []
+            self.usage = None
+            self.reasoning_text = ""
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+    def test_serious_skips_memo_and_keeps_it(self):
+        win, patches = self._open_window()
+        try:
+            # 先聊一轮（历史里有旧消息），纪要覆盖旧消息
+            win._history.append({"role": "user", "content": "前面的问题"})
+            win._history.append({"role": "assistant",
+                                 "content": "前面的回答"})
+            win._session["memo"] = {"text": "闲聊纪要：奶龙爱吃零食",
+                                    "covers": 0}
+            win._session.setdefault("brain", {})["serious_mode"] = True
+            win._cfg["serious_mode"] = True
+            with mock.patch.object(cw, "ChatClient", self._FakeClient):
+                win._launch_request("认真问题")
+            hist = win._client.history
+            self.assertTrue(hist)
+            # 闲聊纪要不注入认真请求
+            self.assertFalse(any("【前情纪要】" in m.get("content", "")
+                                 for m in hist))
+            # 闲聊纪要原样保留（认真期间不生成/覆盖新纪要）
+            self.assertEqual(win._session["memo"],
+                             {"text": "闲聊纪要：奶龙爱吃零食",
+                              "covers": 0})
+        finally:
+            win.close()
+            for p in patches:
+                p.stop()
+        cw._history_clear()
+
+    def test_chat_mode_still_injects_memo(self):
+        win, patches = self._open_window()
+        try:
+            win._history.append({"role": "user", "content": "前面的问题"})
+            win._history.append({"role": "assistant",
+                                 "content": "前面的回答"})
+            win._session["memo"] = {"text": "闲聊纪要：奶龙爱吃零食",
+                                    "covers": 0}
+            self.assertFalse(win._cfg.get("serious_mode"))
+            with mock.patch.object(cw, "ChatClient", self._FakeClient):
+                win._launch_request("接着聊")
+            hist = win._client.history
+            self.assertTrue(any(
+                "【前情纪要】" in m.get("content", "")
+                and "奶龙爱吃零食" in m.get("content", "") for m in hist))
+        finally:
+            win.close()
+            for p in patches:
+                p.stop()
+        cw._history_clear()
 
 
 class BubbleSourcesTests(unittest.TestCase):

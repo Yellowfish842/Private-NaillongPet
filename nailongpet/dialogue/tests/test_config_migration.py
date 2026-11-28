@@ -35,10 +35,10 @@ class MaskSecretTests(unittest.TestCase):
 
 
 class MigrationChainTests(unittest.TestCase):
-    """_migrate：v1~v5 各版本样例升级到当前版本，终态正确。"""
+    """_migrate：v1~v6 各版本样例升级到当前版本，终态正确。"""
 
     def test_v1_full_chain(self):
-        """v1（最老：system_prompt 全量人设）一路升到 v5。"""
+        """v1（最老：system_prompt 全量人设）一路升到 v6。"""
         data = {"system_prompt": "你是奶龙，爱吃零食",
                 "max_tokens": 1024}
         ai_config._migrate(data)
@@ -47,8 +47,10 @@ class MigrationChainTests(unittest.TestCase):
         self.assertTrue(data["remember"])
         self.assertTrue(data["remember_migrated_v4"])
         self.assertTrue(data["persona_enabled"])       # 人设非空 → 开启
-        self.assertEqual(data["max_tokens"], 4096)
+        self.assertEqual(data["max_tokens"], 1024)     # v6 定版：闲聊 1024
+        self.assertEqual(data["serious_max_tokens"], 4096)
         self.assertTrue(data["migrated_v5"])
+        self.assertTrue(data["migrated_v6"])
         self.assertEqual(data["_schema_version"], ai_config.SCHEMA_VERSION)
 
     def test_v2_style_prompt_carried(self):
@@ -59,30 +61,41 @@ class MigrationChainTests(unittest.TestCase):
         self.assertEqual(data["persona_prompt"], "仅风格")
 
     def test_v4_sentinel_config_not_re_migrated(self):
-        """老哨兵键推断版本：v4 标记存在 → 不再重跑 v4（保住用户关闭项）。"""
+        """老哨兵键推断版本：v4 标记存在 → 不再重跑 v4（保住用户关闭项）；
+        v6 则按定版语义把回复上限重置回默认（界面已不可改）。"""
         data = {"remember": False,            # 用户迁移后主动关闭
                 "remember_migrated_v4": True, "migrated_v5": True,
                 "max_tokens": 8192, "persona_enabled": False}
         ai_config._migrate(data)
         self.assertFalse(data["remember"])   # 用户的关闭选择不被覆盖
-        self.assertEqual(data["max_tokens"], 8192)
+        self.assertEqual(data["max_tokens"], 1024)   # v6 重置为闲聊默认
         self.assertFalse(data["persona_enabled"])
 
     def test_v4_only_sentinel_skips_v4(self):
-        """只有 remember_migrated_v4（v5 前崩溃过）：跳过 v4、只跑 v5。"""
+        """只有 remember_migrated_v4（v5 前崩溃过）：跳过 v4、只跑 v5+。"""
         data = {"remember": False, "remember_migrated_v4": True,
                 "max_tokens": 1024}
         ai_config._migrate(data)
         self.assertFalse(data["remember"])          # v4 未重跑
-        self.assertEqual(data["max_tokens"], 4096)  # v5 补跑
+        self.assertEqual(data["max_tokens"], 1024)  # v5 升 4096 → v6 定版 1024
         self.assertTrue(data["migrated_v5"])
+        self.assertTrue(data["migrated_v6"])
 
     def test_explicit_schema_version_wins(self):
-        """_schema_version=5：哨兵键缺失也直接跳过全部迁移。"""
-        data = {"max_tokens": 1024, "_schema_version": 5}
+        """_schema_version=6：哨兵键缺失也直接跳过全部迁移。"""
+        data = {"max_tokens": 4096, "_schema_version": 6}
         ai_config._migrate(data)
-        self.assertEqual(data["max_tokens"], 1024)   # 未被动过
-        self.assertEqual(data["_schema_version"], 5)
+        self.assertEqual(data["max_tokens"], 4096)   # 未被动过
+        self.assertEqual(data["_schema_version"], 6)
+
+    def test_v6_resets_tokens_to_defaults(self):
+        """v5→v6：闲聊/认真的回复上限统一重置为新默认。"""
+        data = {"max_tokens": 8192, "serious_max_tokens": 1024,
+                "_schema_version": 5}
+        ai_config._migrate(data)
+        self.assertEqual(data["max_tokens"], 1024)
+        self.assertEqual(data["serious_max_tokens"], 4096)
+        self.assertTrue(data["migrated_v6"])
 
     def test_idempotent(self):
         """同一份配置跑两遍，第二遍不再变化（幂等）。"""
@@ -96,7 +109,7 @@ class MigrationChainTests(unittest.TestCase):
         """坏值（max_tokens 非数字等）不抛异常，回退安全默认。"""
         data = {"system_prompt": "x", "max_tokens": "abc"}
         ai_config._migrate(data)          # 不应抛
-        self.assertEqual(data["max_tokens"], 4096)
+        self.assertEqual(data["max_tokens"], 1024)   # v5 兜底 → v6 定版
 
     def test_load_config_end_to_end_migration_saved(self):
         """load_config 对旧文件迁移后落盘一次；二次读取不再迁移。"""
@@ -117,7 +130,7 @@ class MigrationChainTests(unittest.TestCase):
             try:
                 cfg = ai_config.load_config()
                 self.assertEqual(cfg["persona_prompt"], "老卡")
-                self.assertTrue(cfg["migrated_v5"])
+                self.assertTrue(cfg["migrated_v6"])
                 self.assertEqual(cfg["_schema_version"],
                                  ai_config.SCHEMA_VERSION)
                 saved = json.loads(plain.read_text(encoding="utf-8"))

@@ -41,12 +41,12 @@ except ImportError:
 try:
     from . import ai_config
     from .ai_client import ChatClient, build_image_content, ChatError
-    from .ui_kit import apply_nailong_style, TitleBar
+    from .ui_kit import apply_chat_style, TitleBar
     from . import avatar as avatar_mod
 except ImportError:  # 被当成普通脚本运行
     import ai_config
     from ai_client import ChatClient, build_image_content, ChatError
-    from ui_kit import apply_nailong_style, TitleBar
+    from ui_kit import apply_chat_style, TitleBar
     import avatar as avatar_mod
 
 APP_NAME = ai_config.APP_NAME
@@ -334,7 +334,7 @@ except ImportError:  # 被当成普通脚本运行
 class ChatWindow(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        apply_nailong_style(self)
+        apply_chat_style(self)
         self.setWindowTitle("和奶龙聊天")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setMinimumSize(470, 520)
@@ -381,7 +381,7 @@ class ChatWindow(QWidget):
         self._stream_mode = "content"    # 当前增量流的段落：reasoning/content
         self._fmt_plain = QTextCharFormat()   # 空格式=文档默认外观（阻断继承）
         self._fmt_muted = QTextCharFormat()   # 思考过程=灰色小字
-        self._fmt_muted.setForeground(QBrush(QColor("#8a8a92")))
+        self._fmt_muted.setForeground(QBrush(QColor("#8a97b0")))
         self._chat_drag_offset = None
 
         # 外层：左侧对话历史侧栏（可收起为窄条） + 右侧聊天主体
@@ -399,8 +399,15 @@ class ChatWindow(QWidget):
         root.setSpacing(0)
         outer.addWidget(right, 1)
 
-        # 标题栏
-        bar = TitleBar("💬 和奶龙聊天")
+        # 标题栏（AI Life OS 风：标题右侧一枚橙色小徽标，呼应网页的胶囊 tag）
+        bar = TitleBar("和奶龙聊天")
+        tag = QLabel("AI 对话")
+        tag.setStyleSheet(
+            "QLabel{color:#e8862e; background:#fdf1e2;"
+            "border:1px solid #f3d9b6; border-radius:8px;"
+            "font-size:10px; font-weight:600; padding:1px 8px;}")
+        tag.setToolTip("奶龙 AI 对话 · 蓝白新装")
+        bar.layout().insertWidget(2, tag)
         btn_close = QPushButton("✕")
         btn_close.setFixedSize(28, 28)
         btn_close.setCursor(Qt.PointingHandCursor)
@@ -420,11 +427,17 @@ class ChatWindow(QWidget):
         self._body_lay = body_lay
         self._build_view()
 
-        # 输入区（附件以胶囊形式直接嵌入输入文本之中，见 _insert_capsules）
-        input_row = QHBoxLayout()
+        # 输入区：白色圆角卡片套壳（AI Life OS 卡片风），内含附件按钮 +
+        # 输入框 + 发送按钮；附件以胶囊形式直接嵌入输入文本之中
+        # （见 _insert_capsules）。卡片样式见 QSS_CHAT 的 #inputCard。
+        input_card = QWidget()
+        input_card.setObjectName("inputCard")
+        input_row = QHBoxLayout(input_card)
+        input_row.setContentsMargins(8, 8, 8, 8)
         input_row.setSpacing(8)
         self._btn_image = QPushButton("📎")
-        self._btn_image.setFixedSize(44, 64)
+        self._btn_image.setProperty("role", "soft")
+        self._btn_image.setFixedSize(48, 48)
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
         self._btn_image.setCursor(Qt.PointingHandCursor)
@@ -437,7 +450,7 @@ class ChatWindow(QWidget):
         self._input.setPlaceholderText(
             "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
             "拖入的文件会以胶囊嵌在这里）")
-        self._input.setFixedHeight(64)
+        self._input.setFixedHeight(48)
         # 输入框同样拒收拖放（同 _view）：QTextEdit 也是
         # QAbstractScrollArea，外壳和 viewport 都要关，拖到输入框上的
         # 文件才能上抛到窗口 dropEvent → _add_attachments。
@@ -448,11 +461,11 @@ class ChatWindow(QWidget):
         self._input.textChanged.connect(self._sync_chips_with_document)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
-        self._btn_send.setFixedSize(76, 64)
+        self._btn_send.setFixedSize(72, 48)
         self._btn_send.setToolTip("发送消息；生成中点它可停止回复")
         self._btn_send.clicked.connect(self.send)
         input_row.addWidget(self._btn_send)
-        body_lay.addLayout(input_row)
+        body_lay.addWidget(input_card)
 
         # 工具行（新建对话入口在侧栏；按钮固定高度防垂直挤压。
         # 高度 28：QSS padding 上下各 6px + 13px 字体行高 ≈27px，24 会裁掉文字底部）
@@ -599,8 +612,8 @@ class ChatWindow(QWidget):
             lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
                          | Qt.WindowStaysOnTopHint)
             lbl.setStyleSheet(
-                "QLabel{background:#ffffff; border:1px solid #d8d4c8;"
-                " border-radius:8px; padding:8px; color:#333333;}")
+                "QLabel{background:#ffffff; border:1px solid #c9d8ee;"
+                " border-radius:8px; padding:8px; color:#33415e;}")
             self._hover_preview = lbl
         lbl = self._hover_preview
         if p.suffix.lower() in IMAGE_EXTS:
@@ -768,9 +781,9 @@ class ChatWindow(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             rect = QRectF(0.5, 0.5, w - 1, h - 1)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#ececee"))
+            p.setBrush(QColor("#eef3fa"))
             p.drawRoundedRect(rect, 8, 8)
-            p.setPen(QPen(QColor("#d5d2c8"), 1))
+            p.setPen(QPen(QColor("#ccd9ec"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect, 8, 8)
             # 图标：图片用真实缩略图，文档用 emoji
@@ -786,7 +799,7 @@ class ChatWindow(QWidget):
                 self._draw_capsule_icon(
                     p, font, 8, icon_w, h, _input_capsule_label(path, False)[0])
             p.setFont(font)
-            p.setPen(QColor("#1c1c1e"))
+            p.setPen(QColor("#2b4a7a"))
             p.drawText(QRect(8 + icon_w + 4, 0, text_w + 2, h),
                        Qt.AlignVCenter | Qt.AlignLeft, label)
         finally:
@@ -1060,8 +1073,18 @@ class ChatWindow(QWidget):
         if flat and self._history and self._history[-1].get("role") == "user":
             flat = flat[:-1]
         memo = self._session.get("memo") if self._session else None
+        serious = bool(self._cfg.get("serious_mode"))
+        if serious:
+            # 认真模式隔离：闲聊期滚动生成的前情纪要可能固化人设语气
+            # （卖萌、零食梗），不注入；认真期间也不生成/保存新纪要
+            # （summarize=None → 超预算退化为纯截断）。关掉认真模式后
+            # 闲聊纪要原样保留，两侧互不污染。
+            memo = None
+            summarize = None
+        else:
+            summarize = self._make_memo
         history, new_memo = build_model_history(
-            flat, self._cfg, memo=memo, summarize=self._make_memo)
+            flat, self._cfg, memo=memo, summarize=summarize)
         if self._session is not None and new_memo is not None:
             self._session["memo"] = new_memo
             try:
@@ -1314,23 +1337,44 @@ class ChatWindow(QWidget):
         href = "attach:%d" % self._attach_hrefs_seq
         self._attach_hrefs[href] = path
         self._attach_hrefs_seq += 1
-        return ('<a href="%s" style="color:#1c1c1e; '
-                'background-color:#ececee;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
+        return ('<a href="%s" style="color:#2b4a7a; '
+                'background-color:#eef3fa;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
                 % (href, icon, _esc_html(shown)))
+
+    def _greeting_hero_html(self, text):
+        """空会话问候：AI Life OS 式 hero 卡——顶部主蓝细条 + 橙色眉标
+        + 藏青大标题 + 蓝灰副行，替代普通欢迎气泡（截图同款观感）。"""
+        title = _esc_html(text or "嗨！有什么想聊的尽管说～")
+        return (
+            '<table width="100%%" cellspacing="0" cellpadding="0" '
+            'border="1" bordercolor="#dfe8f4" bgcolor="#ffffff">'
+            '<tr><td bgcolor="#2b5bd7">'
+            '<div style="font-size:4px;">&nbsp;</div></td></tr>'
+            '<tr><td style="padding:16px;">'
+            '<div style="color:#e8862e; font-size:10px; font-weight:600;">'
+            'WITH NAILONG · EVERY DAY</div>'
+            '<div style="font-size:20px; font-weight:700; color:#16294d;'
+            ' margin:6px 0 4px 0;">%s</div>'
+            '<div style="font-size:12px; color:#8294b4;">'
+            '随手聊天 · 发图片 · 丢文档进来问</div>'
+            '</td></tr></table>') % title
 
     def _bubble_html(self, role, text, pending=False, error=False,
                      image_paths=None, files=None, message_id=None,
                      tokens=None, sources=None, steps=None, reasoning=None,
-                     elapsed=None):
+                     elapsed=None, greeting=False):
+        # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
+        if greeting and role == "assistant" and not error and not pending:
+            return self._greeting_hero_html(text)
         # 发送者行：奶龙用圆角头像图；「我」右侧显示人形头像
         if role == "assistant":
             who = ('<img src="nailong-avatar" width="28" height="28">'
                    ' <span style="vertical-align:middle;">奶龙</span>')
-            color = "#c0392b" if error else "#6b4a00"
+            color = "#c0392b" if error else "#33415e"
         else:
             who = ('<img src="user-avatar" width="28" height="28">'
                    ' <span style="vertical-align:middle;">我</span>')
-            color = "#2c4a6b"
+            color = "#1f3a66"
         # 流式期间同样走渲染（用户要求「先渲染再流式输出」）：每个
         # 批次到达后整泡重画 Markdown/公式渲染结果，而非先吐纯文本
         # 最后一次性渲染。复制代码登记与「复制代码」链接留到完成后。
@@ -1343,9 +1387,10 @@ class ChatWindow(QWidget):
             if message_id:
                 self._code_blocks[message_id] = code_sink
         elif role == "assistant" and pending:
-            # 流式中的助手回复：增量先渲染再上屏（公式有缓存，重复
-            # 渲染命中缓存；未闭合的 Markdown 随流自然补全）
-            shown = self._math_markdown_html(text or "")
+            # 流式中的助手回复：增量先经文本级渲染再上屏；公式按原始
+            # LaTeX 高亮显示（不做 WebEngine 位图渲染，杜绝重入风暴），
+            # 完成后 _replace_pending_bubble 才渲染成图片
+            shown = self._math_markdown_html(text or "", math_images=False)
         elif role == "user" and not error:
             # 用户消息：纯文本排版，但同样渲染闭合公式
             shown = self._math_plain_html(text or "")
@@ -1353,13 +1398,13 @@ class ChatWindow(QWidget):
             # 错误提示：纯文本 + 换行
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
-            shown += '<span style="color:#c98f1b;">▍</span>'
+            shown += '<span style="color:#2b5bd7;">▍</span>'
         # Pi 式 agent 过程区（流式中）：步骤行（🔍搜索/📖读网页/💭思考）
         # + 分隔线，置于正文之前——多轮工具调用过程对用户透明。
         pre = []
         if pending and role == "assistant":
             # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
-            pre.append('<div style="color:#c98f1b; font-size:11px;'
+            pre.append('<div style="color:#e8862e; font-size:11px;'
                        ' font-weight:600;">⏳ 生成中…</div>')
         elif (role == "assistant" and not error and not pending
                 and elapsed):
@@ -1368,19 +1413,19 @@ class ChatWindow(QWidget):
                 secs = max(0.0, float(elapsed))
             except (TypeError, ValueError):
                 secs = 0.0
-            pre.append('<div style="color:#8a8a92; font-size:11px;">'
+            pre.append('<div style="color:#94a3bd; font-size:11px;">'
                        '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
         if pending and steps:
             for s in steps:
-                pre.append('<div style="color:#6b6b76; font-size:11px;">%s'
+                pre.append('<div style="color:#8a99b0; font-size:11px;">%s'
                            '</div>' % _esc_html(s))
-            pre.append('<div style="color:#d8cba8; font-size:10px;">'
+            pre.append('<div style="color:#d9e3f2; font-size:10px;">'
                        '────────────</div>')
         # 思考过程：流式中是前置区块（正文随后流式插入）；完成后沉淀
         # 为回答上方的灰色小字块（展示截断 600 字，全文存历史）。
         if reasoning is not None and role == "assistant":
             r = reasoning if len(reasoning) <= 600 else reasoning[:600] + "……"
-            block = ('<div style="color:#8a8a92; font-size:11px;">'
+            block = ('<div style="color:#93a1b8; font-size:11px;">'
                      '💭 思考过程：%s</div>'
                      % _esc_html(r).replace("\n", "<br>"))
             if pending:
@@ -1403,20 +1448,20 @@ class ChatWindow(QWidget):
         # 流式/错误=色块（流式受 UTF-16 位置追踪限制，不能包表格）。
         if role == "assistant" and not error and not pending:
             body = ('<table width="100%%" cellspacing="0" cellpadding="8" '
-                    'border="1" bordercolor="#e7e3d8" bgcolor="#ffffff">'
+                    'border="1" bordercolor="#dfe8f4" bgcolor="#ffffff">'
                     '<tr><td>%s%s</td></tr></table>') % (chip_html, shown)
         elif role == "user" and not error:
             body = ('<table align="right" width="72%%" cellspacing="0" '
-                    'cellpadding="8" border="1" bordercolor="#d8e4f2" '
-                    'bgcolor="#f0f6fd"><tr><td><span style="color:%s;">'
+                    'cellpadding="8" border="1" bordercolor="#d4e3f8" '
+                    'bgcolor="#e9f1fd"><tr><td><span style="color:%s;">'
                     '%s%s</span></td></tr></table>') % (color, chip_html,
                                                         shown)
         else:
-            bg = "#fdecec" if error else "#fdf6e0"
+            bg = "#fdecec" if error else "#eef4ff"
             body = ('<span style="background-color:%s; color:%s;">%s%s</span>'
                     ) % (bg, color, chip_html, shown)
         if not body.strip():
-            body = ('<span style="background-color:#fdf6e0; color:%s;">'
+            body = ('<span style="background-color:#eef4ff; color:%s;">'
                     '🖼 图片</span>') % (color,)
         # 本次回复的 token 消耗（气泡下方小字）
         if role == "assistant" and not pending and not error and tokens:
@@ -1431,7 +1476,7 @@ class ChatWindow(QWidget):
                     tip = ("⚡ 本次消耗 %d tokens（提问 %d + 回复 %d）"
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
-                body += ('<div style="font-size:10px; color:#b0a08a;'
+                body += ('<div style="font-size:10px; color:#9aa9c2;'
                          ' margin-top:2px;">%s</div>' % tip)
         # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开
         if (sources and role == "assistant" and not pending
@@ -1442,12 +1487,12 @@ class ChatWindow(QWidget):
                     continue
                 title = str(s.get("title") or s.get("url") or "来源")
                 t = title if len(title) <= 34 else title[:33] + "…"
-                cite.append('<a href="%s" style="color:#3b6ff0;'
+                cite.append('<a href="%s" style="color:#2b5bd7;'
                             ' font-size:11px;">[%d] %s</a>'
                             % (_esc_html(str(s.get("url"))), i + 1,
                                _esc_html(t)))
             if cite:
-                body += ('<div style="margin-top:4px; color:#9a9aa0;'
+                body += ('<div style="margin-top:4px; color:#9aa9c2;'
                          ' font-size:11px;">来源：%s</div>'
                          % "&nbsp;".join(cite))
         # 动作行：独立小按钮（复制 / 删除 / 失败重试）。
@@ -1455,8 +1500,8 @@ class ChatWindow(QWidget):
         if message_id:
             links = []
             if role == "assistant" and not error and not pending:
-                links.append('<a href="copymsg:%s" style="color:#7a6216;'
-                             ' background:#faf5e6; border:1px solid #e8dcc0;'
+                links.append('<a href="copymsg:%s" style="color:#2b5bd7;'
+                             ' background:#eef4fe; border:1px solid #cfdff6;'
                              ' font-size:11px; text-decoration:none;">'
                              '⧉ 复制</a>' % message_id)
             if role == "assistant" and error:
@@ -1470,15 +1515,18 @@ class ChatWindow(QWidget):
                          '🗑 删除</a>' % message_id)
             body += ('<div style="margin-top:3px;">%s</div>'
                      % '&nbsp;&nbsp;'.join(links))
-        # 发送者行：奶龙靠左；我靠右。注意 append() 会丢弃 div 的
-        # align/text-align（实验实证），所以右对齐用无边框小表格实现。
+        # 发送者行：奶龙靠左（名字=点缀橙）；我靠右（名字=蓝灰）。注意
+        # append() 会丢弃 div 的 align/text-align（实验实证），所以右
+        # 对齐用无边框小表格实现。
+        name_color = "#e8862e" if role == "assistant" else "#7d8db1"
         if role == "assistant":
-            head = ('<div><span style="font-size:11px; color:#b08d4f;">'
-                    '%s</span></div>') % who
+            head = ('<div><span style="font-size:11px; color:%s;">'
+                    '%s</span></div>') % (name_color, who)
         else:
             head = ('<table align="right" border="0" cellspacing="0" '
                     'cellpadding="0"><tr><td><span style="font-size:11px; '
-                    'color:#b08d4f;">%s</span></td></tr></table>') % who
+                    'color:%s;">%s</span></td></tr></table>') % (name_color,
+                                                                 who)
         return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
 
     def _append_bubble(self, role, text, pending=False, error=False,
@@ -1513,7 +1561,8 @@ class ChatWindow(QWidget):
         was_empty = doc.isEmpty()
         self._view.append(self._bubble_html(
             role, text, pending, error, paths, files,
-            message_id=None if pending else message.get("id")))
+            message_id=None if pending else message.get("id"),
+            greeting=ghost))
         if pending:
             cursor.movePosition(QTextCursor.End)
             self._stream_bubble_start = previous_end + (0 if was_empty else 1)
@@ -1550,7 +1599,7 @@ class ChatWindow(QWidget):
             raw = ("$$%s$$" % content.strip()) if kind == "block" \
                 else ("$%s$" % content)
             return ('<span style="font-family:Menlo,Consolas,monospace; '
-                    'font-size:12px; color:#8a6d1f;">%s</span>'
+                    'font-size:12px; color:#55708f;">%s</span>'
                     % _esc_html(raw))
         png, w, h = result
         doc = self._view.document()
@@ -1576,11 +1625,18 @@ class ChatWindow(QWidget):
     def _has_math(segments):
         return any(kind != "text" for kind, _ in segments)
 
-    def _math_markdown_html(self, text, code_key=None, code_sink=None):
+    def _math_markdown_html(self, text, code_key=None, code_sink=None,
+                            math_images=True):
         """已完成助手回复：公式占位 -> Markdown 渲染 -> 占位替换为公式图片。
 
         占位符方案保证公式内容不会被 Markdown 规则（转义/加粗/表格）
         破坏，也保证代码块内的 $ 不会被误判（split_math 已处理）。
+
+        math_images=False（流式中）：公式不做 WebEngine 位图渲染，显示
+        为原始 LaTeX 等宽高亮——流式重画由定时器驱动，render_png 的
+        嵌套事件循环期间增量信号可重入渲染（JS 结果槽 'r0' 被覆盖、
+        每次等满超时），曾把 UI 线程压垮（内存暴涨死机）；完成后
+        _replace_pending_bubble 走完整渲染，公式此时才变成图片。
         """
         segments = math_render.split_math(text)
         if not self._has_math(segments):
@@ -1592,8 +1648,15 @@ class ChatWindow(QWidget):
                 continue
             ph = "\x02MATH%d\x03" % idx
             pieces.append(ph)
-            table[ph] = self._math_segment_html(
-                kind, content, math_render.COLOR_ASSISTANT)
+            if math_images:
+                table[ph] = self._math_segment_html(
+                    kind, content, math_render.COLOR_ASSISTANT)
+            else:
+                raw = ("$$%s$$" % content.strip()) if kind == "block" \
+                    else ("$%s$" % content)
+                table[ph] = ('<code style="font-family:Menlo,Consolas,'
+                             'monospace; font-size:12px; color:#55708f;">%s'
+                             '</code>' % _esc_html(raw))
         joined = _md_html("".join(pieces), code_key=code_key,
                           code_sink=code_sink)
         for ph, html in table.items():
@@ -1815,7 +1878,8 @@ class ChatWindow(QWidget):
                 image_paths=paths, files=m.get("files") or [],
                 message_id=mid if deletable else None,
                 tokens=m.get("tokens"), sources=m.get("sources"),
-                reasoning=m.get("reasoning"), elapsed=m.get("elapsed")))
+                reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                greeting=bool(m.get("ghost"))))
         self._update_token_total()
         self._scroll_bottom()
 
@@ -1979,7 +2043,8 @@ class ChatWindow(QWidget):
         self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
         self._btn_serious.setText("🎯 认真中" if on else "🎯 认真模式")
         self._btn_serious.setStyleSheet(
-            "QPushButton{background:#3b6ff0; color:#ffffff; border:none;"
+            "QPushButton{background:#2b5bd7; color:#ffffff;"
+            " border:1px solid #2b5bd7;"
             " border-radius:6px; padding:0 10px; font-weight:600;}"
             if on else "")
 
@@ -2621,11 +2686,15 @@ class ChatWindow(QWidget):
             return False
         self._session_sync()
         g = ai_config.load_config()
-        brain = {"persona_prompt": "",          # 默认：无角色扮演的基础奶龙
+        # 显式初始化两个开关（不读全局）：新建奶龙=闲聊状态，认真模式
+        # 关闭、不扮演角色——别的对话的认真模式/人设不会带进来（#24）
+        brain = {"persona_enabled": False,      # 默认：无角色扮演的基础奶龙
+                 "persona_prompt": "",
                  "temperature": g.get("temperature", 0.8),
                  "max_tokens": g.get("max_tokens", 1024),
                  "history_limit": g.get("history_limit", 20),
-                 "web_search": g.get("web_search", True)}
+                 "web_search": g.get("web_search", True),
+                 "serious_mode": False}
         if confirm:
             dlg = self._open_brain_dialog(brain)
             dlg.exec_()

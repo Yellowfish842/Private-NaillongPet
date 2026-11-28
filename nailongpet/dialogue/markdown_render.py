@@ -332,7 +332,7 @@ def _table_html(header, rows, aligns=None):
 
     def _cell(tag, content, align, head=False):
         style = ' style="font-size:12px;"'
-        bg = ' bgcolor="#f7efdc"' if head else ""
+        bg = ' bgcolor="#eaf1fb"' if head else ""
         if align in ("center", "right"):
             return ('<%s align="%s"%s%s>%s</%s>'
                     % (tag, align, bg, style, content, tag))
@@ -346,7 +346,7 @@ def _table_html(header, rows, aligns=None):
         tds = "".join(_cell("td", _md_inline(_esc_html(c)), aligns[k])
                       for k, c in enumerate(cells))
         trs += "<tr>%s</tr>" % tds
-    return ('<table width="100%%" border="1" bordercolor="#d9c9a0" '
+    return ('<table width="100%%" border="1" bordercolor="#c9d8ee" '
             'cellspacing="0" cellpadding="4" '
             'style="font-size:12px; margin:4px 0;">'
             '<tr>%s</tr>%s</table>' % (ths, trs))
@@ -485,7 +485,7 @@ def _md_html(text, code_key=None, code_sink=None):
             while i < n and lines[i].strip().startswith(">"):
                 qs.append(lines[i].strip().lstrip(">").strip())
                 i += 1
-            out.append('<div style="color:#8a6d1f; border-left:0; '
+            out.append('<div style="color:#4a6fa5; border-left:0; '
                        'padding-left:8px; margin:2px 0;">%s</div>'
                        % "<br>".join(_md_inline(_esc_html(q)) for q in qs if q))
             continue

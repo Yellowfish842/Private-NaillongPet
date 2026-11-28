@@ -130,13 +130,13 @@ DEFAULT_CONFIG = {
     "search_provider": "bing",  # 搜索后端：bing(免费)/bocha/zhipu/tavily
     "search_api_key": "",       # 搜索服务 Key（博查/智谱/Tavily 用，Bing 免填）
     "temperature": 0.8,       # 随机度：低=稳重，高=跳脱
-    "max_tokens": 4096,       # 单次回答长度上限（长回复默认也写得完整）
+    "max_tokens": 1024,       # 闲聊单次回复上限（认真模式固定 4096）
     "history_limit": 20,      # 带给模型的最近消息条数
     "remember": True,         # 重启后是否保留聊天记录（默认接续上次对话）
     # ---- 认真模式（严谨查证；见《奶龙桌宠认真模式技术栈方案》）----
     "serious_mode": False,    # True=认真模式（工具循环+引用来源+低随机度）
     "serious_temperature": 0.3,   # 认真模式采样温度（事实类低温）
-    "serious_max_tokens": 2048,   # 认真模式回答上限
+    "serious_max_tokens": 4096,   # 认真模式回答上限（留足推导与引用空间）
     "max_tool_rounds": 6,     # 认真模式工具循环轮数上限
     # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
     "connect_timeout_s": 15,  # 建连超时（秒）
@@ -303,7 +303,7 @@ def _plain_load():
 # 配置里只存一个整数版本号 _schema_version（老哨兵键继续保留写入，
 # 兼容旧代码路径与既有测试）。
 
-SCHEMA_VERSION = 5   # 当前配置结构版本
+SCHEMA_VERSION = 6   # 当前配置结构版本
 
 
 def _mig_v2(data):
@@ -339,7 +339,17 @@ def _mig_v5(data):
     data["migrated_v5"] = True             # 老哨兵键保留
 
 
-_MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5)]
+def _mig_v6(data):
+    """v5→v6：回复上限参数化定版——设置页已不再展示单次回复上限，
+    统一回默认值（闲聊 1024 / 认真 4096），用户旧的自定义值一并重置
+    （界面上已无处可改，保留旧值反而与默认行为不一致）。"""
+    data["max_tokens"] = 1024
+    data["serious_max_tokens"] = 4096
+    data["migrated_v6"] = True             # 老哨兵键保留
+
+
+_MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5),
+               (6, _mig_v6)]
 
 
 def _infer_version(data):
@@ -349,6 +359,8 @@ def _infer_version(data):
     v1，用户后来主动关闭的「记住聊天记录」会被悄悄改回去——所以
     migrated_v5 的优先级最高。
     """
+    if data.get("migrated_v6"):
+        return 6
     if data.get("migrated_v5"):
         return 5
     if data.get("remember_migrated_v4"):
@@ -421,7 +433,7 @@ def load_config():
                 if k in data:
                     cfg[k] = data[k]
             # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（测试/UI 诊断用）
-            for k in ("remember_migrated_v4", "migrated_v5",
+            for k in ("remember_migrated_v4", "migrated_v5", "migrated_v6",
                       "_schema_version"):
                 if k in data:
                     cfg[k] = data[k]

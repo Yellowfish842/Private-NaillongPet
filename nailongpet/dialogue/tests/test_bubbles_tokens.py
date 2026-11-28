@@ -123,8 +123,8 @@ class BubbleHtmlTests(unittest.TestCase):
         win = self._win()
         html = win._bubble_html("user", "你好")
         self.assertIn('align="right"', html)              # 卡片与名字行靠右
-        self.assertIn('bgcolor="#f0f6fd"', html)          # 浅蓝卡片
-        self.assertIn('bordercolor="#d8e4f2"', html)
+        self.assertIn('bgcolor="#e9f1fd"', html)          # 浅蓝卡片
+        self.assertIn('bordercolor="#d4e3f8"', html)
         self.assertIn("我", html)
         self.assertNotIn("&nbsp;&nbsp;&nbsp;&nbsp;", html)  # 旧空白占位已移除
         self.assertNotIn("🐲", html)
@@ -136,7 +136,7 @@ class BubbleHtmlTests(unittest.TestCase):
         self.assertIn('src="nailong-avatar"', html)
         # 完成消息 = 豆包式白色卡片容器（单格表格）
         self.assertIn('bgcolor="#ffffff"', html)
-        self.assertIn('bordercolor="#e7e3d8"', html)
+        self.assertIn('bordercolor="#dfe8f4"', html)
         self.assertNotIn("🐲", html)
         win.close()
 
@@ -144,7 +144,7 @@ class BubbleHtmlTests(unittest.TestCase):
         """流式/错误消息保持色块气泡（流式受位置追踪限制，不能包表格）。"""
         win = self._win()
         pending_html = win._bubble_html("assistant", "正在想", pending=True)
-        self.assertIn("background-color:#fdf6e0", pending_html)
+        self.assertIn("background-color:#eef4ff", pending_html)
         self.assertNotIn("<table", pending_html)
         error_html = win._bubble_html("assistant", "出错啦", error=True)
         self.assertIn("background-color:#fdecec", error_html)

@@ -36,8 +36,8 @@ except Exception:
     _QTWEBENGINE = False
 
 RENDER_VERSION = 3
-COLOR_ASSISTANT = "#6b4a00"   # 助手气泡文字色
-COLOR_USER = "#2c4a6b"        # 用户气泡文字色
+COLOR_ASSISTANT = "#33415e"   # 助手气泡文字色
+COLOR_USER = "#1f3a66"        # 用户气泡文字色
 
 # 显示尺寸：1ex 的像素数。MathJax 公式主字号 ≈ ex_px / 0.5(exFactor)。
 # 正文 13px，行内公式主字号约 15px、块级约 17px（修复“公式字太小”）。
@@ -55,7 +55,11 @@ MAX_BLOCK_CHARS = 4000
 
 _cache = OrderedDict()        # key -> (png_bytes, w, h) | None
 _cache_lock = threading.Lock()
-CACHE_MAX = 256
+CACHE_MAX = 256               # 条数上限（防键无限增长）
+# 字节预算：大公式 5x 超采样位图单张可达数十 MB，只按条数驱逐时
+# 256 条可堆到数 GB（真机死机实证）——按实际 PNG 字节数双保险驱逐。
+CACHE_MAX_BYTES = 192 * 1048576
+_cache_bytes = 0
 
 _webengine_ok = None          # None=未检测
 _renderer = None              # 懒初始化单例
@@ -222,7 +226,23 @@ class _MathJaxRenderer:
         loop.exec(QEventLoop.ExcludeUserInputEvents)
 
     def render(self, latex, display, color, timeout_ms=RENDER_TIMEOUT_MS):
-        """同步渲染单个公式，返回结果 dict 或 None（超时/页面异常）。"""
+        """同步渲染单个公式，返回结果 dict 或 None（超时/页面异常）。
+
+        重入守卫：render 内部跑嵌套事件循环（loop.exec），期间定时器/
+        网络信号仍会派发——若再次进入 render，JS 侧固定结果槽 'r0'
+        会被覆盖、前一次永不到达，每次等满超时，层层嵌套直至把
+        UI 线程压垮（真机内存暴涨死机的根因之一）。busy 时直接返回
+        None，调用方回退显示原始 LaTeX，绝不嵌套。
+        """
+        if getattr(self, "_busy", False):
+            return None
+        self._busy = True
+        try:
+            return self._render_locked(latex, display, color, timeout_ms)
+        finally:
+            self._busy = False
+
+    def _render_locked(self, latex, display, color, timeout_ms):
         loop = self._QEventLoop()
         holder = {"res": None}
         state = {"tries": 0}
@@ -317,6 +337,7 @@ def render_png(latex, color=COLOR_ASSISTANT, display=False):
     同步、仅限主线程；结果 LRU 缓存。png 为 _png_scale() 倍超采样位图
     （随屏幕 DPI 自适应），调用方按 display_w/h 缩小显示。
     """
+    global _cache_bytes
     latex = (latex or "").strip()
     if not latex:
         return None
@@ -336,9 +357,17 @@ def render_png(latex, color=COLOR_ASSISTANT, display=False):
         except Exception:
             result = None
     with _cache_lock:
+        old = _cache.pop(key, None)
+        if old is not None and old[0] is not None:
+            _cache_bytes -= len(old[0])
         _cache[key] = result
-        while len(_cache) > CACHE_MAX:
-            _cache.popitem(last=False)
+        if result is not None:
+            _cache_bytes += len(result[0])
+        while len(_cache) > CACHE_MAX or (_cache_bytes > CACHE_MAX_BYTES
+                                          and len(_cache) > 1):
+            _, evicted = _cache.popitem(last=False)
+            if evicted is not None and evicted[0] is not None:
+                _cache_bytes -= len(evicted[0])
     return result
 
 

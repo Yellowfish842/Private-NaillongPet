@@ -76,9 +76,9 @@ class _SessionItem(QWidget):
         row1.addSpacing(1)
         self._lbl_title = QLabel(("● " if active else "") + _short(title))
         self._lbl_title.setStyleSheet(
-            "font-weight:600; font-size:12px; border:none; color:#6b4a00;"
+            "font-weight:600; font-size:12px; border:none; color:#2b5bd7;"
             if active else
-            "font-weight:600; font-size:12px; border:none;")
+            "font-weight:600; font-size:12px; border:none; color:#33415e;")
         row1.addWidget(self._lbl_title, 1)
         lay.addLayout(row1)
 
@@ -88,23 +88,24 @@ class _SessionItem(QWidget):
         row2.setSpacing(3)
         if (label or "").strip():
             lbl = QLabel(_short(label, 10))
+            # 人设标签：橙色点缀（AI Life OS 的橙色眉标/胶囊同源）
             lbl.setStyleSheet(
-                "color:#8a5a12; font-size:9px; background:#f7e9c3;"
-                "border:1px solid #ecd9a8; border-radius:6px; padding:0 4px;")
+                "color:#d97a2b; font-size:9px; background:#fdf1e2;"
+                "border:1px solid #f3d9b6; border-radius:6px; padding:0 4px;")
             row2.addWidget(lbl)
         if self._serious:
-            # 认真模式徽标：紧跟人设标签右侧（用户指定位置），蓝色系
-            # 与聊天窗口「🎯 认真中」按钮同源（#3b6ff0），一眼区分闲聊。
+            # 认真模式徽标：紧跟人设标签右侧（用户指定位置），主蓝色系
+            # 与聊天窗口「🎯 认真中」按钮同源（#2b5bd7），一眼区分闲聊。
             serious_lbl = QLabel("认真中")
             serious_lbl.setStyleSheet(
-                "color:#ffffff; font-size:9px; background:#3b6ff0;"
-                "border:1px solid #2c56c4; border-radius:6px; padding:0 4px;")
+                "color:#ffffff; font-size:9px; background:#2b5bd7;"
+                "border:1px solid #2550c4; border-radius:6px; padding:0 4px;")
             serious_lbl.setToolTip(
                 "认真模式已开启：这个对话回答前会先联网查证，语气专业")
             row2.addWidget(serious_lbl)
         self._lbl_sub = QLabel(sub)
         self._lbl_sub.setStyleSheet(
-            "color:#9a8a6a; font-size:10px; border:none;"
+            "color:#8fa0bd; font-size:10px; border:none;"
             "background:transparent;")
         row2.addWidget(self._lbl_sub, 1)
         self._btn_rename = QToolButton()
@@ -138,7 +139,7 @@ class _SessionItem(QWidget):
         # 行内编辑框：默认隐藏
         self._edit = QLineEdit(self._title_raw)
         self._edit.setStyleSheet(
-            "font-size:12px; border:1px solid #e0b53f; border-radius:4px;"
+            "font-size:12px; border:1px solid #2b5bd7; border-radius:4px;"
             "padding:1px 3px; background:white;")
         self._edit.setMaxLength(30)
         self._edit.hide()
@@ -166,9 +167,9 @@ class _SessionItem(QWidget):
     def _set_hover(self, on):
         if on:
             self.setStyleSheet(
-                "background:#f0e4c9; border-radius:8px;"
+                "background:#dce9fb; border-radius:8px;"
                 if self._active else
-                "background:#f4eddd; border-radius:8px;")
+                "background:#eef4fd; border-radius:8px;")
         else:
             self.setStyleSheet("background:transparent;")
         # 编辑中不翻转文案/按钮可见性，避免打断行内编辑。
@@ -294,7 +295,8 @@ class SessionsSidebar(QStackedWidget):
         head = QHBoxLayout()
         head.setSpacing(4)
         title = QLabel("🕘 对话历史")
-        title.setStyleSheet("font-weight:600; font-size:13px; border:none;")
+        title.setStyleSheet("font-weight:700; font-size:13px; border:none;"
+                            "color:#16294d;")
         head.addWidget(title, 1)
         btn_fold = QToolButton()
         btn_fold.setText("⟨")
@@ -316,7 +318,7 @@ class SessionsSidebar(QStackedWidget):
         self._list.setStyleSheet(
             "QListWidget{background:transparent; border:none;}"
             "QListWidget::item{padding:2px; border-radius:8px;}"
-            "QListWidget::item:selected{background:#f7efdc;}")
+            "QListWidget::item:selected{background:#dce9fb;}")
         self._list.itemClicked.connect(self._on_item_clicked)
         lay.addWidget(self._list, 1)
         self.addWidget(page)

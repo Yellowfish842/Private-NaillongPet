@@ -586,7 +586,7 @@ class PersonaSwitchTests(unittest.TestCase):
 
     def test_v5_migration(self):
         # 老配置：persona_enabled 缺省按 persona_prompt 非空判定；
-        # max_tokens < 4096 升到 4096；只迁移一次
+        # max_tokens 走 v5（升 4096）后由 v6 定版重置为闲聊默认 1024
         with tempfile.TemporaryDirectory() as td:
             plain = Path(td) / "ai_config.json"
             plain.write_text(json.dumps({
@@ -601,11 +601,12 @@ class PersonaSwitchTests(unittest.TestCase):
             try:
                 cfg = ai_config.load_config()
                 self.assertTrue(cfg["persona_enabled"])
-                self.assertEqual(cfg["max_tokens"], 4096)
+                self.assertEqual(cfg["max_tokens"], 1024)   # v6 定版
                 self.assertTrue(cfg["migrated_v5"])
+                self.assertTrue(cfg["migrated_v6"])
                 # 二次读取不重复迁移（标记生效）
                 cfg2 = ai_config.load_config()
-                self.assertEqual(cfg2["max_tokens"], 4096)
+                self.assertEqual(cfg2["max_tokens"], 1024)
             finally:
                 (ai_config._plain_path, ai_config._keyring_load,
                  ai_config._keyring_save) = orig
@@ -626,7 +627,8 @@ class PersonaSwitchTests(unittest.TestCase):
             try:
                 cfg = ai_config.load_config()
                 self.assertFalse(cfg["persona_enabled"])
-                self.assertEqual(cfg["max_tokens"], 8192)   # 已够大不降级
+                # v6 定版：回复上限不再保留旧值，统一重置为闲聊默认
+                self.assertEqual(cfg["max_tokens"], 1024)
             finally:
                 (ai_config._plain_path, ai_config._keyring_load,
                  ai_config._keyring_save) = orig
