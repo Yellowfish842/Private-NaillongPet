@@ -6,6 +6,7 @@
 """
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 from PyQt5.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
-from PyQt5.QtGui import QDropEvent, QKeyEvent
+from PyQt5.QtGui import QDropEvent, QKeyEvent, QDragLeaveEvent
 from PyQt5.QtWidgets import QApplication, QStyle
 
 from nailongpet.dialogue import ai_config
@@ -424,6 +425,77 @@ class DragDropTests(WindowCase):
         win.close()
 
 
+class DragOverlayTests(WindowCase):
+    """拖放悬停遮罩：文件进窗显示「+」+ 模糊页面，拖离/放置即收起。"""
+
+    def _enter_event(self, mime):
+        e = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime,
+                       Qt.LeftButton, Qt.NoModifier)
+        e.ignore()
+        return e
+
+    @staticmethod
+    def _mime_urls(*paths):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+        return mime
+
+    def test_enter_shows_overlay_leave_hides(self):
+        win = self._win()
+        mime = self._mime_urls("/tmp/a.png")   # 局部持有，防悬空（同下）
+        win.dragEnterEvent(self._enter_event(mime))
+        self.assertIsNotNone(win._drag_overlay)
+        self.assertTrue(win._drag_overlay.isVisibleTo(win))
+        # 大「+」+ 模糊底已画进遮罩（重绘一次不抛异常即视为可渲染）
+        win._drag_overlay.repaint()
+        win.dragLeaveEvent(QDragLeaveEvent())
+        self.assertFalse(win._drag_overlay.isVisibleTo(win))
+        win.close()
+
+    def test_enter_non_url_keeps_overlay_hidden(self):
+        win = self._win()
+        mime = QMimeData()
+        mime.setText("just text")
+        win.dragEnterEvent(self._enter_event(mime))
+        self.assertTrue(win._drag_overlay is None
+                        or not win._drag_overlay.isVisibleTo(win))
+        win.close()
+
+    def test_drop_hides_overlay_and_still_adds(self):
+        # 注意：QMimeData 必须存局部变量——QDropEvent 不接管其所有权，
+        # 临时对象被 GC 后 e.mimeData() 是悬空指针（实测段错误）
+        win = self._win()
+        captured = []
+        win._add_attachments = lambda paths: captured.append(list(paths))
+        mime = self._mime_urls("/tmp/a.png")
+        win.dragEnterEvent(self._enter_event(mime))
+        win.dropEvent(QDropEvent(QPointF(10, 10), Qt.CopyAction, mime,
+                                 Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(captured, [["/tmp/a.png"]])
+        self.assertFalse(win._drag_overlay.isVisibleTo(win))
+        win.close()
+
+    def test_native_state_callback_toggles_overlay_idempotent(self):
+        # macOS 真机走原生桥状态回调：enter 显示（重复通知幂等）、leave 收起
+        win = self._win()
+        win._on_native_drag_state("enter")
+        self.assertTrue(win._drag_overlay.isVisibleTo(win))
+        win._on_native_drag_state("enter")
+        self.assertTrue(win._drag_overlay.isVisibleTo(win))
+        win._on_native_drag_state("leave")
+        self.assertFalse(win._drag_overlay.isVisibleTo(win))
+        win.close()
+
+    def test_overlay_never_intercepts_drops(self):
+        # 遮罩盖满全窗但绝不能截胡拖放/鼠标事件链
+        win = self._win()
+        win._on_native_drag_state("enter")
+        self.assertFalse(win._drag_overlay.acceptDrops())
+        self.assertTrue(win._drag_overlay.testAttribute(
+            Qt.WA_TransparentForMouseEvents))
+        win.close()
+
+
 class PasteFilesTests(WindowCase):
     """⌘V 粘贴文件兜底：剪贴板是文件→加附件；纯文本→默认粘贴。"""
 
@@ -505,6 +577,73 @@ class DndBridgeTests(unittest.TestCase):
         if not ok:
             self.assertFalse(hasattr(w, "_dnd_bridge_wnum"))
         w.close()
+
+    def test_notify_state_calls_hook_and_swallows_errors(self):
+        # 状态回调：正常转发 enter/leave；回调内部异常不外抛（ObjC 铁律）
+        from nailongpet.dialogue import dnd_bridge
+        seen = []
+        dnd_bridge._STATE_HOOKS[424242] = seen.append
+        boom_called = []
+
+        def boom(_s):
+            boom_called.append(True)
+            raise RuntimeError("hook error")
+
+        dnd_bridge._STATE_HOOKS[424243] = boom
+        try:
+            dnd_bridge._notify_state(424242, "enter")
+            dnd_bridge._notify_state(424242, "leave")
+            dnd_bridge._notify_state(424243, "enter")   # 异常被吞
+            dnd_bridge._notify_state(999999, "enter")   # 无注册：静默
+            self.assertEqual(seen, ["enter", "leave"])
+            self.assertEqual(boom_called, [True])
+        finally:
+            dnd_bridge._STATE_HOOKS.pop(424242, None)
+            dnd_bridge._STATE_HOOKS.pop(424243, None)
+
+    def test_install_registers_state_hook_when_supported(self):
+        # 环境支持时 on_state 应被登记；offscreen 装不上则跳过断言
+        from nailongpet.dialogue import dnd_bridge
+        app = QApplication.instance() or QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        from PyQt5.QtWidgets import QWidget
+        w = QWidget()
+        w.show()
+        seen = []
+        ok = dnd_bridge.install_for_window(w, lambda paths: None,
+                                           seen.append)
+        if ok:
+            self.assertIs(dnd_bridge._STATE_HOOKS[w._dnd_bridge_wnum],
+                          seen)
+        w.close()
+        dnd_bridge._STATE_HOOKS.pop(getattr(w, "_dnd_bridge_wnum", -1),
+                                    None)
+
+    @unittest.skipUnless(sys.platform == "darwin", "仅 macOS 真机")
+    def test_dragging_exited_notifies_leave(self):
+        # 拖拽取消（Esc）/拖离窗口松手：AppKit 只发 draggingExited:，
+        # 不经过 perform/conclude——遮罩必须在此收起（用户实测
+        # 「点取消之后页面仍然存在」的根源）。offscreen 装不上桥则跳过，
+        # 需 QT_QPA_PLATFORM=cocoa 真跑。
+        from nailongpet.dialogue import dnd_bridge
+        app = QApplication.instance() or QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        from PyQt5.QtWidgets import QWidget
+        w = QWidget()
+        w.show()
+        seen = []
+        ok = dnd_bridge.install_for_window(w, lambda paths: None,
+                                           seen.append)
+        if not ok:
+            self.skipTest("环境不支持原生桥（offscreen/无 pyobjc）")
+        import objc
+        nsview = objc.objc_object(c_void_p=int(w.winId()))
+        nsview.draggingExited_(None)          # 模拟取消拖拽
+        self.assertIn("leave", seen)
+        self.assertNotIn(w._dnd_bridge_wnum, dnd_bridge._STATE)
+        w.close()
+        dnd_bridge._STATE_HOOKS.pop(getattr(w, "_dnd_bridge_wnum", -1),
+                                    None)
 
 
 class PersonaSwitchTests(unittest.TestCase):

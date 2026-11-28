@@ -6,8 +6,10 @@
     "Couldn't get a copy of a URL-flavored data"），dragEnter 永远
     收不到 url。同进程 QDrag、普通/无边框窗口、真实文件路径均已
     实测正常，堵点只在「源是 Finder 等外部 app」的 pasteboard 读取。
-    本桥在 ObjC 层直接接管 QNSView 的四个拖放回调，用原生 API 读
-    文件路径后回调 Python（Qt 主线程，直接安全）。
+    本桥在 ObjC 层直接接管 QNSView 的五个拖放回调（entered/updated/
+    exited/perform/conclude），用原生 API 读文件路径后回调 Python
+    （Qt 主线程，直接安全）。exited=draggingExited: 是拖拽取消/离窗的
+    唯一收尾点（取消时 AppKit 不发 perform/conclude）。
 
     - 窗口安装过桥 → 原生桥处理，返回 NSDragOperationCopy；
     - 未安装过桥的窗口（QNSView 是类级覆盖）→ 返回 None，不接收。
@@ -21,6 +23,7 @@ import sys
 
 _BRIDGE = {}          # windowNumber -> callable(paths)
 _STATE = {}           # windowNumber -> 进入时读到的路径（会话中转）
+_STATE_HOOKS = {}     # windowNumber -> callable("enter"|"leave")，拖放状态回调
 _installed = False
 _log_fn = None
 
@@ -33,11 +36,13 @@ def _log(msg):
             pass
 
 
-def install_for_window(qt_window, on_paths):
+def install_for_window(qt_window, on_paths, on_state=None):
     """给 qt_window 的原生 QNSView 注册原生拖放桥（幂等）。
 
     on_paths: 回调 f(list[str])，拖入的本地文件绝对路径列表，
     在 Qt 主线程调用。
+    on_state: 可选回调 f("enter"|"leave")，文件拖到窗口上悬停/离开放置
+    时调用（供聊天窗显示「+」模糊遮罩）；传 None 或不传则不通知。
     返回 True=安装成功，False=环境不支持（已退回纯 Qt 路径）。
     """
     global _installed
@@ -62,6 +67,10 @@ def install_for_window(qt_window, on_paths):
         nsview = objc.objc_object(c_void_p=win_id)
         wnum = int(nsview.window().windowNumber())
         _BRIDGE[wnum] = on_paths
+        if on_state is not None:
+            _STATE_HOOKS[wnum] = on_state
+        else:
+            _STATE_HOOKS.pop(wnum, None)
         qt_window._dnd_bridge_wnum = wnum
         if not _installed:
             _install_class_hooks()
@@ -77,6 +86,19 @@ def install_for_window(qt_window, on_paths):
 def set_logger(fn):
     global _log_fn
     _log_fn = fn
+
+
+def _notify_state(wnum, state):
+    """通知窗口拖放状态（enter=文件悬停 / leave=离开放置结束）。
+
+    回调异常绝不外抛（ObjC 回调链安全铁律，与拖放回调同规矩）。
+    """
+    try:
+        hook = _STATE_HOOKS.get(wnum)
+        if hook is not None:
+            hook(state)
+    except Exception as exc:
+        _log("拖放状态回调异常: %s" % exc)
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +222,10 @@ def _install_class_hooks():
                 pass
             _log("桥 dragEnter: %d 个路径 promise=%s"
                  % (len(paths), has_promise))
-            return COPY if (paths or has_promise) else NONE
+            accept = bool(paths or has_promise)
+            # 悬停开始 → 通知窗口显示「+」模糊遮罩；不接收则确保收起
+            _notify_state(wnum, "enter" if accept else "leave")
+            return COPY if accept else NONE
         except Exception as exc:
             import traceback
             _log("桥 entered 异常: %s" % exc)
@@ -214,25 +239,30 @@ def _install_class_hooks():
             if cb is None:
                 return NONE
             if _STATE.get(wnum):
+                _notify_state(wnum, "enter")   # 悬停中保持遮罩（幂等）
                 return COPY
             # promise 拖放（macOS 26 Finder）：entered 时文件承诺可能
             # 尚未就绪（读不到路径），updated 里必须再探——否则 + 光标
             # 只在进入一瞬出现、随即消失（实测「+ 时有时无」的根源）。
             try:
                 if sender.filePromiseReceivers():
+                    _notify_state(wnum, "enter")
                     return COPY
             except Exception:
                 pass
             try:
                 if _paths_from_pasteboard(sender.draggingPasteboard()):
+                    _notify_state(wnum, "enter")
                     return COPY
             except Exception:
                 pass
+            _notify_state(wnum, "leave")
             return NONE
         except Exception:
             return NONE
 
     def perform(self, sender):
+        wnum = None
         try:
             wnum = int(self.window().windowNumber())
             cb = _BRIDGE.get(wnum)
@@ -260,28 +290,51 @@ def _install_class_hooks():
         except Exception as exc:
             _log("桥 drop 异常: %s" % exc)
             return False
+        finally:
+            # 拖放结束（无论成败、哪怕回调抛异常）：必须收起悬停遮罩
+            if wnum is not None:
+                _notify_state(wnum, "leave")
+
+    def exited(self, sender):
+        """draggingExited: 拖拽离窗/按 Esc 取消/拖回 Finder 松手——
+
+        这些「取消」路径 AppKit 只发这一个回调，不经过 perform/
+        conclude（用户实测：点取消后模糊遮罩卡在屏幕上不消失）。
+        不碰 sender（可能为 nil），只按窗口号收尾。
+        """
+        try:
+            wnum = int(self.window().windowNumber())
+            if wnum in _BRIDGE:
+                _STATE.pop(wnum, None)
+                _notify_state(wnum, "leave")
+        except Exception:
+            pass
 
     def conclude(self, sender):
         try:
             wnum = int(self.window().windowNumber())
             _STATE.pop(wnum, None)
+            _notify_state(wnum, "leave")
         except Exception:
             pass
 
     # 签名必须匹配 QNSView 现有实现（dragging* 返回 NSUInteger=Q，
     # perform 返回 BOOL=B——Qt 用的就是这套，NSDraggingDestination 标准
     # 的 I/c 在 QNSView 上不兼容会被 runtime 拒绝）。
+    # draggingExited: 返回 void=v；取消拖拽的唯一收尾点（见 exited 注释）。
     objc.classAddMethods(QNSView, [
         objc.selector(entered, selector=b"draggingEntered:",
                       signature=b"Q@:@"),
         objc.selector(updated, selector=b"draggingUpdated:",
                       signature=b"Q@:@"),
+        objc.selector(exited, selector=b"draggingExited:",
+                      signature=b"v@:@"),
         objc.selector(perform, selector=b"performDragOperation:",
                       signature=b"B@:@"),
         objc.selector(conclude, selector=b"concludeDragOperation:",
                       signature=b"v@:@"),
     ])
-    _log("QNSView 拖放回调已接管（类级）")
+    _log("QNSView 拖放回调已接管（类级，含 draggingExited）")
 
 
 def register_types(nsview):

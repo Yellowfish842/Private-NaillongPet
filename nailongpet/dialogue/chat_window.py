@@ -145,6 +145,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._attach_hrefs = {}      # "attach:N" -> 本地路径（chip 悬停预览）
         self._attach_hrefs_seq = 0
         self._hover_preview = None   # 悬停附件 chip 时的浮动预览窗（懒创建）
+        self._drag_overlay = None    # 拖文件悬停时的「+」模糊遮罩（懒创建）
         self._stream_timer = QTimer(self)
         self._stream_timer.setSingleShot(True)
         self._stream_timer.timeout.connect(self._flush_streaming_bubble)

@@ -3,11 +3,13 @@
 import base64
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF
+from PyQt5.QtCore import Qt, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF, \
+    QPointF
 from PyQt5.QtGui import (QFont, QFontMetrics, QPixmap, QTextDocument,
                          QTextImageFormat, QTextCharFormat, QPainter, QPen,
                          QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent)
-from PyQt5.QtWidgets import QFileDialog
+from PyQt5.QtWidgets import (QFileDialog, QWidget, QGraphicsBlurEffect,
+                             QGraphicsScene)
 
 try:
     from ..file_extract import describe_file
@@ -19,6 +21,75 @@ except ImportError:
     from markdown_render import _esc_html
     from chat_parts.common import (MAX_ATTACHMENTS, IMAGE_EXTS,
                                    _SUPPORTED_EXTS, _input_capsule_label)
+
+
+class _DragOverlay(QWidget):
+    """拖放悬停遮罩：模糊窗口快照 + 冷色薄雾 + 虚线投放框 + 大号「+」。
+
+    文件拖到聊天窗上时盖满整窗（含标题栏），松开/拖离即收起。
+    WA_TransparentForMouseEvents + setAcceptDrops(False)：遮罩绝不
+    截胡鼠标与拖放事件链（Qt 路径继续上抛窗口，原生桥路径照常 drop）。
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAcceptDrops(False)
+        self._bg = None    # 模糊后的窗口快照（QPixmap，可为 None）
+        self.hide()
+
+    def set_background(self, pixmap):
+        self._bg = pixmap
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            w, h = float(self.width()), float(self.height())
+            # 底：模糊快照（毛玻璃），截不到就铺冷色底
+            if self._bg is not None and not self._bg.isNull():
+                p.drawPixmap(self.rect(), self._bg)
+            else:
+                p.fillRect(self.rect(), QColor(244, 248, 255))
+            # 冷色薄雾再盖一层，让投放提示更突出
+            p.fillRect(self.rect(), QColor(244, 248, 255, 130))
+            # 内缩虚线框 = 可投放区域
+            pen = QPen(QColor(43, 91, 215, 140), 2, Qt.CustomDashLine)
+            pen.setDashPattern([6, 4])
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(10.5, 10.5, w - 21, h - 21), 16, 16)
+            # 中央白圆 + 蓝色大「+」
+            cx, cy, r = w / 2.0, h / 2.0 - 14.0, 46.0
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 235))
+            p.drawEllipse(QPointF(cx, cy), r, r)
+            p.setPen(QPen(QColor(43, 91, 215, 90), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), r, r)
+            p.setPen(QPen(QColor("#2b5bd7"), 8, Qt.SolidLine, Qt.RoundCap))
+            arm = 19.0
+            p.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy))
+            p.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm))
+            # 提示文案
+            f = QFont(self.font())
+            f.setPixelSize(15)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("#2b4a7a"))
+            p.drawText(QRectF(0, cy + r + 12, w, 22),
+                       Qt.AlignHCenter | Qt.AlignTop, "松开添加到对话")
+            f2 = QFont(self.font())
+            f2.setPixelSize(12)
+            p.setFont(f2)
+            p.setPen(QColor("#7d8db0"))
+            p.drawText(QRectF(0, cy + r + 36, w, 18),
+                       Qt.AlignHCenter | Qt.AlignTop,
+                       "图片、文档、代码等文件都能识别")
+        finally:
+            p.end()
 
 
 class AttachmentsMixin(object):
@@ -238,6 +309,66 @@ class AttachmentsMixin(object):
         self._thumb_cache[key] = url
         return url
 
+    # ---- 拖放悬停遮罩：大「+」+ 模糊页面（用户要求 2026-11-28） ----
+    def _blurred_snapshot(self):
+        """截当前窗口内容做高斯模糊（毛玻璃底）。截不到返回 None，
+        遮罩退化为纯冷色底。"""
+        try:
+            pm = self.grab()
+        except Exception:
+            return None
+        if pm.isNull():
+            return None
+        try:
+            scene = QGraphicsScene()
+            item = scene.addPixmap(pm)
+            eff = QGraphicsBlurEffect()
+            eff.setBlurRadius(14)
+            eff.setBlurHints(QGraphicsBlurEffect.QualityHint)
+            item.setGraphicsEffect(eff)
+            out = QPixmap(pm.size())
+            out.setDevicePixelRatio(pm.devicePixelRatio() or 1.0)
+            out.fill(QColor(244, 248, 255))
+            p = QPainter(out)
+            try:
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                scene.render(p, QRectF(0, 0, out.width(), out.height()),
+                             QRectF(0, 0, pm.width(), pm.height()))
+            finally:
+                p.end()
+            item.setGraphicsEffect(None)
+            return out
+        except Exception:
+            return pm    # 模糊失败退回原图（仍有薄雾层兜底）
+
+    def _show_drag_overlay(self):
+        """进入拖放悬停：整窗盖模糊遮罩 + 大「+」（幂等）。"""
+        if self._drag_overlay is None:
+            self._drag_overlay = _DragOverlay(self)
+        ov = self._drag_overlay
+        if ov.isVisible():
+            return
+        ov.setGeometry(self.rect())
+        ov.set_background(self._blurred_snapshot())
+        ov.show()
+        ov.raise_()
+
+    def _hide_drag_overlay(self):
+        # isVisibleTo(父窗)：只看遮罩自身显隐、不受父窗是否已 show 影响
+        # （测试/未显示窗口里 isVisible() 恒为 False，会漏掉 hide）
+        ov = self._drag_overlay
+        if ov is not None and ov.isVisibleTo(self):
+            ov.hide()
+
+    def _on_native_drag_state(self, state):
+        """macOS 原生拖放桥的状态回调：enter=文件悬停 / leave=离开或
+        已放置。原生桥接管了 QNSView 拖放回调后 Qt 的 dragEnter/Leave
+        事件不再触发，遮罩全靠这条通知。"""
+        if state == "enter":
+            self._show_drag_overlay()
+        else:
+            self._hide_drag_overlay()
+
     # ---- 拖放观测：真机拖不进时靠 [DND] 日志定位事件是否到达 Qt 层 ----
     @staticmethod
     def _dnd_log(msg):
@@ -253,6 +384,7 @@ class AttachmentsMixin(object):
                       % (md.hasUrls(), [f for f in md.formats()][:5]))
         if md.hasUrls():
             e.acceptProposedAction()
+            self._show_drag_overlay()    # 文件进窗：大「+」+ 页面模糊
         else:
             e.ignore()
 
@@ -264,13 +396,20 @@ class AttachmentsMixin(object):
         # 不打日志：悬停期间高频触发，会刷爆日志文件。
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
+            self._show_drag_overlay()    # 幂等：已显示则无副作用
         else:
             e.ignore()
+
+    def dragLeaveEvent(self, e):
+        # 拖离窗口/按 Esc 取消：收起遮罩（原生桥路径由 conclude 通知）
+        self._hide_drag_overlay()
+        super().dragLeaveEvent(e)
 
     def dropEvent(self, e: QDropEvent):
         paths = [u.toLocalFile() for u in e.mimeData().urls()
                  if u.isLocalFile()]
         self._dnd_log("drop %d 个文件: %s" % (len(paths), paths[:3]))
+        self._hide_drag_overlay()        # 放下即收起，别挡住附件胶囊反馈
         if paths:
             self._add_attachments(paths)
         e.acceptProposedAction()
@@ -290,6 +429,7 @@ class AttachmentsMixin(object):
             # Finder 拖放桥静默失效退回纯 Qt 路径——见 nailongpet.log）
             from .. import dnd_bridge
             dnd_bridge.set_logger(self._dnd_log)
-            dnd_bridge.install_for_window(self, self._add_attachments)
+            dnd_bridge.install_for_window(self, self._add_attachments,
+                                          self._on_native_drag_state)
         except Exception as exc:
             self._dnd_log("原生桥安装异常: %s" % exc)
