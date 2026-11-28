@@ -6,8 +6,8 @@
 - 本组件只负责展示与行内编辑，切换/新建/删除的实际操作回调宿主
   （ChatWindow）执行，便于统一流式守卫与刷盘。
 """
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QCursor
+from PyQt5.QtCore import Qt, QSize, QTimer
+from PyQt5.QtGui import QCursor, QIcon
 from PyQt5.QtWidgets import (
     QStackedWidget, QWidget, QVBoxLayout, QHBoxLayout, QListWidget,
     QListWidgetItem, QPushButton, QLabel, QLineEdit, QToolButton)
@@ -16,8 +16,13 @@ import time
 
 try:
     from . import avatar as avatar_mod
+    from . import icons
 except ImportError:  # 被当成普通脚本运行
     import avatar as avatar_mod
+    import icons
+
+# 悬停小按钮的统一图标色（蓝灰，hover 时靠背景衬托）
+_BTN_INK = "#7d8db1"
 
 
 def _fmt_time(ts):
@@ -109,7 +114,8 @@ class _SessionItem(QWidget):
             "background:transparent;")
         row2.addWidget(self._lbl_sub, 1)
         self._btn_rename = QToolButton()
-        self._btn_rename.setText("✏️")
+        self._btn_rename.setIcon(icons.icon("pencil", _BTN_INK, 13))
+        self._btn_rename.setIconSize(QSize(13, 13))
         self._btn_rename.setAutoRaise(True)
         self._btn_rename.setCursor(Qt.PointingHandCursor)
         self._btn_rename.setFixedSize(20, 20)
@@ -117,16 +123,18 @@ class _SessionItem(QWidget):
         self._btn_rename.clicked.connect(self.start_edit)
         row2.addWidget(self._btn_rename)
         self._btn_delete = QToolButton()
-        self._btn_delete.setText("🗑")
+        self._btn_delete.setIcon(icons.icon("trash", _BTN_INK, 13))
+        self._btn_delete.setIconSize(QSize(13, 13))
         self._btn_delete.setAutoRaise(True)
         self._btn_delete.setCursor(Qt.PointingHandCursor)
         self._btn_delete.setFixedSize(20, 20)
         self._btn_delete.setToolTip("删除这个对话（点一次后 3 秒内再点确认）")
         self._btn_delete.clicked.connect(self._on_delete_clicked)
         row2.addWidget(self._btn_delete)
-        # 方案九 9.4：导出该对话为 Markdown 文件（hover 浮现，同 ✏️/🗑）
+        # 方案九 9.4：导出该对话为 Markdown 文件（hover 浮现，同上两个）
         self._btn_export = QToolButton()
-        self._btn_export.setText("⤓")
+        self._btn_export.setIcon(icons.icon("download", _BTN_INK, 13))
+        self._btn_export.setIconSize(QSize(13, 13))
         self._btn_export.setAutoRaise(True)
         self._btn_export.setCursor(Qt.PointingHandCursor)
         self._btn_export.setFixedSize(20, 20)
@@ -190,8 +198,9 @@ class _SessionItem(QWidget):
     def _on_delete_clicked(self):
         if not self._delete_armed:
             self._delete_armed = True
+            self._btn_delete.setIcon(QIcon())   # 两段确认：图标让位给文字
             self._btn_delete.setText("确认?")
-            self._btn_delete.setFixedWidth(34)
+            self._btn_delete.setFixedWidth(38)
             self._btn_delete.setStyleSheet(
                 "QToolButton{color:#a2402c; font-size:9px;"
                 "background:#f6e2dc; border:1px solid #e0b9ae;"
@@ -212,7 +221,8 @@ class _SessionItem(QWidget):
             if not self._delete_armed:
                 return
             self._delete_armed = False
-            self._btn_delete.setText("🗑")
+            self._btn_delete.setText("")
+            self._btn_delete.setIcon(icons.icon("trash", _BTN_INK, 13))
             self._btn_delete.setFixedWidth(20)
             self._btn_delete.setStyleSheet("")
         except RuntimeError:
@@ -274,12 +284,15 @@ class SessionsSidebar(QStackedWidget):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(4, 8, 4, 8)
         lay.setSpacing(4)
-        btn = QPushButton("🕘\n对\n话\n历\n史")
+        btn = QToolButton()
+        btn.setText("历史")
+        btn.setIcon(icons.icon("clock", "#2b5bd7", 18))
+        btn.setIconSize(QSize(18, 18))
+        btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         btn.setProperty("role", "ghost")
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip("展开对话历史")
-        btn.setStyleSheet(
-            "QPushButton{font-size:12px; padding:10px 2px;}")
+        btn.setFixedSize(36, 64)
         btn.clicked.connect(self.set_expanded_on)
         lay.addWidget(btn)
         lay.addStretch(1)
@@ -293,8 +306,13 @@ class SessionsSidebar(QStackedWidget):
         lay.setSpacing(6)
 
         head = QHBoxLayout()
-        head.setSpacing(4)
-        title = QLabel("🕘 对话历史")
+        head.setSpacing(5)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("clock", "#2b5bd7", 14))
+        ic.setFixedSize(14, 14)
+        ic.setStyleSheet("border:none; background:transparent;")
+        head.addWidget(ic)
+        title = QLabel("对话历史")
         title.setStyleSheet("font-weight:700; font-size:13px; border:none;"
                             "color:#16294d;")
         head.addWidget(title, 1)

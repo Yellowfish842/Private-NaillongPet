@@ -9,7 +9,7 @@
     if dlg.exec_() and dlg.config_changed:   # 配置真的被改过
         ...
 """
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QSize, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QSlider, QSpinBox, QPlainTextEdit, QFrame,
@@ -19,11 +19,13 @@ from PyQt5.QtWidgets import (
 try:
     from . import ai_config
     from .ai_client import normalize_base
-    from .ui_kit import apply_nailong_style, TitleBar
+    from .ui_kit import apply_chat_style, TitleBar
+    from . import icons
 except ImportError:  # 被当成普通脚本运行
     import ai_config
     from ai_client import normalize_base
-    from ui_kit import apply_nailong_style, TitleBar
+    from ui_kit import apply_chat_style, TitleBar
+    import icons
 
 
 PRESETS = [
@@ -92,7 +94,7 @@ class _TestWorker(QThread):
 # 认真开关——开/关只在聊天窗口「🎯 认真模式」按钮操作，这里如实
 # 反映当前状态并解释本模式的含义。
 _SERIOUS_BANNER_TEXT = (
-    "🎯 正在认真中——奶龙已停止角色扮演，化身强力 AI 助手："
+    "正在认真中——奶龙已停止角色扮演，化身强力 AI 助手："
     "先联网查证再回答，人设口吻暂歇，来源编号见回答末尾。")
 _SERIOUS_BANNER_SS = (
     "QLabel{background:#e8effd; color:#2b53c4; border:1px solid #b9caf5;"
@@ -102,12 +104,12 @@ _SERIOUS_BANNER_SS = (
 _BLUE_SLIDER_SS = (
     "QSlider::groove:horizontal:disabled{background:#c9d7f8;}"
     "QSlider::sub-page:horizontal:disabled{background:#8fadf4;}"
-    "QSlider::handle:horizontal:disabled{background:#3b6ff0;"
+    "QSlider::handle:horizontal:disabled{background:#2b5bd7;"
     " width:14px; margin:-4px 0; border-radius:7px;}")
-_BLUE_SPIN_SS = ("QSpinBox:disabled{color:#3b6ff0; background:#eef3ff;"
+_BLUE_SPIN_SS = ("QSpinBox:disabled{color:#2b5bd7; background:#eef3ff;"
                  " border:1px solid #b9caf5;}")
-_BLUE_CHECK_SS = "QCheckBox:disabled{color:#3b6ff0; font-weight:600;}"
-_BLUE_PROMPT_SS = ("QPlainTextEdit:disabled{color:#3b6ff0;"
+_BLUE_CHECK_SS = "QCheckBox:disabled{color:#2b5bd7; font-weight:600;}"
+_BLUE_PROMPT_SS = ("QPlainTextEdit:disabled{color:#2b5bd7;"
                    " background:#eef3ff; border:1px solid #b9caf5;}")
 
 
@@ -133,7 +135,7 @@ class BrainDialog(QDialog):
 
     def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
-        apply_nailong_style(self)
+        apply_chat_style(self)
         self._session_brain = session_brain          # None=全局模式
         self._persona_locked = bool(persona_locked)  # 会话模式：人设只读
         self.setWindowTitle(
@@ -169,10 +171,10 @@ class BrainDialog(QDialog):
         body_lay.setContentsMargins(18, 6, 18, 4)
         body_lay.setSpacing(12)
 
-        # 顶部龙龙标语
-        banner_text = ("🐲 这个奶龙的大脑·人设与参数（每个奶龙独立）"
+        # 顶部标语（AI Life OS 风：无 emoji，交给主题色与排版）
+        banner_text = ("这个奶龙的大脑·人设与参数（每个奶龙独立）"
                        if session_brain is not None
-                       else "🐲 我的智能大脑·连接设置")
+                       else "我的智能大脑·连接设置")
         banner = QLabel(banner_text)
         banner.setProperty("role", "title")
         body_lay.addWidget(banner)
@@ -229,11 +231,14 @@ class BrainDialog(QDialog):
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（保存后存在本机，不上传）")
         self._ed_key.setToolTip("在服务商官网申请的密钥；只保存在本机，不会上传")
-        btn_eye = QPushButton("👁")
+        btn_eye = QPushButton()
+        btn_eye.setIcon(icons.icon("eye", "#2b5bd7", 14))
+        btn_eye.setIconSize(QSize(14, 14))
         btn_eye.setFixedSize(34, 28)
         btn_eye.setCursor(Qt.PointingHandCursor)
         btn_eye.setToolTip("显示 / 隐藏 API Key")
         btn_eye.clicked.connect(self._toggle_key_visible)
+        self._eye_btn = btn_eye          # 显隐切换时换图标用
         grid.addWidget(lab_key, row, 0)
         grid.addWidget(self._ed_key, row, 1)
         grid.addWidget(btn_eye, row, 2)
@@ -377,7 +382,7 @@ class BrainDialog(QDialog):
             "你是「星尘」，一只来自喵星的小猫侦探，说话神秘兮兮，"
             "爱用「本侦探」自称，句尾偶尔加「喵」，聪明但爱卖关子……\n"
             "（建议写：身份、性格、口癖、示例台词）\n"
-            "⚠️ 请勿包含贬义词汇（如“傻子”），模型会拒绝配合。")
+            "注意：请勿包含贬义词汇（如“傻子”），模型会拒绝配合。")
         grid.addWidget(lab_prompt, row, 0, Qt.AlignTop)
         grid.addWidget(self._ed_prompt, row, 1)
         row += 1
@@ -467,7 +472,7 @@ class BrainDialog(QDialog):
                 lab_prompt.setText("人设卡（已锁定，仅可查看）")
                 self._ed_prompt.setReadOnly(True)
                 lab_lock = QLabel(
-                    "🔒 人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
+                    "人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
                     "其余参数仍可随时调整。")
                 lab_lock.setProperty("role", "hint")
                 lab_lock.setWordWrap(True)
@@ -631,13 +636,13 @@ class BrainDialog(QDialog):
                 self._sp_tokens.setValue(int(prev[1]))
             self._chat_before_serious = None
 
-        serious_tip = "🔒 认真模式下由系统固定，关闭认真模式后可调整"
+        serious_tip = "认真模式下由系统固定，关闭认真模式后可调整"
         # 蓝色锁定外观：被接管的参数以蓝色呈现（区别于普通灰置），
         # 关闭认真模式后全部还原
         self._sl_temp.setStyleSheet(_BLUE_SLIDER_SS if on else "")
         self._sp_tokens.setStyleSheet(_BLUE_SPIN_SS if on else "")
         self._lbl_temp_val.setStyleSheet(
-            "color:#3b6ff0; font-weight:600;" if on else "")
+            "color:#2b5bd7; font-weight:600;" if on else "")
         self._ck_web.setStyleSheet(_BLUE_CHECK_SS if on else "")
         self._ck_persona.setStyleSheet(_BLUE_CHECK_SS if on else "")
         self._sl_temp.setEnabled(not on)
@@ -665,7 +670,7 @@ class BrainDialog(QDialog):
             self._persona_before_serious = None
         self._ck_web.setEnabled(not on)
         self._ck_web.setToolTip(
-            "🔒 认真模式固定先联网查证再回答；关闭认真模式后恢复你的偏好"
+            "认真模式固定先联网查证再回答；关闭认真模式后恢复你的偏好"
             if on else "允许 AI 自己决定要不要上网搜资料来回答")
         # 人设三件套交给 _sync_persona_widgets 统一裁决（叠加锁定）
         self._sync_persona_widgets()
@@ -695,6 +700,9 @@ class BrainDialog(QDialog):
     def _toggle_key_visible(self):
         hidden = self._ed_key.echoMode() == QLineEdit.Password
         self._ed_key.setEchoMode(QLineEdit.Normal if hidden else QLineEdit.Password)
+        # 图标随可见性切换：睁眼=明文，闭眼=密码
+        self._eye_btn.setIcon(icons.icon(
+            "eye_off" if hidden else "eye", "#2b5bd7", 14))
 
     def _collect_login(self):
         return {
@@ -706,12 +714,12 @@ class BrainDialog(QDialog):
     def _test_connection(self):
         data = self._collect_login()
         if not data["api_key"]:
-            self._lbl_test.setText("⚠️ 先填 API Key 再测试哦")
+            self._lbl_test.setText("⚠ 先填 API Key 再测试哦")
             self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
             return
         self._btn_test.setEnabled(False)
         self._btn_test.setText("测试中…")
-        self._lbl_test.setStyleSheet("color:#b08d4f; font-size:12px;")
+        self._lbl_test.setStyleSheet("color:#8294b4; font-size:12px;")
         self._lbl_test.setText("正在敲奶龙的大脑门……")
         self._test_worker = _TestWorker({
             "api_key": data["api_key"],
@@ -728,20 +736,20 @@ class BrainDialog(QDialog):
         self._btn_test.setEnabled(True)
         self._btn_test.setText("测试连接")
         self._lbl_test.setStyleSheet("color:#2e7d32; font-size:12px;")
-        self._lbl_test.setText("✅ 连接成功！奶龙说：%s" % (reply or "……"))
+        self._lbl_test.setText("✓ 连接成功！奶龙说：%s" % (reply or "……"))
 
     def _on_test_fail(self, msg):
         self._btn_test.setEnabled(True)
         self._btn_test.setText("测试连接")
         self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
-        self._lbl_test.setText("❌ %s" % msg)
+        self._lbl_test.setText("✕ %s" % msg)
 
     # ================= 模型列表 =================
     def _fetch_models(self):
         data = self._collect_login()
         if not data["api_key"]:
             self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
-            self._lbl_test.setText("⚠️ 先填 API Key 再获取模型列表哦")
+            self._lbl_test.setText("⚠ 先填 API Key 再获取模型列表哦")
             return
         self._btn_models.setEnabled(False)
         self._btn_models.setText("…")
@@ -764,19 +772,19 @@ class BrainDialog(QDialog):
             self._cb_model.setCurrentIndex(0)
         self._lbl_test.setStyleSheet("color:#2e7d32; font-size:12px;")
         self._lbl_test.setText(
-            "✅ 已拉取 %d 个可用模型，点模型框选择（也可手动输入）"
+            "✓ 已拉取 %d 个可用模型，点模型框选择（也可手动输入）"
             % len(models))
 
     def _on_models_fail(self, msg):
         self._btn_models.setEnabled(True)
         self._btn_models.setText("⟳")
         self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
-        self._lbl_test.setText("❌ 获取模型失败：%s" % msg)
+        self._lbl_test.setText("✕ 获取模型失败：%s" % msg)
 
     def _save_login(self):
         data = self._collect_login()
         if not data["api_key"]:
-            self._lbl_test.setText("⚠️ API Key 不能为空")
+            self._lbl_test.setText("⚠ API Key 不能为空")
             self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
             return
         self._cfg.update(data)
@@ -839,11 +847,12 @@ class BrainDialog(QDialog):
         self._cb_persona_preset.setVisible(on)
         self._ed_prompt.setEnabled(on)
         self._lab_prompt.setEnabled(on)
-        # 角色卡配色单一来源：会话锁定=米色只读；认真模式接管=蓝色
+        # 角色卡配色单一来源：会话锁定=浅蓝灰只读；认真模式接管=蓝色
         # 锁定；正常=默认外观
         if self._persona_locked:
             self._ed_prompt.setStyleSheet(
-                "QPlainTextEdit { background-color:#f3eee2; color:#6f6557; }")
+                "QPlainTextEdit { background-color:#eef3fa;"
+                " color:#8294b4; }")
         elif serious:
             self._ed_prompt.setStyleSheet(_BLUE_PROMPT_SS)
         else:
@@ -853,11 +862,11 @@ class BrainDialog(QDialog):
         if serious:
             if self._persona_locked:
                 self._ck_persona.setToolTip(
-                    "🔒 认真模式下人设卡不生效（回答转专业口吻）；"
+                    "认真模式下人设卡不生效（回答转专业口吻）；"
                     "关闭认真模式后恢复")
             else:
                 self._ck_persona.setToolTip(
-                    "🔒 认真模式下人设卡不生效（奶龙停止角色扮演，"
+                    "认真模式下人设卡不生效（奶龙停止角色扮演，"
                     "化身强力 AI 助手）；关闭认真模式后恢复")
         elif not self._persona_locked:
             self._ck_persona.setToolTip(

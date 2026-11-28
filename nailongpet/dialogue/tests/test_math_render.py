@@ -230,7 +230,7 @@ class NativeBubbleMathTests(unittest.TestCase):
         text = self.win._view.document().toPlainText()
         self.assertIn("最终回复", text)
         self.assertIn("⧉ 复制", text)          # 独立动作按钮（多选已移除）
-        self.assertIn("🗑 删除", text)
+        self.assertIn("删除", text)
         self.assertEqual(len(self.win._reply_history_indices), 1)
 
     @needs_engine

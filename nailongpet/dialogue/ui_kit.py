@@ -374,6 +374,13 @@ QPushButton[role="soft"] {
 }
 QPushButton[role="soft"]:hover { background: %(BLUE_FILL)s; }
 QPushButton[role="soft"]:pressed { background: #d8e6fb; }
+/* 幽灵工具按钮（QToolButton 版，侧栏收起条用） */
+QToolButton[role="ghost"] {
+    background: #ffffff; color: %(BLUE)s; border: 1px solid %(BLUE_LINE)s;
+    border-radius: 8px; font-size: 11px; font-weight: 600; padding: 4px 2px;
+}
+QToolButton[role="ghost"]:hover { background: #eef4fe; }
+QToolButton[role="ghost"]:pressed { background: %(BLUE_FILL)s; }
 
 /* ---- 标题栏：底部浅蓝发丝线 + 幽灵关闭按钮 ---- */
 QWidget#titlebar { border-bottom: 1px solid %(EDGE_BLUE)s; }
@@ -478,7 +485,7 @@ class NailongTooltipStyle(QProxyStyle):
 
 
 class TitleBar(QWidget):
-    """无边框窗口的可拖动标题栏：图标 + 标题 + 可选按钮。"""
+    """无边框窗口的可拖动标题栏：奶龙头像 + 标题 + 可选按钮。"""
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
@@ -489,8 +496,23 @@ class TitleBar(QWidget):
         lay.setContentsMargins(14, 0, 10, 0)
         lay.setSpacing(8)
 
-        icon = QLabel("🐲")
-        icon.setStyleSheet("font-size:18px; border:none; background:transparent;")
+        # 标题图标：奶龙圆角头像（替代彩色 emoji；素材缺失时隐藏）
+        icon = QLabel()
+        pm = None
+        try:
+            try:
+                from . import avatar as _avatar_mod
+            except ImportError:
+                import avatar as _avatar_mod
+            pm = _avatar_mod.rounded_pixmap(22)
+        except Exception:
+            pm = None
+        if pm is not None and not pm.isNull():
+            icon.setPixmap(pm)
+            icon.setFixedSize(22, 22)
+        else:
+            icon.hide()
+        icon.setStyleSheet("border:none; background:transparent;")
         lay.addWidget(icon)
 
         self.lbl_title = QLabel(title)

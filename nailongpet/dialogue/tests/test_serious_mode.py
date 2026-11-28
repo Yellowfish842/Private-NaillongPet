@@ -368,9 +368,9 @@ class BrainDialogLockTests(unittest.TestCase):
             self.assertFalse(dlg._ck_persona.isChecked())  # 锁成关闭
             self.assertFalse(dlg._ed_prompt.isEnabled())
             # 蓝色锁定外观（区别于普通灰置）：滑条+数值+勾选栏
-            self.assertIn("#3b6ff0", dlg._sl_temp.styleSheet())
-            self.assertIn("#3b6ff0", dlg._ck_web.styleSheet())
-            self.assertIn("#3b6ff0", dlg._ck_persona.styleSheet())
+            self.assertIn("#2b5bd7", dlg._sl_temp.styleSheet())
+            self.assertIn("#2b5bd7", dlg._ck_web.styleSheet())
+            self.assertIn("#2b5bd7", dlg._ck_persona.styleSheet())
             dlg.close()
 
     def test_unlocked_when_serious_off(self):
@@ -710,12 +710,12 @@ class StepsBubbleTests(unittest.TestCase):
             reasoning="")
         self.assertIn("🔍 正在搜索: 杭州天气", html)
         self.assertIn("💭 思考中", html)
-        self.assertIn("💭 思考过程：", html)
+        self.assertIn("思考过程：", html)
         # 完成后的气泡：思考沉淀为灰色块（截断 600 字）
         html2 = self.win._bubble_html(
             "assistant", "回答正文",
             reasoning="想" * 700)
-        self.assertIn("💭 思考过程：", html2)
+        self.assertIn("思考过程：", html2)
         self.assertIn("……", html2)
 
     class _FakeReasonClient(QThread):
@@ -756,10 +756,10 @@ class StepsBubbleTests(unittest.TestCase):
             client.emit_reasoning("想一想")     # 信号 → _on_reasoning
             self.assertEqual(self.win._stream_reasoning, "想一想")
             self.assertTrue(self.win._stream_reasoning_shown)
-            self.assertIn("💭 思考中", self.win._stream_steps)
+            self.assertIn("思考中", self.win._stream_steps)
             client.sig_delta.emit("正文")       # 思考 → 正文切换
             self.assertEqual(self.win._stream_mode, "content")
-            self.assertIn("✍️ 组织回答", self.win._stream_steps)
+            self.assertIn("组织回答", self.win._stream_steps)
             self.win._on_done("正文")
         # 完成后：思考过程落历史，气泡重画为完成态
         entry = self.win._history[-1]
@@ -767,7 +767,7 @@ class StepsBubbleTests(unittest.TestCase):
         self.assertEqual(entry["content"], "正文")
         self.assertEqual(entry["reasoning"], "想一想")
         doc = self.win._view.document().toPlainText()
-        self.assertIn("💭 思考过程：想一想", doc)
+        self.assertIn("思考过程：想一想", doc)
 
     def test_plain_messages_keep_sources_and_reasoning(self):
         msgs = [{"role": "assistant", "content": "答",

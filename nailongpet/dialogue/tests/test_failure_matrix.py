@@ -351,8 +351,8 @@ class WindowE2ETests(unittest.TestCase):
             self.assertIn("✓ 已完成", doc_text)
             self.assertIn("用时", doc_text)
             # 步骤区留痕：搜索步骤 + 思考步骤
-            self.assertTrue(any("🔍" in s for s in win._stream_steps)
-                            or "🔍" in doc_text)
+            self.assertTrue(any("正在搜索" in s for s in win._stream_steps)
+                            or "正在搜索" in doc_text)
             # 历史落地：assistant 消息含用时与来源
             asst = [m for m in win._history if m.get("role") == "assistant"]
             self.assertTrue(asst)
@@ -376,13 +376,13 @@ class WindowE2ETests(unittest.TestCase):
             while time.time() < deadline and win._stream_start is None:
                 self.app.processEvents()
             mid_html = win._view.toHtml()
-            self.assertIn("⏳ 生成中", mid_html)
+            self.assertIn("生成中", mid_html)
             self._wait_done(win)
             doc_text = win._view.toPlainText()
             self.assertIn("第一句第二句", doc_text.replace("\n", ""))
             self.assertIn("✓ 已完成", doc_text)
             self.assertIn("用时", doc_text)
-            self.assertNotIn("⏳ 生成中", doc_text)   # 完成后状态行撤下
+            self.assertNotIn("生成中", doc_text)   # 完成后状态行撤下
             win.close()
 
     def test_streaming_renders_markdown_before_done(self):
@@ -406,7 +406,7 @@ class WindowE2ETests(unittest.TestCase):
             self.assertIsNotNone(win._stream_start,
                                  "流在首个增量渲染前就结束了（窗口不足）")
             mid_html = win._view.toHtml()
-            self.assertIn("⏳ 生成中", mid_html)
+            self.assertIn("生成中", mid_html)
             # 流式中加粗已渲染（<b>/<strong> 或 font-weight），不再是裸 ** 文本
             self.assertTrue(
                 ("<b>" in mid_html or "<strong>" in mid_html

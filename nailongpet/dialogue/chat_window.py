@@ -32,10 +32,12 @@ from PyQt5.QtWidgets import (
 try:
     from .file_extract import extract_text, describe_file, SUPPORTED_EXTS
     from . import math_render
+    from . import icons
     from .compaction import build_model_history
 except ImportError:
     from file_extract import extract_text, describe_file, SUPPORTED_EXTS
     import math_render
+    import icons
     from compaction import build_model_history
 
 try:
@@ -51,7 +53,7 @@ except ImportError:  # 被当成普通脚本运行
 
 APP_NAME = ai_config.APP_NAME
 HISTORY_LIMIT = 200            # 界面最多保留的消息条数
-THINKING_TEXT = "⏳ 生成中…"   # 回答上部显示的进行状态（完成后替换为用时）
+THINKING_TEXT = "生成中…"       # 回答上部显示的进行状态（完成后替换为用时）
 MAX_IMAGES_PER_MSG = 9         # 单条消息最多几张图
 MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -435,8 +437,10 @@ class ChatWindow(QWidget):
         input_row = QHBoxLayout(input_card)
         input_row.setContentsMargins(8, 8, 8, 8)
         input_row.setSpacing(8)
-        self._btn_image = QPushButton("📎")
+        self._btn_image = QPushButton()
         self._btn_image.setProperty("role", "soft")
+        self._btn_image.setIcon(icons.icon("plus", "#2b5bd7", 18))
+        self._btn_image.setIconSize(QSize(18, 18))
         self._btn_image.setFixedSize(48, 48)
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
@@ -471,15 +475,19 @@ class ChatWindow(QWidget):
         # 高度 28：QSS padding 上下各 6px + 13px 字体行高 ≈27px，24 会裁掉文字底部）
         tools = QHBoxLayout()
         tools.setSpacing(6)
-        self._btn_brain = QPushButton("🧠 大脑设置")
+        self._btn_brain = QPushButton("大脑设置")
         self._btn_brain.setProperty("role", "ghost")
+        self._btn_brain.setIcon(icons.icon("gear", "#2b5bd7", 15))
+        self._btn_brain.setIconSize(QSize(15, 15))
         self._btn_brain.setFixedHeight(28)
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
         self._btn_brain.clicked.connect(self.open_brain)
         tools.addWidget(self._btn_brain)
         # 认真模式开关：先联网查证再回答，回复带 [n] 编号来源（技术栈方案）
-        self._btn_serious = QPushButton("🎯 认真模式")
+        self._btn_serious = QPushButton("认真模式")
         self._btn_serious.setProperty("role", "ghost")
+        self._btn_serious.setIcon(icons.icon("target", "#2b5bd7", 15))
+        self._btn_serious.setIconSize(QSize(15, 15))
         self._btn_serious.setFixedHeight(28)
         self._btn_serious.setCursor(Qt.PointingHandCursor)
         # 必须可点选：clicked 信号靠 checked 在开/关间切换；
@@ -691,7 +699,7 @@ class ChatWindow(QWidget):
                 self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
             self._set_status("")
         else:
-            self._set_status("未登录：点「🧠 大脑设置」填 API Key 就能聊啦")
+            self._set_status("未登录：点「大脑设置」填 API Key 就能聊啦")
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1148,8 +1156,8 @@ class ChatWindow(QWidget):
         if not self._stream_reasoning_shown:
             self._stream_reasoning_shown = True
             self._stream_mode = "reasoning"
-            if not self._stream_steps or self._stream_steps[-1] != "💭 思考中":
-                self._stream_steps.append("💭 思考中")
+        if not self._stream_steps or self._stream_steps[-1] != "思考中":
+            self._stream_steps.append("思考中")
             self._rewrite_pending_bubble()
         self._stream_reasoning += piece
         self._stream_pending_text += piece   # 脏标记：驱动定时器重画
@@ -1165,8 +1173,8 @@ class ChatWindow(QWidget):
             # 思考流 → 正文：思考文本由气泡前置区块（reasoning）承载，
             # 正文走渲染路径，不再需要往正文流里插分隔线
             self._stream_mode = "content"
-            if not self._stream_steps or self._stream_steps[-1] != "✍️ 组织回答":
-                self._stream_steps.append("✍️ 组织回答")
+            if not self._stream_steps or self._stream_steps[-1] != "组织回答":
+                self._stream_steps.append("组织回答")
                 self._rewrite_pending_bubble()
         self._full_reply += piece
         self._stream_pending_text += piece   # 脏标记：驱动定时器重画
@@ -1405,7 +1413,7 @@ class ChatWindow(QWidget):
         if pending and role == "assistant":
             # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
             pre.append('<div style="color:#e8862e; font-size:11px;'
-                       ' font-weight:600;">⏳ 生成中…</div>')
+                       ' font-weight:600;">生成中…</div>')
         elif (role == "assistant" and not error and not pending
                 and elapsed):
             # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
@@ -1426,7 +1434,7 @@ class ChatWindow(QWidget):
         if reasoning is not None and role == "assistant":
             r = reasoning if len(reasoning) <= 600 else reasoning[:600] + "……"
             block = ('<div style="color:#93a1b8; font-size:11px;">'
-                     '💭 思考过程：%s</div>'
+                     '思考过程：%s</div>'
                      % _esc_html(r).replace("\n", "<br>"))
             if pending:
                 pre.append(block)
@@ -1462,7 +1470,7 @@ class ChatWindow(QWidget):
                     ) % (bg, color, chip_html, shown)
         if not body.strip():
             body = ('<span style="background-color:#eef4ff; color:%s;">'
-                    '🖼 图片</span>') % (color,)
+                    '（图片）</span>') % (color,)
         # 本次回复的 token 消耗（气泡下方小字）
         if role == "assistant" and not pending and not error and tokens:
             try:
@@ -1471,9 +1479,9 @@ class ChatWindow(QWidget):
                 total = 0
             if total > 0:
                 if tokens.get("estimated"):
-                    tip = "⚡ 本次回复约消耗 %d tokens" % total
+                    tip = "本次回复约消耗 %d tokens" % total
                 else:
-                    tip = ("⚡ 本次消耗 %d tokens（提问 %d + 回复 %d）"
+                    tip = ("本次消耗 %d tokens（提问 %d + 回复 %d）"
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
                 body += ('<div style="font-size:10px; color:#9aa9c2;'
@@ -1512,7 +1520,7 @@ class ChatWindow(QWidget):
             links.append('<a href="delmsg:%s" style="color:#a2402c;'
                          ' background:#faf1ee; border:1px solid #e8cfc6;'
                          ' font-size:11px; text-decoration:none;">'
-                         '🗑 删除</a>' % message_id)
+                         '删除</a>' % message_id)
             body += ('<div style="margin-top:3px;">%s</div>'
                      % '&nbsp;&nbsp;'.join(links))
         # 发送者行：奶龙靠左（名字=点缀橙）；我靠右（名字=蓝灰）。注意
@@ -1554,23 +1562,43 @@ class ChatWindow(QWidget):
 
         # 写入 QTextDocument
         self._ensure_image_resources(paths)
-        doc = self._view.document()
-        cursor = QTextCursor(doc)
-        cursor.movePosition(QTextCursor.End)
-        previous_end = cursor.position()
-        was_empty = doc.isEmpty()
-        self._view.append(self._bubble_html(
+        start, end = self._append_html_region(self._bubble_html(
             role, text, pending, error, paths, files,
             message_id=None if pending else message.get("id"),
             greeting=ghost))
         if pending:
-            cursor.movePosition(QTextCursor.End)
-            self._stream_bubble_start = previous_end + (0 if was_empty else 1)
-            self._stream_end = cursor.position()
-            self._stream_start = self._stream_end - len(
+            self._stream_bubble_start = start
+            self._stream_end = end
+            self._stream_start = end - len(
                 (text + "▍").encode("utf-16-le")) // 2
             self._stream_placeholder = True
         self._scroll_bottom()
+
+    def _append_html_region(self, html):
+        """在文档末尾追加 HTML，返回精确区间 (start, end)。
+
+        不用 QTextBrowser.append() 的两个原因（流式重画逐帧调用，
+        缺陷会被放大成可见 bug）：
+        1. append 只在「末块非空」时才补段落分隔，而调用方按
+           previous_end+1 估算区间起点——用户气泡是表格，表格后必
+           有一个隐式空末块，于是每帧重画都残留一个空段落，气泡前
+           堆积大量空行；
+        2. append 内部 ensureCursorVisible() 会把视口强行拽到底部，
+           用户流式期间往上翻会被反复拉回，自家的 at_bottom 跟随
+           逻辑形同虚设。
+        这里用光标显式插入：末块有文字时先 insertBlock 起新段；
+        空末块（表格后的隐式空段）直接并入，起点即插入点，逐帧
+        精确、不残留。
+        """
+        doc = self._view.document()
+        cursor = QTextCursor(doc)
+        cursor.movePosition(QTextCursor.End)
+        if not doc.isEmpty() and cursor.block().text():
+            cursor.insertBlock()
+        start = cursor.position()
+        cursor.insertHtml(html)
+        cursor.movePosition(QTextCursor.End)
+        return start, cursor.position()
 
     def _ensure_image_resources(self, paths):
         """把本地图片注册进 QTextDocument 供 <img> 显示。"""
@@ -1732,17 +1760,12 @@ class ChatWindow(QWidget):
         placeholder = not (reasoning or text)
         if placeholder:
             text = THINKING_TEXT
-        doc = self._view.document()
-        cursor.movePosition(QTextCursor.End)
-        previous_end = cursor.position()
-        was_empty = doc.isEmpty()
-        self._view.append(self._bubble_html(
+        start, end = self._append_html_region(self._bubble_html(
             "assistant", text, pending=True, steps=self._stream_steps,
             reasoning=reasoning))
-        cursor.movePosition(QTextCursor.End)
-        self._stream_bubble_start = previous_end + (0 if was_empty else 1)
-        self._stream_end = cursor.position()
-        self._stream_start = self._stream_end - len(
+        self._stream_bubble_start = start
+        self._stream_end = end
+        self._stream_start = end - len(
             (text + "▍").encode("utf-16-le")) // 2
         self._stream_placeholder = placeholder
         self._stream_trailing_cr = text.endswith("\r")
@@ -1788,7 +1811,7 @@ class ChatWindow(QWidget):
         cursor.removeSelectedText()
         self._reset_stream_pending()
         m = self._history_view_messages[idx]
-        self._view.append(self._bubble_html(
+        self._append_html_region(self._bubble_html(
             "assistant", m["text"], error=bool(error),
             message_id=m["id"],
             tokens=m.get("tokens"), sources=m.get("sources"),
@@ -1872,7 +1895,7 @@ class ChatWindow(QWidget):
             mid = m.get("id")
             deletable = (m.get("role") == "assistant"
                          and not m.get("ghost") and mid)
-            self._view.append(self._bubble_html(
+            self._append_html_region(self._bubble_html(
                 m.get("role"), m.get("text", ""),
                 error=bool(m.get("error")),
                 image_paths=paths, files=m.get("files") or [],
@@ -2034,14 +2057,17 @@ class ChatWindow(QWidget):
         # 状态反馈：开启=明确告知奶龙已经「卸下人设、化身强力助手」
         # （状态栏 + 鼠标附近气泡双保险，确保用户看见）
         self._flash_feedback(
-            "🎯 奶龙停止角色扮演，化身强力AI助手：先联网查证再回答"
+            "奶龙停止角色扮演，化身强力AI助手：先联网查证再回答"
             if checked else "已切回闲聊模式，奶龙的人设回来啦")
 
     def _sync_serious_btn(self):
         """按当前配置同步认真模式按钮的选中态与外观。"""
         on = bool(self._cfg.get("serious_mode"))
         self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
-        self._btn_serious.setText("🎯 认真中" if on else "🎯 认真模式")
+        self._btn_serious.setText("认真中" if on else "认真模式")
+        # 激活态白底蓝字胶囊 → 图标同步换成白色版本
+        self._btn_serious.setIcon(icons.icon(
+            "target", "#ffffff" if on else "#2b5bd7", 15))
         self._btn_serious.setStyleSheet(
             "QPushButton{background:#2b5bd7; color:#ffffff;"
             " border:1px solid #2b5bd7;"
@@ -2112,7 +2138,7 @@ class ChatWindow(QWidget):
             except (TypeError, ValueError):
                 continue
         if total > 0:
-            self._lbl_tokens.setText("⚡ 累计 %s tokens" % format(total, ","))
+            self._lbl_tokens.setText("累计 %s tokens" % format(total, ","))
         else:
             self._lbl_tokens.setText("")
 

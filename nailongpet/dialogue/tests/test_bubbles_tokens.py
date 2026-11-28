@@ -200,7 +200,7 @@ class BubbleHtmlTests(unittest.TestCase):
             "assistant", "你好呀",
             tokens={"prompt": 10, "completion": 20, "total": 30,
                     "estimated": False})
-        self.assertIn("⚡ 本次消耗 30 tokens（提问 10 + 回复 20）", html)
+        self.assertIn("本次消耗 30 tokens（提问 10 + 回复 20）", html)
         win.close()
 
     def test_token_line_estimated(self):
@@ -209,7 +209,7 @@ class BubbleHtmlTests(unittest.TestCase):
             "assistant", "你好呀",
             tokens={"prompt": 0, "completion": 5, "total": 5,
                     "estimated": True})
-        self.assertIn("⚡ 本次回复约消耗 5 tokens", html)
+        self.assertIn("本次回复约消耗 5 tokens", html)
         win.close()
 
     def test_token_line_hidden_without_tokens(self):
@@ -226,6 +226,160 @@ class BubbleHtmlTests(unittest.TestCase):
             QTextDocument.ImageResource, QUrl("nailong-avatar"))
         self.assertFalse(res.isNull())
         win.close()
+
+
+class StreamingRewriteTests(unittest.TestCase):
+    """渲染式流式重画的文档完整性：区间逐帧精确、零残留。
+
+    回归背景（2026-11-28 用户报告）：旧实现用 QTextBrowser.append()
+    重画流式气泡，append 只在「末块非空」时补段落分隔，而区间起点按
+    previous_end+1 估算——用户气泡（表格）后必有隐式空末块，导致每帧
+    重画残留一个空段落，长回复气泡前堆积大量空行；且 append 内部
+    ensureCursorVisible 会把视口反复拽到底部，用户无法上翻。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls._orig = (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+                     ai_config.load_config)
+        cw._HISTORY_PATH = cls.tmp / "chat_history.json"
+        cw._SESSIONS_PATH = cls.tmp / "chat_sessions.json"
+        cw._SESSIONS_DIR = cls.tmp / "sessions_arch"
+        ai_config.load_config = lambda: dict(FAKE_CFG)
+
+    @classmethod
+    def tearDownClass(cls):
+        (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+         ai_config.load_config) = cls._orig
+
+    def setUp(self):
+        cw._history_clear()
+        if cw._SESSIONS_PATH.exists():
+            cw._SESSIONS_PATH.unlink()
+
+    def _win(self):
+        win = ChatWindow()
+        win._cfg = dict(FAKE_CFG)
+        return win
+
+    def _blocks(self, doc):
+        blocks, b = [], doc.firstBlock()
+        while b.isValid():
+            blocks.append(b.text())
+            b = b.next()
+        return blocks
+
+    def test_streaming_rewrite_no_blank_block_accumulation(self):
+        """连续重画 20 帧：文档块数稳定、气泡紧贴上一条消息无空行。
+
+        旧实现每帧残留一个空段落（气泡前的空行随流式无限堆积），
+        这里以「气泡首块与前方最近非空块的间隔」为直接度量。
+        """
+        win = self._win()
+        try:
+            win._append_bubble("user", "你好")
+            doc = win._view.document()
+            win._append_bubble("assistant", cw.THINKING_TEXT, pending=True)
+
+            def gap_before_bubble():
+                """气泡首块与前方最近非空块之间的空块数。"""
+                b = doc.findBlock(win._stream_bubble_start)
+                gap = 0
+                prev = b.previous()
+                while prev.isValid() and not prev.text().strip():
+                    gap += 1
+                    prev = prev.previous()
+                return gap
+
+            counts, gaps = [], []
+            for frame in range(20):
+                win._full_reply = "回答内容第%d行" % frame
+                win._stream_pending_text = "x"
+                win._stream_last_rewrite = 0.0   # 绕过 120ms 节流
+                win._rewrite_pending_bubble()
+                counts.append(doc.blockCount())
+                gaps.append(gap_before_bubble())
+            # 块数与空行间隔必须逐帧稳定（旧实现每帧各 +1）
+            self.assertEqual(counts[-1], counts[4],
+                             "重画导致文档块数持续增长：%s" % counts)
+            self.assertLessEqual(counts[-1], 15)
+            self.assertEqual(gaps[-1], gaps[4],
+                             "气泡前空行持续增多：%s" % gaps)
+            self.assertEqual(gaps[-1], 0,
+                             "气泡与上一条消息之间有空行：%s" % gaps)
+            # 气泡内容完整、区间起点精确落在内容上
+            plain = doc.toPlainText()
+            self.assertIn("回答内容第19行", plain)
+            region = plain[win._stream_bubble_start:win._stream_end]
+            self.assertIn("回答内容第19行", region)
+        finally:
+            win.close()
+
+    def test_streaming_rewrite_never_calls_view_append(self):
+        """重画不得走 QTextBrowser.append：其内部 ensureCursorVisible
+        会强制视口到底部，剥夺用户流式期间的上翻能力。"""
+        win = self._win()
+        try:
+            win._append_bubble("user", "你好")
+            win._append_bubble("assistant", cw.THINKING_TEXT, pending=True)
+            original = win._view.append
+            def _forbid(_html):
+                raise AssertionError("流式重画不应调用 view.append")
+            win._view.append = _forbid
+            try:
+                for frame in range(3):
+                    win._full_reply = "内容%d" % frame
+                    win._stream_pending_text = "x"
+                    win._stream_last_rewrite = 0.0
+                    win._rewrite_pending_bubble()
+            finally:
+                win._view.append = original
+        finally:
+            win.close()
+
+    def test_replace_pending_bubble_clean_final_document(self):
+        """完成后整泡替换：回复紧贴上一条消息、内容完整无吞并。"""
+        win = self._win()
+        try:
+            win._append_bubble("user", "你好")
+            win._append_bubble("assistant", cw.THINKING_TEXT, pending=True)
+            for frame in range(10):
+                win._full_reply = "流式内容%d" % frame
+                win._stream_pending_text = "x"
+                win._stream_last_rewrite = 0.0
+                win._rewrite_pending_bubble()
+            win._replace_pending_bubble("最终回答")
+            doc = win._view.document()
+            self.assertIn("最终回答", doc.toPlainText())
+            blocks = self._blocks(doc)
+            i_user = next(i for i, t in enumerate(blocks)
+                          if t.strip() == "你好")
+            i_ai = next(i for i, t in enumerate(blocks)
+                        if "奶龙" in t and i > i_user)
+            self.assertEqual(i_ai - i_user, 1,
+                             "回复气泡前残留空行：%r" % blocks)
+        finally:
+            win.close()
+
+    def test_history_rerender_preserves_messages(self):
+        """历史重画走同一插入路径：多条消息依次入档、无相互吞并。"""
+        win = self._win()
+        try:
+            win._history_view_messages = [
+                {"role": "user", "text": "问题一"},
+                {"role": "assistant", "text": "回答一", "id": "a1"},
+                {"role": "user", "text": "问题二"},
+                {"role": "assistant", "text": "回答二", "id": "a2"},
+            ]
+            win._render_native_history()
+            plain = win._view.document().toPlainText()
+            for piece in ("问题一", "回答一", "问题二", "回答二"):
+                self.assertIn(piece, plain)
+        finally:
+            win.close()
 
 
 if __name__ == "__main__":
