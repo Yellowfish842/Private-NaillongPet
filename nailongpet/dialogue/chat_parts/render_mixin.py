@@ -77,7 +77,7 @@ class BubbleRenderMixin(object):
     def _bubble_html(self, role, text, pending=False, error=False,
                      image_paths=None, files=None, message_id=None,
                      tokens=None, sources=None, steps=None, reasoning=None,
-                     elapsed=None, greeting=False):
+                     elapsed=None, greeting=False, body_html=None):
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
@@ -104,8 +104,13 @@ class BubbleRenderMixin(object):
         elif role == "assistant" and pending:
             # 流式中的助手回复：增量先经文本级渲染再上屏；公式按原始
             # LaTeX 高亮显示（不做 WebEngine 位图渲染，杜绝重入风暴），
-            # 完成后 _replace_pending_bubble 才渲染成图片
-            shown = self._math_markdown_html(text or "", math_images=False)
+            # 完成后 _replace_pending_bubble 才渲染成图片。
+            # body_html 由流式增量路径传入（前缀缓存+尾部重渲染），
+            # 避免每帧整段重渲染——长回复滚动卡顿的根源。
+            if body_html is not None:
+                shown = body_html
+            else:
+                shown = self._math_markdown_html(text or "", math_images=False)
         elif role == "user" and not error:
             # 用户消息：纯文本排版，但同样渲染闭合公式
             shown = self._math_plain_html(text or "")
@@ -412,6 +417,84 @@ class BubbleRenderMixin(object):
                     kind, content, math_render.COLOR_USER))
         return "".join(parts)
 
+    # ---------------- 流式增量渲染：稳定前缀缓存 + 活跃尾部 ----------------
+    @staticmethod
+    def _stream_safe_boundary(text):
+        r"""流式增量渲染的安全切分点（字符下标，恒落在行边界）。
+
+        保证「前缀单独渲染」与「整段渲染」结果一致：
+        - 只在空行后切（Markdown 的块级结构天然在空行处断开），
+          其次是刚闭合的代码围栏行尾；
+        - 绝不切进未闭合的 ``` 围栏或独立行展示公式（$$ / \[）内部
+          ——这两类结构会跨行合并渲染，切开会产生不同结果。
+        找不到安全点（回复开头就在围栏/公式里）返回 0，即整段当
+        尾部逐帧重渲染，与旧行为一致。
+        """
+        boundary = 0
+        pos = 0
+        in_code = False
+        in_math = False
+        for line in text.splitlines(True):      # keepends
+            stripped = line.strip()
+            end = pos + len(line)
+            if in_code:
+                # 围栏闭合行之后是安全边界（整个代码块已完整）
+                if stripped.startswith("```"):
+                    in_code = False
+                    boundary = end
+            elif in_math:
+                if stripped in ("$$", r"\]"):
+                    in_math = False
+                    boundary = end
+                elif stripped.startswith("```"):
+                    # 展示公式中途出现围栏：公式合并中止、转入代码块
+                    in_math = False
+                    in_code = True
+            else:
+                if stripped.startswith("```"):
+                    in_code = True
+                elif stripped in ("$$", r"\["):
+                    in_math = True
+                elif not stripped:
+                    boundary = end              # 空行 = 段落边界
+            pos = end
+        return boundary
+
+    def _stream_body_html(self, text):
+        """流式正文增量渲染：稳定前缀缓存 + 每帧只渲染活跃尾部。
+
+        旧实现每帧对全文跑 _md_html（_md_inline 逐字符扫描 + 多趟
+        正则），长回复单帧成本 O(全文)、累计 O(n²)——UI 线程被周期性
+        卡住，滚轮事件排队合并，表现为滚动卡顿。切成前缀+尾部后，
+        前缀只在变长时（约每个段落一次）重渲染并缓存，每帧成本降为
+        O(增量)。
+
+        前缀渲染前去掉末尾一个换行：split("\n") 会给「以 \n 结尾的
+        文本」多出一个幻影空行（渲染成多余 <br>），而该换行本身代表
+        边界处的空行/行尾，应由尾部首行衔接，去掉后才与整段渲染逐字
+        一致。
+        """
+        text = text or ""
+        cut = self._stream_safe_boundary(text)
+        if cut:
+            prefix_src = text[:cut]
+            key = (cut, hash(prefix_src))
+            if key != self._stream_prefix_key or \
+                    self._stream_prefix_html is None:
+                render_src = prefix_src[:-1] \
+                    if prefix_src.endswith("\n") else prefix_src
+                self._stream_prefix_html = self._math_markdown_html(
+                    render_src, math_images=False)
+                self._stream_prefix_key = key
+        else:
+            self._stream_prefix_key = None
+            self._stream_prefix_html = ""
+        tail = text[cut:]
+        if not tail:
+            return self._stream_prefix_html
+        return self._stream_prefix_html + self._math_markdown_html(
+            tail, math_images=False)
+
     def _update_streaming_bubble(self):
         """兼容旧调用：把待刷新的增量排入定时器。"""
         if not self._stream_pending_text:
@@ -426,7 +509,8 @@ class BubbleRenderMixin(object):
         旧实现按 UTF-16 游标把纯文本增量插进文档、完成后才整泡渲染；
         改为「先渲染再输出」后统一走 _rewrite_pending_bubble——增量
         不再直接插入，_stream_pending_text 只作脏标记。30ms 合批 +
-        120ms 节流由 _rewrite_pending_bubble 内部保证。
+        自适应节流（120ms 起，慢帧退避）由 _rewrite_pending_bubble
+        内部保证。
         """
         if self._stream_timer.isActive():
             self._stream_timer.stop()
@@ -439,37 +523,50 @@ class BubbleRenderMixin(object):
 
         步骤块/思考区/正文增量变化时都走这里：增量先经 Markdown/公式
         渲染再重画。直接调用（步骤切换等低频事件）立即重画；由定时器
-        驱动的正文重画带 120ms 节流，避免长回答 O(n²) 重画拖慢 UI。
-        重画后重算流式游标标记，待落脏标记一并清空。
+        驱动的正文重画带自适应节流（120ms 起，慢帧自动退避到 250/400ms），
+        避免长回答的重画帧连环挤占主线程——这是流式期间滚动卡顿的
+        另一来源。重画期间 setUpdatesEnabled(False) 把 remove+insert
+        的两次重绘合并为一帧；重画后重算流式游标标记，待落脏标记一并
+        清空。
         """
         if self._stream_start is None:
             return
+        import time as _time
         if self._stream_pending_text:
-            import time as _time
             now = _time.monotonic()
             if (self._stream_last_rewrite
-                    and now - self._stream_last_rewrite < 0.12):
+                    and now - self._stream_last_rewrite
+                    < self._stream_rewrite_interval):
                 # 距上次重画太近：排定下一次（合批节流）
                 if not self._stream_timer.isActive():
                     self._stream_timer.start(30)
                 return
             self._stream_last_rewrite = now
+        t0 = _time.monotonic()
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
-        cursor = QTextCursor(self._view.document())
-        cursor.setPosition(self._stream_bubble_start)
-        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
-        cursor.removeSelectedText()
         reasoning = self._stream_reasoning \
             if self._stream_reasoning_shown else None
         text = self._full_reply
         placeholder = not (reasoning or text)
+        body_html = None
         if placeholder:
             text = THINKING_TEXT
-        start, end = self._append_html_region(self._bubble_html(
-            "assistant", text, pending=True, steps=self._stream_steps,
-            reasoning=reasoning))
+        else:
+            body_html = self._stream_body_html(self._full_reply)
+        view = self._view
+        view.setUpdatesEnabled(False)
+        try:
+            cursor = QTextCursor(self._view.document())
+            cursor.setPosition(self._stream_bubble_start)
+            cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+            cursor.removeSelectedText()
+            start, end = self._append_html_region(self._bubble_html(
+                "assistant", text, pending=True, steps=self._stream_steps,
+                reasoning=reasoning, body_html=body_html))
+        finally:
+            view.setUpdatesEnabled(True)
         self._stream_bubble_start = start
         self._stream_end = end
         self._stream_start = end - len(
@@ -479,12 +576,23 @@ class BubbleRenderMixin(object):
         self._stream_pending_text = ""   # 待落脏标记已随重画消费
         if at_bottom:
             sb.setValue(sb.maximum())
+        # 自适应节流：单帧重画越贵，刷新间隔越长；快帧保持 120ms 跟手
+        cost = _time.monotonic() - t0
+        if cost > 0.10:
+            self._stream_rewrite_interval = 0.40
+        elif cost > 0.05:
+            self._stream_rewrite_interval = 0.25
+        else:
+            self._stream_rewrite_interval = 0.12
 
     def _reset_stream_pending(self):
         if self._stream_timer.isActive():
             self._stream_timer.stop()
         self._stream_pending_text = ""
         self._stream_last_rewrite = 0.0
+        self._stream_rewrite_interval = 0.12   # 自适应节流复位
+        self._stream_prefix_key = None         # 增量渲染前缀缓存复位
+        self._stream_prefix_html = ""
         self._stream_start = None
         self._stream_view_index = None
         self._stream_end = None

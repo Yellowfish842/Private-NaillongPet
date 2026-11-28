@@ -382,5 +382,129 @@ class StreamingRewriteTests(unittest.TestCase):
             win.close()
 
 
+class StreamingIncrementalRenderTests(unittest.TestCase):
+    """流式增量渲染（2026-11-28 滚动卡顿修复）。
+
+    回归背景：流式期间每帧对全文跑 _md_html（逐字符扫描 + 多趟正则），
+    长回复单帧 O(全文)、累计 O(n²)，UI 线程被周期性卡住，滚轮事件
+    排队合并 → 模型输出时上下滚动卡顿。修复为「稳定前缀缓存 + 每帧
+    只渲染活跃尾部」+ 自适应节流 + 合并重绘。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls._orig = (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+                     ai_config.load_config)
+        cw._HISTORY_PATH = cls.tmp / "chat_history.json"
+        cw._SESSIONS_PATH = cls.tmp / "chat_sessions.json"
+        cw._SESSIONS_DIR = cls.tmp / "sessions_arch"
+        ai_config.load_config = lambda: dict(FAKE_CFG)
+
+    @classmethod
+    def tearDownClass(cls):
+        (cw._HISTORY_PATH, cw._SESSIONS_PATH, cw._SESSIONS_DIR,
+         ai_config.load_config) = cls._orig
+
+    def setUp(self):
+        cw._history_clear()
+        if cw._SESSIONS_PATH.exists():
+            cw._SESSIONS_PATH.unlink()
+
+    def _win(self):
+        win = ChatWindow()
+        win._cfg = dict(FAKE_CFG)
+        return win
+
+    def test_safe_boundary_only_at_blank_lines_or_closed_fences(self):
+        f = ChatWindow._stream_safe_boundary
+        self.assertEqual(f(""), 0)
+        self.assertEqual(f("没有空行的一段话"), 0)          # 无空行不切
+        self.assertEqual(f("第一段\n\n第二段"), 5)          # 空行后切
+        self.assertEqual(f("```py\nx=1\n"), 0)              # 未闭合围栏不切
+        # 闭合围栏行尾可切（6+4+4=14）
+        self.assertEqual(f("```py\nx=1\n```\ntail"), 14)
+        self.assertEqual(f("$$\nx +\n"), 0)                 # 未闭合公式不切
+        # 闭合展示公式行尾可切（3+2+3=8）
+        self.assertEqual(f("$$\nx\n$$\ntail"), 8)
+        # 公式内出现围栏：公式合并中止、不得切进围栏
+        self.assertEqual(f("$$\na\n```\nb\n"), 0)
+
+    def test_prefix_rendered_once_and_tail_only_afterwards(self):
+        """前缀稳定后不再重渲染：每帧只把「增量尾部」送进渲染器。"""
+        win = self._win()
+        try:
+            win._append_bubble("user", "你好")
+            win._append_bubble("assistant", cw.THINKING_TEXT, pending=True)
+            texts = []
+            orig = win._math_markdown_html
+
+            def counting(text, code_key=None, code_sink=None,
+                         math_images=True):
+                texts.append(text or "")
+                return orig(text, code_key=code_key, code_sink=code_sink,
+                            math_images=math_images)
+
+            win._math_markdown_html = counting
+            try:
+                reply = "第一段落"
+                for frame in range(6):
+                    if frame == 2:
+                        reply += "\n\n第二段落"       # 空行 → 前缀稳定
+                    elif frame > 2:
+                        reply += "长" * frame          # 尾部继续生长
+                    win._full_reply = reply
+                    win._stream_pending_text = "x"
+                    win._stream_last_rewrite = 0.0    # 绕过节流
+                    win._rewrite_pending_bubble()
+            finally:
+                win._math_markdown_html = orig
+            prefix = "第一段落\n"   # 渲染前去掉边界换行（防幻影空行）
+            # 前缀只渲染一次；之后的帧全是尾部增量（不再含前缀内容）
+            self.assertEqual(texts.count(prefix), 1, texts)
+            for t in texts[texts.index(prefix) + 1:]:
+                self.assertNotIn("第一段落", t,
+                                 "前缀稳定后仍有整段重渲染:%s" % texts)
+            # 内容完整上屏
+            plain = win._view.document().toPlainText()
+            self.assertIn("第一段落", plain)
+            self.assertIn("第二段落", plain)
+            self.assertIn("长长长长长", plain)
+        finally:
+            win.close()
+
+    def test_incremental_output_identical_to_full_render(self):
+        """同一段流式文本：增量渲染上屏结果与整段一次性渲染逐字一致。"""
+        win = self._win()
+        try:
+            # 从空白文档搭出相同前缀（去掉 __init__ 渲染的问候卡），
+            # 两份文档只在「流式增量 vs 一次性渲染」上有差异
+            win._view.clear()
+            win._ensure_avatar_resource()
+            win._append_bubble("user", "问")
+            win._append_bubble("assistant", cw.THINKING_TEXT, pending=True)
+            full = ("标题段\n\n```py\nprint(1)\n```\n\n- 列表甲\n- 列表乙\n\n"
+                    "结尾段落 $x^2$ 继续")
+            for i in range(3, len(full) + 3, 3):
+                win._full_reply = full[:i]
+                win._stream_pending_text = "x"
+                win._stream_last_rewrite = 0.0
+                win._rewrite_pending_bubble()
+            incremental = win._view.document().toPlainText()
+            # 参照：同样前缀（用户气泡）+ 整段一次性渲染的待回复气泡
+            win._reset_stream_pending()
+            win._view.clear()
+            win._ensure_avatar_resource()
+            win._append_bubble("user", "问")
+            win._append_html_region(win._bubble_html(
+                "assistant", full, pending=True))
+            reference = win._view.document().toPlainText()
+            self.assertEqual(incremental, reference)
+        finally:
+            win.close()
+
+
 if __name__ == "__main__":
     unittest.main()
