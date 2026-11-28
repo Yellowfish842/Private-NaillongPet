@@ -56,6 +56,7 @@ try:
     from .ai_parts.websearch import (
         web_search, _format_results, _err_detail, _post_json,
         _search_bocha, _search_zhipu, _search_tavily, _search_bing,
+        _bing_fetch, _keyword_query, _looks_degraded,
         _html_to_text, _fetch_page_text,
     )
     from .ai_parts.tools import (
@@ -76,6 +77,7 @@ except ImportError:  # 被当成普通脚本运行
     from ai_parts.websearch import (
         web_search, _format_results, _err_detail, _post_json,
         _search_bocha, _search_zhipu, _search_tavily, _search_bing,
+        _bing_fetch, _keyword_query, _looks_degraded,
         _html_to_text, _fetch_page_text,
     )
     from ai_parts.tools import (

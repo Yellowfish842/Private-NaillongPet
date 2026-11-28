@@ -71,7 +71,11 @@ def _tool_web_search(args, config):
     except (ChatError, Exception) as e:
         return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e)
     if not result:
-        return "没有搜到相关结果。可以换个关键词再试一次，或凭已有知识回答。"
+        return ("没有搜到相关结果。请换更简短的关键词（只留核心词，"
+                "如「杭州明天天气」而不是完整句子）再试一次；"
+                "也可以用 read_webpage 直接打开你知道的权威网站页面"
+                "（如天气/官网类站点）。都没有就凭已有知识回答并注明"
+                "信息可能过时。")
     return "【%s 的网络搜索结果】\n%s" % (time.strftime("%Y-%m-%d"), result)
 
 

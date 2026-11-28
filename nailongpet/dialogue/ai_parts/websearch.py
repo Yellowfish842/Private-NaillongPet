@@ -7,6 +7,15 @@ web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
 from .http import ChatError, _rq
 
 
+def _facade_attr(name):
+    """运行时从 facade（ai_client 模块）取名字——保证 mock 替身生效。"""
+    try:
+        from .. import ai_client as facade
+    except ImportError:      # 被当成普通脚本运行
+        import ai_client as facade
+    return getattr(facade, name)
+
+
 # ---------------- 联网搜索后端 ----------------
 # 默认走免费 Bing 抓取（无需 Key，质量一般）；在「奶龙的智能大脑」里选择
 # 专业搜索服务并填 Key 后，走对应 API（质量与稳定性远好于抓页面）。
@@ -138,7 +147,111 @@ def _search_bing(query, max_results):
 
     按 <li class="b_algo"> 结果块解析：块内 h2>a 是标题+链接，
     b_caption/b_lineclamp 的 <p> 是摘要（2026-11 实测存在，10/页）。
+
+    Bing 免费抓取的坑（2026-11 实测）：对无登录态请求，查询会被
+    「实体降级」且**随机发生**——自然语言长句几乎必降（"明天杭州的
+    天气怎么样？" → "明天"，搜出鲁迅小说），短关键词也偶发降级
+    （"杭州明天天气预报" → "杭州"，搜出百科）。降级时返回一堆不相关
+    结果或 0 结果，模型拿不到任何可用链接，永远不会走到 read_webpage
+    读正文。修复：判定降级后依次用备选查询重试（压缩版 → 截短版），
+    拿到相关结果为止，最多 2 次额外请求。
+
+    _bing_fetch 经 _facade_attr() 运行时解析（与 web_search/_fetch_page_text
+    同一套约定）：mock.patch.object(ai_client, "_bing_fetch", ...) 替身生效。
     """
+    fetch = _facade_attr("_bing_fetch")
+    items = fetch(query, max_results)
+    if _looks_degraded(items, query):
+        last = items
+        for fb in _fallback_queries(query):
+            retry = fetch(fb, max_results)
+            if not retry:
+                continue
+            last = retry
+            if not _looks_degraded(retry, query):
+                return _format_results(retry)
+        items = last                 # 全降级：保留最后一份非空结果
+    return _format_results(items)
+
+
+def _fallback_queries(query):
+    """降级时的备选查询序列：压缩版 → 截短版（都不含原查询本身）。
+
+    截短 = 压缩后去掉尾部 2 字——中文搜索对短查询更稳（实测
+    "杭州明天天气预报" 降级而 "杭州明天天气" 正常）。纯函数。
+    """
+    out = []
+    kw = _keyword_query(query)
+    if kw != query:
+        out.append(kw)
+    base = kw if kw != query else query
+    if len(base) > 4:
+        short = _keyword_query(base[:-2]).strip()
+        if short and short not in out and short != query:
+            out.append(short)
+    return out
+
+
+def _looks_degraded(items, query):
+    """判断 Bing 结果是否被「实体降级」。
+
+    0 结果视为降级。相关性判定（中文无空格分词，启发式）：
+    - 任一 ≥2 字的压缩词**完整**出现在标题/摘要里 → 相关
+      （"主流 大模型" vs "主流大模型盘点"）；
+    - 否则数 2-gram：命中 ≥2 个不同的二字片段 → 相关
+      （"杭州明天天气" vs "杭州天气预报" 命中 杭州/天天/天气）；
+    - 只命中 ≤1 个 → 降级。实测降级会整句只留一个实体词
+      （"明天杭州的天气怎么样？" → "明天" → 鲁迅小说），此时仅
+      "明天" 一个 gram 撞上，而真正的主题词全部落空——据此识别。
+    纯函数，不联网。误判的代价只是多一次请求（重试取优，不比原来差）。
+    """
+    if not items:
+        return True
+    kw = _keyword_query(query)
+    words = [w for w in kw.split() if len(w) >= 2]
+    grams = set()
+    for w in words:
+        for i in range(len(w) - 1):
+            grams.add(w[i:i + 2])
+    if not grams:
+        return False
+    for it in items:
+        blob = (it.get("title") or "") + (it.get("snippet") or "")
+        if any(w in blob for w in words):
+            return False
+        if sum(1 for g in grams if g in blob) >= 2:
+            return False
+    return True
+
+
+# 自然语言查询里的疑问词/虚词/语气词：整词剔除后剩下的基本就是关键词。
+# 只做整词/整片段替换，不动专有名词内部的字。
+_BING_FILLER_WORDS = (
+    "请问", "帮忙", "帮我", "告诉我", "查一下", "查询", "搜一下",
+    "怎么样", "怎样", "如何", "哪些", "什么", "多少", "多少度", "几度",
+    "为什么", "是什么", "有哪些", "有没有", "是不是", "好不好",
+    "现在", "今天吗", "最近", "最新",
+    "的", "了", "吗", "呢", "吧", "啊", "呀",
+)
+
+
+def _keyword_query(query):
+    """把自然语言查询压缩成关键词串（供 Bing 降级后重试）。
+
+    去标点 → 去疑问词/虚词 → 空白归一。压缩后为空则返回原查询
+    （调用方比较与原查询是否相同决定要不要重试）。纯函数。
+    """
+    import re
+    q = re.sub(r"[，。？！、：；·…,.!??:;\"'“”‘’（）()【】\[\]]+", " ", query)
+    for w in _BING_FILLER_WORDS:
+        q = q.replace(w, " ")
+    parts = [p for p in q.split() if p]
+    kw = " ".join(parts).strip()
+    return kw or query
+
+
+def _bing_fetch(query, max_results):
+    """单次 Bing 搜索页抓取与解析；返回 items 列表（可能为空）。"""
     rq = _rq()
     headers = {
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -193,7 +306,7 @@ def _search_bing(query, max_results):
         items.append({"title": title, "url": url, "snippet": snippet})
         if len(items) >= max_results:
             break
-    return _format_results(items)
+    return items
 
 
 def _html_to_text(html):
