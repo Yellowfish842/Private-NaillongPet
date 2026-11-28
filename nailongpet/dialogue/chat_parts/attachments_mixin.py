@@ -286,7 +286,9 @@ class AttachmentsMixin(object):
         # Finder 拖拽读不到内容（详见 dnd_bridge 模块注释）——桥在
         # ObjC 层直接接管 QNSView 拖放回调并回调 _add_attachments。
         try:
-            from . import dnd_bridge
+            # dnd_bridge 在 dialogue/ 下（拆分时漏改相对层级，曾导致
+            # Finder 拖放桥静默失效退回纯 Qt 路径——见 nailongpet.log）
+            from .. import dnd_bridge
             dnd_bridge.set_logger(self._dnd_log)
             dnd_bridge.install_for_window(self, self._add_attachments)
         except Exception as exc:

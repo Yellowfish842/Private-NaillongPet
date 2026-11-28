@@ -116,7 +116,11 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         super().__init__(parent)
         apply_chat_style(self)
         self.setWindowTitle("和奶龙聊天")
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        # 必须用 Qt.Window 而非 Qt.Dialog：macOS 上 Qt.Dialog 会实例化为
+        # QNSPanel（NSPanel），而系统的「大写锁定键切换中/英」只对普通
+        # NSWindow 生效——NSPanel 聚焦时按 CapsLock 会被当成大写锁定，
+        # 打出的英文全变大写（2026-11-28 实测 probe 结论）。Qt.Tool 同理。
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.setMinimumSize(470, 520)
         self.resize(460, 560)
         self.setAcceptDrops(True)     # 支持拖图片进窗口

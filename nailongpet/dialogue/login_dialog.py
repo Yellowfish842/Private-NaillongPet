@@ -125,7 +125,10 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         root.setSpacing(0)
 
         # 自定义标题栏（无边框窗口可拖动）
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        # Qt.Window 而非 Qt.Dialog：macOS 上 Qt.Dialog=QNSPanel，系统的
+        # 「CapsLock 切换中/英」只认普通 NSWindow，否则按 CapsLock 直接
+        # 大写锁定（同 chat_window 的修复，2026-11-28）。
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         bar = TitleBar(
             "这个奶龙的大脑" if session_brain is not None else "奶龙的智能大脑")
         btn_close = QPushButton("✕")
