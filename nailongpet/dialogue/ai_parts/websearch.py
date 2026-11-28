@@ -3,6 +3,11 @@
 拆分自 ai_client.py（2026-11-28）。requests 经 http._rq() 回读 facade；
 web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
 时，工具执行体（ai_parts.tools）同样经 facade 解析，替身照常生效。
+
+相关性过滤（2026-11-28）：所有后端的结果统一经 _relevant_items 过滤，
+实体降级时混进来的「地名百科/旅游/政府网」类不相关页面整条剔除；
+全部被剔除 = 没搜到（返回空串），不再把垃圾结果喂给模型或展示为
+引用来源（修复「苍南天气」搜出一堆苍南百科的 bug）。
 """
 from .http import ChatError, _rq
 
@@ -20,23 +25,33 @@ def _facade_attr(name):
 # 默认走免费 Bing 抓取（无需 Key，质量一般）；在「奶龙的智能大脑」里选择
 # 专业搜索服务并填 Key 后，走对应 API（质量与稳定性远好于抓页面）。
 # 何时搜索、搜什么关键词，仍由模型自己通过 function calling 决定。
+#
+# 相关性过滤（2026-11-28）：所有后端的结果都会按查询词过滤一遍——
+# 实体降级时搜索引擎返回的「地名百科/旅游/政府网」类垃圾页整条剔除；
+# 过滤后一条不剩就视为没搜到（返回空串），由 _tool_web_search 提示
+# 模型换关键词重试或凭已有知识回答。宁缺毋滥：垃圾结果既误导模型
+# 引用，又会以「来源 [1][2]…」的形式展示给用户。
 
 def web_search(query, config=None, max_results=5):
     """联网搜索统一入口：按配置选后端，返回格式化的结果文本。
 
     失败时抛 ChatError（人话），由 _exec_tool 转成文本反馈给模型，
-    模型会自行降级为不搜索直接回答。
+    模型会自行降级为不搜索直接回答。全部结果都被相关性过滤剔除时
+    返回空串（= 没搜到）。
     """
     cfg = config or {}
     provider = (cfg.get("search_provider") or "bing").strip().lower()
     key = (cfg.get("search_api_key") or "").strip()
     if provider == "bocha" and key:
-        return _search_bocha(query, key, max_results)
-    if provider == "zhipu" and key:
-        return _search_zhipu(query, key, max_results)
-    if provider == "tavily" and key:
-        return _search_tavily(query, key, max_results)
-    return _search_bing(query, max_results)   # 兜底：没选/没 Key 都走免费 Bing
+        items = _search_bocha(query, key, max_results)
+    elif provider == "zhipu" and key:
+        items = _search_zhipu(query, key, max_results)
+    elif provider == "tavily" and key:
+        items = _search_tavily(query, key, max_results)
+    else:
+        # 兜底：没选/没 Key 都走免费 Bing（内部自带过滤与降级重试）
+        return _search_bing(query, max_results)
+    return _format_results(_relevant_items(items, query)[:max_results])
 
 
 def _format_results(items):
@@ -91,7 +106,7 @@ def _post_json(url, headers, body, timeout=(8, 15), service="搜索服务"):
 
 
 def _search_bocha(query, key, max_results):
-    """博查 Web Search API（国内直连，结果带 AI 摘要）。"""
+    """博查 Web Search API（国内直连，结果带 AI 摘要）。返回原始 items。"""
     data = _post_json(
         "https://api.bochaai.com/v1/web-search",
         {"Authorization": "Bearer %s" % key,
@@ -100,14 +115,14 @@ def _search_bocha(query, key, max_results):
          "summary": True, "count": max_results},
         service="博查搜索")
     pages = ((data.get("data") or {}).get("webPages") or {}).get("value") or []
-    items = [{"title": p.get("name"), "url": p.get("url"),
-              "snippet": p.get("summary") or p.get("snippet")}
-             for p in pages if isinstance(p, dict)]
-    return _format_results(items[:max_results])
+    return [{"title": p.get("name"), "url": p.get("url"),
+             "snippet": p.get("summary") or p.get("snippet")}
+            for p in pages if isinstance(p, dict)]
 
 
 def _search_zhipu(query, key, max_results):
-    """智谱 web-search-pro 工具接口（国内直连，结果带内容总结）。"""
+    """智谱 web-search-pro 工具接口（国内直连，结果带内容总结）。
+    返回原始 items。"""
     data = _post_json(
         "https://open.bigmodel.cn/api/paas/v4/tools",
         {"Authorization": "Bearer %s" % key,
@@ -125,21 +140,24 @@ def _search_zhipu(query, key, max_results):
                     items.append({"title": r.get("title"),
                                   "url": r.get("link"),
                                   "snippet": r.get("content")})
-    return _format_results(items[:max_results])
+    return items
 
 
 def _search_tavily(query, key, max_results):
-    """Tavily Search API（海外，专为 LLM 优化的搜索结果）。"""
+    """Tavily Search API（海外，专为 LLM 优化的搜索结果）。返回原始 items。"""
     data = _post_json(
         "https://api.tavily.com/search",
         {"Authorization": "Bearer %s" % key,
          "Content-Type": "application/json"},
         {"query": query, "max_results": max_results},
         service="Tavily搜索")
-    items = [{"title": r.get("title"), "url": r.get("url"),
-              "snippet": r.get("content")}
-             for r in data.get("results") or [] if isinstance(r, dict)]
-    return _format_results(items[:max_results])
+    return [{"title": r.get("title"), "url": r.get("url"),
+             "snippet": r.get("content")}
+            for r in data.get("results") or [] if isinstance(r, dict)]
+
+
+# 过滤后想保留的条数之外再多解析的候选数（同一页解析，零额外请求）
+_FETCH_EXTRA = 5
 
 
 def _search_bing(query, max_results):
@@ -153,25 +171,80 @@ def _search_bing(query, max_results):
     天气怎么样？" → "明天"，搜出鲁迅小说），短关键词也偶发降级
     （"杭州明天天气预报" → "杭州"，搜出百科）。降级时返回一堆不相关
     结果或 0 结果，模型拿不到任何可用链接，永远不会走到 read_webpage
-    读正文。修复：判定降级后依次用备选查询重试（压缩版 → 截短版），
-    拿到相关结果为止，最多 2 次额外请求。
+    读正文。修复：判定降级后依次用备选查询重试（压缩版 → 截短版）；
+    **全部重试仍降级时返回空串**（= 没搜到，提示模型换词重试），
+    不再把不相关结果塞给模型——2026-11-28 之前这里会「保留最后一份
+    非空结果」，导致「苍南天气」搜出苍南百科/旅游/政府网并被当成
+    引用来源展示（本 bug 的直接根源）。每次抓取多解析几条候选，
+    经 _relevant_items 过滤后取前 max_results 条。
 
     _bing_fetch 经 _facade_attr() 运行时解析（与 web_search/_fetch_page_text
     同一套约定）：mock.patch.object(ai_client, "_bing_fetch", ...) 替身生效。
     """
     fetch = _facade_attr("_bing_fetch")
-    items = fetch(query, max_results)
+    items = fetch(query, max_results + _FETCH_EXTRA)
+    for fb in _fallback_queries(query):
+        if not _looks_degraded(items, query):
+            break
+        retry = fetch(fb, max_results + _FETCH_EXTRA)
+        if retry:
+            items = retry
     if _looks_degraded(items, query):
-        last = items
-        for fb in _fallback_queries(query):
-            retry = fetch(fb, max_results)
-            if not retry:
-                continue
-            last = retry
-            if not _looks_degraded(retry, query):
-                return _format_results(retry)
-        items = last                 # 全降级：保留最后一份非空结果
-    return _format_results(items)
+        return ""        # 全部降级：宁可不给结果，也不喂不相关网页
+    return _format_results(
+        _relevant_items(items, query)[:max_results])
+
+
+def _query_terms(query):
+    """把查询拆成相关性判定用的「词」与 2-gram / 3-gram 集合。
+
+    词 = _keyword_query 压缩后按空格分段（长度 ≥2，小写化），
+    供「整词命中」判定（英文词、字母数字组合主要靠它）；
+    n-gram 只在每个分段内部取连续片段，不跨空格。纯函数。
+    """
+    kw = _keyword_query(query).lower()
+    words = [w for w in kw.split() if len(w) >= 2]
+    bigrams, trigrams = set(), set()
+    for w in words:
+        for i in range(len(w) - 1):
+            bigrams.add(w[i:i + 2])
+        for i in range(len(w) - 2):
+            trigrams.add(w[i:i + 3])
+    return words, bigrams, trigrams
+
+
+def _item_relevant(item, words, bigrams, trigrams):
+    """单条搜索结果与查询是否相关（启发式，纯函数，不联网）。
+
+    满足任一路径即相关：
+    1. 整词命中：某个压缩词完整出现在标题/摘要（英文词主路径）；
+    2. 3-gram 命中：查询的任一连续三字片段出现在标题/摘要
+       （「天气预报」这类主题词是强信号，百科/旅游页给不出来）；
+    3. 2-gram 命中数达标：查询 2-gram ≤4 个时需命中 2 个，
+       ≥6 个（长句，地名+时间+主题）需命中 3 个——地名百科的
+       标题+摘要常恰好撞上 2 个实体片段（"苍南县…隶属温州市…"
+       撞上 苍南/温州），阈值 3 专门挡住这类「只沾地名」的垃圾。
+    """
+    blob = "%s %s" % (item.get("title") or "", item.get("snippet") or "")
+    blob = blob.lower()
+    if any(w in blob for w in words):
+        return True
+    if any(g in blob for g in trigrams):
+        return True
+    need = 3 if len(bigrams) >= 6 else 2
+    return sum(1 for g in bigrams if g in blob) >= need
+
+
+def _relevant_items(items, query):
+    """过滤出与查询相关的结果；实体降级垃圾页整条剔除。
+
+    查询压缩后没有任何可判词（全是单字/空）时不过滤，原样返回。
+    """
+    words, bigrams, trigrams = _query_terms(query)
+    if not words and not bigrams:
+        return list(items)
+    return [it for it in items
+            if _item_relevant(it, words, bigrams, trigrams)]
 
 
 def _fallback_queries(query):
@@ -193,35 +266,23 @@ def _fallback_queries(query):
 
 
 def _looks_degraded(items, query):
-    """判断 Bing 结果是否被「实体降级」。
+    """判断搜索结果是否被「实体降级」。
 
-    0 结果视为降级。相关性判定（中文无空格分词，启发式）：
-    - 任一 ≥2 字的压缩词**完整**出现在标题/摘要里 → 相关
+    0 结果，或**没有任何一条**通过 _item_relevant 相关性判定 → 降级。
+    相关性判定（中文无空格分词，启发式）：
+    - 任一压缩词**完整**出现在标题/摘要里 → 相关
       （"主流 大模型" vs "主流大模型盘点"）；
-    - 否则数 2-gram：命中 ≥2 个不同的二字片段 → 相关
-      （"杭州明天天气" vs "杭州天气预报" 命中 杭州/天天/天气）；
-    - 只命中 ≤1 个 → 降级。实测降级会整句只留一个实体词
-      （"明天杭州的天气怎么样？" → "明天" → 鲁迅小说），此时仅
-      "明天" 一个 gram 撞上，而真正的主题词全部落空——据此识别。
+    - 任一 3-gram 命中 → 相关（"天气预报" 等主题词强信号）；
+    - 否则数 2-gram：查询片段 ≤4 个时命中 ≥2 个、≥6 个时命中 ≥3 个
+      → 相关（"杭州明天天气" vs "杭州天气预报" 命中 杭州/天天/天气）。
+    实测降级会整句只留一个实体词（"明天杭州的天气怎么样？" → "明天"
+    → 鲁迅小说；"苍南明天天气预报" → "苍南" → 百科/旅游页），此时
+    主题词全部落空、仅地名片段撞上一两个——据此识别。
     纯函数，不联网。误判的代价只是多一次请求（重试取优，不比原来差）。
     """
     if not items:
         return True
-    kw = _keyword_query(query)
-    words = [w for w in kw.split() if len(w) >= 2]
-    grams = set()
-    for w in words:
-        for i in range(len(w) - 1):
-            grams.add(w[i:i + 2])
-    if not grams:
-        return False
-    for it in items:
-        blob = (it.get("title") or "") + (it.get("snippet") or "")
-        if any(w in blob for w in words):
-            return False
-        if sum(1 for g in grams if g in blob) >= 2:
-            return False
-    return True
+    return not _relevant_items(items, query)
 
 
 # 自然语言查询里的疑问词/虚词/语气词：整词剔除后剩下的基本就是关键词。

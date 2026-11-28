@@ -11,7 +11,7 @@ from unittest import mock
 
 from nailongpet.dialogue import ai_client
 from nailongpet.dialogue.ai_parts.websearch import (
-    _keyword_query, _looks_degraded, _search_bing,
+    _keyword_query, _looks_degraded, _search_bing, web_search,
 )
 
 
@@ -102,13 +102,15 @@ class SearchBingRetryTests(unittest.TestCase):
             _search_bing("杭州明天天气", 5)
         self.assertEqual(m.call_count, 1)
 
-    def test_retry_failure_keeps_first_results(self):
+    def test_retry_failure_returns_empty(self):
+        # 全部重试都降级 → 返回空串（= 没搜到），不再把不相关结果
+        # 塞给模型（旧行为「保留首次结果」会把百科/旅游页当成引用来源）
         bad = [{"title": "明天（鲁迅小说）", "url": "https://b", "snippet": "小说"}]
         with mock.patch.object(ai_client, "_bing_fetch",
                                side_effect=[bad, [], []]) as m:
             out = _search_bing("明天杭州的天气怎么样？", 5)
         self.assertEqual(m.call_count, 3)   # 压缩版 + 截短版都试过
-        self.assertIn("鲁迅小说", out)     # 重试无果 → 保留首次结果
+        self.assertEqual(out, "")
 
     def test_shortened_query_fallback(self):
         # 降级随机发生在关键词式查询上（压缩无变化）→ 截短重试
@@ -138,6 +140,121 @@ class SearchBingRetryTests(unittest.TestCase):
                                side_effect=ChatError("搜索请求失败：x")):
             with self.assertRaises(ChatError):
                 _search_bing("杭州天气", 5)
+
+
+class RelevanceFilterTests(unittest.TestCase):
+    """相关性过滤：实体降级垃圾页（地名百科/旅游/政府网）整条剔除。
+
+    背景（2026-11-28 实测）：「苍南明天天气预报」被 Bing 降级成
+    "苍南"，返回的全是苍南县百科/县政府/旅游攻略；旧逻辑在全部重试
+    降级后仍把最后一份垃圾返回，模型引用后来源区展示 8 条毫不相关的
+    网页。本组用例锁定：垃圾页必须被 _relevant_items 剔除。
+    """
+
+    # 实测垃圾结果（原样摘自 cn.bing.com 降级响应）
+    CANGNAN_JUNK = [
+        {"title": "苍南县_百度百科", "url": "https://baike.baidu.com/item/x",
+         "snippet": "苍南县，浙江省温州市辖县，素有浙江南大门之称，"
+                    "总面积1079.34平方千米，下辖16个镇、2个民族乡"},
+        {"title": "苍南县人民政府", "url": "https://www.cncn.gov.cn/",
+         "snippet": "关于公开征求《关于扩大苍南县高排放非道路移动机械"
+                    "禁用区…的通告（征求意见稿）》"},
+        {"title": "浙江苍南，最美黄金海岸，一半山峦，一半浪花",
+         "url": "https://www.sohu.com/a/x",
+         "snippet": "在168环海公路上，还藏着一座满是烟火气的古朴渔村"},
+        {"title": "浙江苍南的八大旅游景点", "url": "https://www.meipian.cn/x",
+         "snippet": "苍南渔寮景区是集避暑、度假、休闲、娱乐为一体的"
+                    "省级风景名胜区"},
+    ]
+
+    def test_place_encyclopedia_junk_filtered(self):
+        # 问天气 → 苍南百科/政府/旅游页：主题词全落空，必须全判不相关
+        for it in self.CANGNAN_JUNK:
+            self.assertFalse(_looks_degraded([it], "苍南明天天气预报") is False,
+                             "垃圾页被误判为相关：%s" % it["title"])
+        self.assertTrue(_looks_degraded(self.CANGNAN_JUNK, "苍南明天天气预报"))
+
+    def test_real_weather_page_not_degraded(self):
+        items = [{"title": "苍南天气预报,苍南7天天气预报",
+                  "url": "https://www.weather.com.cn/x",
+                  "snippet": "明天苍南气温 10~18℃"}]
+        self.assertFalse(_looks_degraded(items, "苍南明天天气预报"))
+
+    def test_search_bing_filters_mixed_results(self):
+        # 混合结果：相关天气页 + 降级垃圾页 → 只保留相关页
+        good = [{"title": "苍南天气预报_中国天气网",
+                 "url": "https://www.weather.com.cn/cn",
+                 "snippet": "明天苍南多云，气温 7~18℃"}]
+        with mock.patch.object(ai_client, "_bing_fetch",
+                               side_effect=[good + self.CANGNAN_JUNK]):
+            out = _search_bing("苍南明天天气预报", 5)
+        self.assertIn("中国天气网", out)
+        self.assertNotIn("百度百科", out)
+        self.assertNotIn("旅游景点", out)
+
+    def test_search_bing_all_junk_returns_empty(self):
+        # 实测主场景：查询被降级成 "苍南"，全部结果都是百科/旅游页
+        # → 返回空串（= 没搜到），来源区不再出现垃圾链接
+        with mock.patch.object(ai_client, "_bing_fetch",
+                               return_value=self.CANGNAN_JUNK):
+            out = _search_bing("苍南明天天气预报", 5)
+        self.assertEqual(out, "")
+
+    def test_china_entity_junk_filtered(self):
+        # 另一实测场景：查询 "中国天气网 苍南" 被降级成 "中国"
+        junk = [{"title": "中华人民共和国_百度百科",
+                 "url": "https://baike.baidu.com/item/x",
+                 "snippet": "中华人民共和国位于亚洲东部"},
+                {"title": "中国政府网_中央人民政府门户网站",
+                 "url": "https://www.gov.cn/",
+                 "snippet": "国务院常务会议"},
+                {"title": "中国（世界四大文明古国之一）_百度百科",
+                 "url": "https://baike.baidu.com/item/y",
+                 "snippet": "中国是世界四大文明古国之一"}]
+        self.assertTrue(_looks_degraded(junk, "中国天气网 苍南"))
+
+    def test_short_query_two_gram_still_relevant(self):
+        # 短查询（≤4 个 2-gram）阈值仍是 2：正常结果不误杀
+        items = [{"title": "杭州天气预报,杭州7天天气预报",
+                  "url": "https://w", "snippet": "明天气温"}]
+        self.assertFalse(_looks_degraded(items, "杭州明天天气"))
+
+    def test_trigram_signal_keeps_relevant(self):
+        # 长查询只命中 2 个 2-gram 但含 3-gram 主题词 → 仍算相关
+        items = [{"title": "温州市天气预报一周",
+                  "url": "https://w", "snippet": "温州气温"}]
+        self.assertFalse(_looks_degraded(items, "温州苍南明天天气预报"))
+
+
+class ProviderFilterTests(unittest.TestCase):
+    """API 后端（博查/智谱/Tavily）的结果同样经相关性过滤。"""
+
+    def test_bocha_junk_results_filtered_to_empty(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        junk = {"data": {"webPages": {"value": [
+            {"name": "苍南县_百度百科", "url": "https://b",
+             "summary": "苍南县，浙江省温州市辖县，素有浙江南大门之称"},
+            {"name": "走进苍南", "url": "https://c",
+             "summary": "苍南属亚热带海洋性季风气候，冬暖夏凉"},
+        ]}}}
+        cfg = {"search_provider": "bocha", "search_api_key": "k"}
+        with mock.patch.object(websearch, "_post_json", return_value=junk):
+            out = web_search("苍南明天天气预报", cfg)
+        self.assertEqual(out, "")
+
+    def test_bocha_relevant_results_kept(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        data = {"data": {"webPages": {"value": [
+            {"name": "苍南天气预报_中国天气网", "url": "https://w",
+             "summary": "明天苍南多云，气温 7~18℃"},
+            {"name": "苍南县_百度百科", "url": "https://b",
+             "summary": "苍南县，浙江省温州市辖县"},
+        ]}}}
+        cfg = {"search_provider": "bocha", "search_api_key": "k"}
+        with mock.patch.object(websearch, "_post_json", return_value=data):
+            out = web_search("苍南明天天气预报", cfg)
+        self.assertIn("中国天气网", out)
+        self.assertNotIn("百度百科", out)
 
 
 if __name__ == "__main__":
