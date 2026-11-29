@@ -92,7 +92,10 @@ class ClientMatrixTests(unittest.TestCase):
                 "   晴，25 度")
             with mock.patch.object(ai_client, "web_search",
                                    return_value=fake_search):
-                c = ChatClient(dict(srv.config, serious_mode=True), [],
+                # serious_self_check=False：自检轮是独立功能（见
+                # test_verify.py），本用例锁定工具循环本身的请求次数
+                c = ChatClient(dict(srv.config, serious_mode=True,
+                                    serious_self_check=False), [],
                                "杭州天气怎么样")
                 out = _collect(c)
         self.assertTrue(out["done"], out["failed"])

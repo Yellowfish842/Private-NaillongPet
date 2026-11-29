@@ -51,11 +51,17 @@ def web_search(query, config=None, max_results=5):
     else:
         # 兜底：没选/没 Key 都走免费 Bing（内部自带过滤与降级重试）
         return _search_bing(query, max_results)
-    return _format_results(_relevant_items(items, query)[:max_results])
+    return _format_results(_annotate_weak(
+        _relevant_items(items, query)[:max_results], query))
 
 
 def _format_results(items):
-    """把 [{title,url,snippet}] 统一格式化成喂给模型的文本。"""
+    """把 [{title,url,snippet}] 统一格式化成喂给模型的文本。
+
+    带 weak 标记的条目（_annotate_weak 判定的弱相关结果）在摘要后
+    追加「疑似不相关」提示——不剔除（硬过滤已兜底），只提醒模型
+    引用前核实，避免「只沾上地名」的页面被当成可靠来源。
+    """
     lines = []
     for i, it in enumerate(items):
         title = (it.get("title") or "").strip()
@@ -66,6 +72,8 @@ def _format_results(items):
         line = "%d. %s（%s）" % (i + 1, title or "(无标题)", url)
         if snippet:
             line += "\n   摘要：%s" % snippet
+        if it.get("weak"):
+            line += _WEAK_MARK
         lines.append(line)
     return "\n".join(lines)
 
@@ -191,8 +199,8 @@ def _search_bing(query, max_results):
             items = retry
     if _looks_degraded(items, query):
         return ""        # 全部降级：宁可不给结果，也不喂不相关网页
-    return _format_results(
-        _relevant_items(items, query)[:max_results])
+    return _format_results(_annotate_weak(
+        _relevant_items(items, query)[:max_results], query))
 
 
 def _query_terms(query):
@@ -245,6 +253,56 @@ def _relevant_items(items, query):
         return list(items)
     return [it for it in items
             if _item_relevant(it, words, bigrams, trigrams)]
+
+
+# 弱相关标注（Agent 化改造 2026-11-29）：通过 _item_relevant 硬过滤的
+# 结果里仍有「擦边」条目——只靠一两个地名片段撞线。给这类条目追加
+# 「疑似不相关」提示，模型引用前会多一分核实；程序不剔除它们
+# （硬过滤已兜底，误删好结果的代价比多一句提示高）。
+_WEAK_MARK = "（疑似不相关：与查询关键词重合度低，引用前请核实）"
+
+# 相关度低于该值（0~1）视为弱相关。阈值取「只命中一条弱信号」的量级：
+# 整词/3-gram 全中 ≈1，仅 2~3 个片段撞线 ≈0.2~0.3。
+_WEAK_SCORE = 0.34
+
+
+def _score_item(item, words, bigrams, trigrams):
+    """单条结果的相关度粗评分（0~1，纯函数）。
+
+    取三路命中率的最大值：整词命中、3-gram 命中、2-gram 命中
+    （2-gram 打 0.6 折——它最容易「只沾地名」地误命中）。
+    """
+    blob = "%s %s" % (item.get("title") or "", item.get("snippet") or "")
+    blob = blob.lower()
+    if not blob.strip():
+        return 0.0
+    ratios = []
+    if words:
+        ratios.append(sum(1 for w in words if w in blob) / len(words))
+    if trigrams:
+        ratios.append(sum(1 for g in trigrams if g in blob) / len(trigrams))
+    if bigrams:
+        ratios.append(0.6 * sum(1 for g in bigrams if g in blob)
+                      / len(bigrams))
+    return min(1.0, max(ratios)) if ratios else 1.0
+
+
+def _annotate_weak(items, query):
+    """给弱相关条目打 weak 标记（items 为已过滤的相关条目，纯函数）。
+
+    查询没有可判词（全单字/空）或只剩一条结果时不标注——没有对照，
+    提示反而会吓退唯一可用的来源。
+    """
+    words, bigrams, trigrams = _query_terms(query)
+    if not words and not bigrams or len(items) < 2:
+        return list(items)
+    out = []
+    for it in items:
+        if _score_item(it, words, bigrams, trigrams) < _WEAK_SCORE:
+            it = dict(it)
+            it["weak"] = True
+        out.append(it)
+    return out
 
 
 def _fallback_queries(query):

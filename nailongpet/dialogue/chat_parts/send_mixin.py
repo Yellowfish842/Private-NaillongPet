@@ -156,6 +156,14 @@ class SendStreamMixin(object):
         self._client.sig_status.connect(
             lambda msg: self._on_client_status(msg)
             if generation == self._stream_generation else None)
+        # 自检修正（Agent 化改造）：模型复核后用修正稿替换草稿——
+        # 先重置累计区，随后的 sig_delta 携带替换后的完整回答。
+        # 测试替身可能没有该信号，用 getattr 兜底。
+        sig_replace = getattr(self._client, "sig_replace", None)
+        if sig_replace is not None:
+            sig_replace.connect(
+                lambda: self._on_replace()
+                if generation == self._stream_generation else None)
         # 思考模型（DeepSeek R1 等）的 reasoning 流：灰色小字实时展示。
         # 测试替身可能没有该信号，用 getattr 兜底。
         sig_reasoning = getattr(self._client, "sig_reasoning", None)
@@ -188,6 +196,22 @@ class SendStreamMixin(object):
                 self._stream_steps.append(msg)
                 self._rewrite_pending_bubble()
         self._set_status(msg)
+
+    def _on_replace(self):
+        """自检修正：修正稿替换草稿——清空累计区（_full_reply 是整泡
+        重画的数据源），随后的 sig_delta 重建气泡正文。
+
+        思考区（_stream_reasoning）与步骤块保留；增量渲染的前缀缓存
+        由 _stream_body_html 在检测到内容变化时自然失效。
+        """
+        if self._stream_start is None:
+            return
+        self._full_reply = ""
+        self._stream_pending_text = ""
+        self._stream_mode = "content"
+        if not self._stream_steps or self._stream_steps[-1] != "自检修正":
+            self._stream_steps.append("自检修正")
+        self._rewrite_pending_bubble()
 
     def _on_reasoning(self, piece):
         """思考模型的 reasoning 流：灰色思考区实时流入待回复气泡。

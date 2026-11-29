@@ -151,7 +151,11 @@ DEFAULT_CONFIG = {
     "serious_mode": False,    # True=认真模式（工具循环+引用来源+低随机度）
     "serious_temperature": 0.3,   # 认真模式采样温度（事实类低温）
     "serious_max_tokens": 4096,   # 认真模式回答上限（留足推导与引用空间）
-    "max_tool_rounds": 6,     # 认真模式工具循环轮数上限
+    "max_tool_rounds": 10,    # 认真模式工具循环轮数上限（v7：6→10，给多子问题留足查证轮次）
+    # ---- 交付前自检（Agent 化改造 2026-11-29）----
+    # True=认真模式回答完成后加一轮模型自检：对照检索资料核对数字与
+    # 引用，有问题输出修正稿替换草稿。程序侧引用校验不受此开关影响。
+    "serious_self_check": True,
     # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
     "connect_timeout_s": 15,  # 建连超时（秒）
     "read_timeout_s": 60,     # 读超时（秒）；本地模型建议 300
@@ -324,7 +328,7 @@ def _plain_load():
 # 配置里只存一个整数版本号 _schema_version（老哨兵键继续保留写入，
 # 兼容旧代码路径与既有测试）。
 
-SCHEMA_VERSION = 6   # 当前配置结构版本
+SCHEMA_VERSION = 7   # 当前配置结构版本
 
 
 def _mig_v2(data):
@@ -369,8 +373,18 @@ def _mig_v6(data):
     data["migrated_v6"] = True             # 老哨兵键保留
 
 
+def _mig_v7(data):
+    """v6→v7：Agent 化改造（2026-11-29）——① 认真模式工具轮数上限
+    6→10（多子问题需要逐个查证的轮次；设置页未暴露该项，统一升级
+    不覆盖用户选择）；② 补上 serious_self_check 默认值（交付前自检
+    轮，默认开启）。"""
+    data["max_tool_rounds"] = 10
+    data["serious_self_check"] = True
+    data["migrated_v7"] = True             # 老哨兵键保留
+
+
 _MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5),
-               (6, _mig_v6)]
+               (6, _mig_v6), (7, _mig_v7)]
 
 
 def _infer_version(data):
@@ -380,6 +394,8 @@ def _infer_version(data):
     v1，用户后来主动关闭的「记住聊天记录」会被悄悄改回去——所以
     migrated_v5 的优先级最高。
     """
+    if data.get("migrated_v7"):
+        return 7
     if data.get("migrated_v6"):
         return 6
     if data.get("migrated_v5"):
@@ -455,7 +471,7 @@ def load_config():
                     cfg[k] = data[k]
             # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（测试/UI 诊断用）
             for k in ("remember_migrated_v4", "migrated_v5", "migrated_v6",
-                      "_schema_version"):
+                      "migrated_v7", "_schema_version"):
                 if k in data:
                     cfg[k] = data[k]
         return cfg

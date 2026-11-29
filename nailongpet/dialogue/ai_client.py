@@ -67,6 +67,11 @@ try:
         MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
         _renumber_results, filter_useful_sources, strip_answer_links,
     )
+    from .ai_parts.verify import (
+        DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
+        is_complex_question, is_self_check_ok,
+        strip_out_of_range_citations,
+    )
 except ImportError:  # 被当成普通脚本运行
     from ai_parts.http import (
         MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
@@ -89,6 +94,21 @@ except ImportError:  # 被当成普通脚本运行
         MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
         _renumber_results, filter_useful_sources, strip_answer_links,
     )
+    from ai_parts.verify import (
+        DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
+        is_complex_question, is_self_check_ok,
+        strip_out_of_range_citations,
+    )
+
+def _plain_text(user_text):
+    """从 user content（纯文本或 vision 数组）里取出纯文本部分。"""
+    if isinstance(user_text, str):
+        return user_text
+    if isinstance(user_text, list):
+        return " ".join(p.get("text", "") for p in user_text
+                        if isinstance(p, dict))
+    return ""
+
 
 def build_system_prompt(config):
     """组装 system prompt。
@@ -127,12 +147,20 @@ class ChatClient(QThread):
     sig_done = pyqtSignal(str)      # 完整回复
     sig_failed = pyqtSignal(str)    # 错误信息（人话）
     sig_status = pyqtSignal(str)    # 过程状态（🔍 正在搜索: …）
+    sig_replace = pyqtSignal()      # 自检修正：UI 应重置气泡，随后的
+                                    # sig_delta 为替换后的完整回答
 
     def __init__(self, config, history, user_text, parent=None):
         super().__init__(parent)
         messages = []
         # system prompt：认真模式=严谨守则；闲聊=人设（可选）+ 能力层
-        messages.append({"role": "system", "content": build_system_prompt(config)})
+        sys_prompt = build_system_prompt(config)
+        # 复杂问题拆解（Agent 化改造）：认真模式下多部分问题追加拆解
+        # 指令，让模型先列子问题清单再逐个查证；简单问题维持原样。
+        if config.get("serious_mode") and is_complex_question(
+                _plain_text(user_text)):
+            sys_prompt += "\n\n" + DECOMPOSE_PROMPT
+        messages.append({"role": "system", "content": sys_prompt})
         messages.extend(history)
         messages.append({"role": "user", "content": user_text})
         self._payload = {"config": dict(config), "messages": messages}
@@ -142,6 +170,9 @@ class ChatClient(QThread):
         self.used_sources = None        # 精选后的来源（run() 末尾计算；None=未跑完）
         self.read_urls = set()          # read_webpage 实际打开读过的链接
         self.reasoning_text = ""        # 本次回复累计的思考过程全文
+        self.tool_materials = []        # 全部工具返回原文（诊断用）
+        self.web_material_text = ""     # 联网工具资料拼接（数据溯源校验用）
+        self.verification = None        # 交付前校验报告 {"problems": [...]}
 
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
@@ -188,6 +219,11 @@ class ChatClient(QThread):
         if result is None:
             return spec.get("invalid_msg",
                             "工具调用参数无效，请直接凭已有知识回答。")
+        # 资料留存：供交付前校验做数据溯源（联网工具另入 web_material）
+        if isinstance(result, str) and result:
+            self.tool_materials.append(result)
+            if name in WEB_TOOL_NAMES:
+                self.web_material_text += "\n\n" + result
         if spec.get("collect_sources"):
             # 全局续号：多轮搜索的序号连续（不每轮从 1 重来），模型
             # 据此写的 [n] 引用才能与 self.sources 的序号一一对应
@@ -207,7 +243,7 @@ class ChatClient(QThread):
             cfg["temperature"] = cfg.get("serious_temperature", 0.3)
             cfg["max_tokens"] = cfg.get("serious_max_tokens", 2048)
             self._payload["config"] = cfg
-        max_rounds = (int(cfg.get("max_tool_rounds", 6)) if serious
+        max_rounds = (int(cfg.get("max_tool_rounds", 10)) if serious
                       else MAX_SEARCH_ROUNDS)
         messages = list(self._payload["messages"])
         # 联网工具开关：闲聊模式用户可关；认真模式强制开（用户手动开
@@ -300,6 +336,12 @@ class ChatClient(QThread):
                 self.sig_failed.emit("网络异常：%s" % e)
             return
         self.usage = usage_total
+        # 交付前校验（认真模式，Agent 化改造）：程序侧检查 + 模型自检
+        # 轮 + 越界引用兜底。闲聊模式不经过这里（不影响语气与速度）。
+        if serious and "".join(chunks).strip() and not self._stop.is_set():
+            chunks = self._verify_and_fix(cfg, messages, chunks)
+            if self._stop.is_set():
+                return
         # 来源精选：只留回答真正用到的（[n] 引用 / read_webpage 读过 /
         # 正文里出现链接的），而不是把检索到的网页全部堆给用户。
         # 在原文上判定（回答文本的链接清理在 UI 层完成，不影响这里）。
@@ -307,6 +349,73 @@ class ChatClient(QThread):
             self.sources, "".join(chunks), self.read_urls)
         if not self._stop.is_set():
             self.sig_done.emit("".join(chunks))
+
+    def _verify_and_fix(self, cfg, messages, chunks):
+        """认真模式交付前校验（Agent 化改造）。
+
+        流程：
+        1. 程序侧检查（零成本）：[n] 越界引用 + 具体数据溯源，得到疑点；
+        2. 模型自检轮（serious_self_check，默认开；本轮动用过联网工具
+           或存在疑点才触发）：把草稿与疑点发回模型复核——回复
+           「自检通过」保留草稿，否则用修正稿替换（先发 sig_replace
+           通知 UI 重置气泡，再整段重放修正稿）；
+        3. 兜底：清掉最终文本里仍越界的引用编号（编号是全局续号，
+           越界即幻觉引用）。
+
+        自检轮失败（网络/网关不支持）一律静默保留草稿——校验只提升
+        准确性，绝不把主回答弄丢。返回最终 chunks。
+        """
+        draft = "".join(chunks)
+        problems = collect_problems(draft, len(self.sources),
+                                    self.web_material_text)
+        self.verification = {"problems": list(problems), "fixed": False}
+        review_enabled = bool(cfg.get("serious_self_check", True))
+        had_web = bool(self.sources or self.web_material_text.strip())
+        if problems or (review_enabled and had_web):
+            try:
+                self.sig_status.emit("自检中：正在核对回答与检索资料…")
+                review_msgs = list(messages) + [
+                    {"role": "assistant", "content": draft},
+                    {"role": "user",
+                     "content": build_review_prompt(problems)},
+                ]
+                payload = {"config": cfg, "messages": review_msgs}
+                review_chunks = []
+                for ev in _stream_round(payload, self._stop):
+                    if self._stop.is_set():
+                        return chunks        # 用户停止：保留已有草稿
+                    if ev.get("text"):
+                        review_chunks.append(ev["text"])
+                    elif "reasoning" in ev:
+                        self.reasoning_text += ev["reasoning"]
+                        self.sig_reasoning.emit(ev["reasoning"])
+                    elif ev.get("usage") is not None:
+                        self.usage = _merge_usage(self.usage, ev["usage"])
+                if self._stop.is_set():
+                    return chunks
+                reviewed = "".join(review_chunks)
+                if (reviewed.strip() and not is_self_check_ok(reviewed)
+                        and reviewed.strip() != draft.strip()):
+                    # 修正稿替换草稿：UI 重置后整段重放
+                    chunks = [reviewed]
+                    draft = reviewed
+                    self.verification["fixed"] = True
+                    self.sig_replace.emit()
+                    self.sig_delta.emit(reviewed)
+            except Exception:
+                pass                          # 自检轮失败：保留草稿
+        # 兜底：清掉最终文本里仍越界的引用编号
+        if self.sources:
+            final = strip_out_of_range_citations(draft, len(self.sources))
+            if final != draft:
+                chunks = [final]
+                self.sig_replace.emit()
+                self.sig_delta.emit(final)
+            else:
+                chunks = [draft]
+        self.verification["problems"] = collect_problems(
+            "".join(chunks), len(self.sources), self.web_material_text)
+        return chunks
 
     def cancel(self):
         self._stop.set()

@@ -51,6 +51,10 @@ class MigrationChainTests(unittest.TestCase):
         self.assertEqual(data["serious_max_tokens"], 4096)
         self.assertTrue(data["migrated_v5"])
         self.assertTrue(data["migrated_v6"])
+        # v7（Agent 化改造）：工具轮数 6→10 + 自检轮默认开
+        self.assertEqual(data["max_tool_rounds"], 10)
+        self.assertTrue(data["serious_self_check"])
+        self.assertTrue(data["migrated_v7"])
         self.assertEqual(data["_schema_version"], ai_config.SCHEMA_VERSION)
 
     def test_v2_style_prompt_carried(self):
@@ -82,11 +86,13 @@ class MigrationChainTests(unittest.TestCase):
         self.assertTrue(data["migrated_v6"])
 
     def test_explicit_schema_version_wins(self):
-        """_schema_version=6：哨兵键缺失也直接跳过全部迁移。"""
-        data = {"max_tokens": 4096, "_schema_version": 6}
+        """_schema_version=当前版本：哨兵键缺失也直接跳过全部迁移。"""
+        data = {"max_tokens": 4096,
+                "_schema_version": ai_config.SCHEMA_VERSION}
         ai_config._migrate(data)
         self.assertEqual(data["max_tokens"], 4096)   # 未被动过
-        self.assertEqual(data["_schema_version"], 6)
+        self.assertEqual(data["_schema_version"],
+                         ai_config.SCHEMA_VERSION)
 
     def test_v6_resets_tokens_to_defaults(self):
         """v5→v6：闲聊/认真的回复上限统一重置为新默认。"""

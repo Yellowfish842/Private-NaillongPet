@@ -291,7 +291,8 @@ def _canonical_args(raw):
 
 
 MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里联网工具（web 三件套）的轮数上限
-TOTAL_TOOL_CAP = 12     # 全部工具轮数的安全兜底（防模型死循环烧 token）
+TOTAL_TOOL_CAP = 24     # 全部工具轮数的安全兜底（防模型死循环烧 token；
+#                         v7 随认真模式 max_tool_rounds 6→10 同步放宽）
 
 
 def _extract_sources(result_text, cap=8):

@@ -257,5 +257,53 @@ class ProviderFilterTests(unittest.TestCase):
         self.assertNotIn("百度百科", out)
 
 
+class WeakAnnotationTests(unittest.TestCase):
+    """弱相关标注：通过硬过滤但重合度低的结果加「疑似不相关」提示。
+
+    不剔除（硬过滤已兜底），只提醒模型引用前核实。纯函数级断言 +
+    _search_bing 集成断言，全部离线。
+    """
+
+    # 查询 "杭州明天天气"：words={"杭州明天天气"}，bigrams 5 个（阈值 2），
+    # trigrams 4 个。强相关条目整词命中（得分 1.0）；弱相关条目仅
+    # 「杭州/明天」两个 2-gram 撞线（得分 0.24 < 0.34 → 标注）。
+    STRONG = {"title": "杭州天气预报", "url": "https://w",
+              "snippet": "杭州明天天气，多云转晴"}
+    WEAK = {"title": "明天杭州好玩的地方", "url": "https://n",
+            "snippet": "西湖游船与灵隐寺一日游"}
+
+    def test_weak_item_annotated_strong_not(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        out = websearch._format_results(websearch._annotate_weak(
+            [dict(self.STRONG), dict(self.WEAK)], "杭州明天天气"))
+        self.assertEqual(out.count("疑似不相关"), 1)
+        self.assertIn("明天杭州好玩的地方", out)
+        self.assertIn("疑似不相关", out.split("明天杭州好玩的地方")[1])
+        # 强相关条目在弱条目之前，其行内不含标注
+        self.assertNotIn("疑似不相关", out.split("明天杭州好玩的地方")[0])
+
+    def test_single_item_never_annotated(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        out = websearch._format_results(websearch._annotate_weak(
+            [dict(self.WEAK)], "杭州明天天气"))
+        self.assertNotIn("疑似不相关", out)
+
+    def test_strong_pair_not_annotated(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        other = {"title": "杭州明天气温多少", "url": "https://t",
+                 "snippet": "杭州明天天气降温"}
+        out = websearch._format_results(websearch._annotate_weak(
+            [dict(self.STRONG), other], "杭州明天天气"))
+        self.assertNotIn("疑似不相关", out)
+
+    def test_search_bing_output_carries_annotation(self):
+        with mock.patch.object(ai_client, "_bing_fetch",
+                               side_effect=[[dict(self.STRONG),
+                                             dict(self.WEAK)]]):
+            out = _search_bing("杭州明天天气", 5)
+        self.assertEqual(out.count("疑似不相关"), 1)
+        self.assertIn("杭州天气预报", out)
+
+
 if __name__ == "__main__":
     unittest.main()
