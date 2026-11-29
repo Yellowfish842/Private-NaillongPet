@@ -130,6 +130,53 @@ class ToolTruncationRetryTests(unittest.TestCase):
         self.assertEqual(len(srv.requests), 3)   # 截断重试 + 正常两轮
 
 
+class ThinkingBudgetTests(unittest.TestCase):
+    """思考安全网：只思考没正文且 length → 加倍 max_tokens 原样重试。"""
+
+    def _reasoning_only_round(self):
+        return [sse_chunk(reasoning="让我想想……"),
+                sse_chunk(finish_reason="length"), sse_done()]
+
+    def test_reasoning_ate_budget_doubles_max_tokens(self):
+        with MockLLM(rounds=[
+            self._reasoning_only_round(),
+            text_round("想好了，答案是 42。"),
+        ]) as srv:
+            cfg = dict(srv.config, max_tokens=1024)
+            r = run_client(cfg, [], "深奥问题")
+        self.assertEqual(r["failed"], [])
+        self.assertEqual(r["done"], ["想好了，答案是 42。"])
+        self.assertEqual(len(srv.requests), 2)
+        # 第 2 轮请求体 max_tokens 加倍，且不再发思考参数外的变化
+        self.assertEqual(srv.requests[1].get("max_tokens"), 2048)
+        self.assertIn("加大额度", "".join(r["status"]))
+
+    def test_reasoning_budget_retry_cap(self):
+        """连吃两次仍空正文：停止重试（1 + 2 次 = 3 轮请求）。"""
+        with MockLLM(rounds=[
+            self._reasoning_only_round(),
+            self._reasoning_only_round(),
+            self._reasoning_only_round(),
+        ]) as srv:
+            cfg = dict(srv.config, max_tokens=1024)
+            r = run_client(cfg, [], "深奥问题")
+        self.assertEqual(r["failed"], [])
+        self.assertEqual(r["done"], [""])        # 空回答照常交付（不挂死）
+        self.assertEqual(len(srv.requests), 3)
+        self.assertEqual(srv.requests[1].get("max_tokens"), 2048)
+        self.assertEqual(srv.requests[2].get("max_tokens"), 4096)
+
+    def test_no_retry_without_reasoning(self):
+        """没有思考流的空 length 回合：不重试（避免无意义循环）。"""
+        with MockLLM(rounds=[
+            [sse_chunk(finish_reason="length"), sse_done()],
+            text_round("正常回答。"),
+        ]) as srv:
+            r = run_client(srv.config, [], "问题")
+        self.assertEqual(r["done"], [""])
+        self.assertEqual(len(srv.requests), 1)   # 只有一轮，未重试
+
+
 class TotalCapRefusalTests(unittest.TestCase):
     """修复四：总轮数兜底被突破时拒绝执行工具并要求收尾。"""
 

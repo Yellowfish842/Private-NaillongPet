@@ -156,6 +156,7 @@ class SettingsFlowMixin(object):
             "web_search": web,
             "search_provider": self._cb_search.currentData() or "bing",
             "search_api_key": self._ed_search_key.text().strip(),
+            "reasoning_effort": self._cb_reasoning.currentData() or "none",
             "temperature": temp,
             "max_tokens": max_tokens,
             "remember": self._ck_remember.isChecked(),
@@ -249,10 +250,12 @@ class SettingsFlowMixin(object):
                         self._cfg.get("persona_enabled", True)))
             for k in self._BRAIN_KEYS:
                 self._session_brain[k] = data.get(k)
-            # 搜索引擎是全局设置（所有奶龙共用），在这里改就写全局
+            # 搜索引擎/思考模式是全局设置（所有奶龙共用），在这里改就写全局
             self._cfg["search_provider"] = data.get(
                 "search_provider", "bing")
             self._cfg["search_api_key"] = data.get("search_api_key", "")
+            self._cfg["reasoning_effort"] = data.get(
+                "reasoning_effort", "none")
             ai_config.save_config(self._cfg)
             self.config_changed = True
             self.accept()          # 保存即关闭（新建对话流程据此创建会话）

@@ -300,8 +300,9 @@ class ChatClient(QThread):
         seen_calls = {}
         web_rounds = 0      # 联网工具轮数（受 max_rounds 限制）
         total_rounds = 0    # 全部工具轮数（安全兜底，防死循环烧 token）
-        cont_rounds = 0     # length 截断已续写的段数（方案十质量修复一）
+        cont_rounds = 0          # length 截断已续写的段数（方案十质量修复一）
         trunc_tool_retries = 0   # 工具调用参数被截断的原样重试次数
+        empty_budget_retries = 0  # 思考吃光额度（空正文+length）的加倍重试次数
         budget_notified = False  # 额度收尾指令只注入一次（质量修复二）
         chunks = []
         usage_total = None
@@ -316,6 +317,7 @@ class ChatClient(QThread):
                 round_text = []
                 tool_calls = []
                 finish_reason = None
+                reasoning_seen = False
                 try:
                     for ev in _stream_round(payload, self._stop):
                         if self._stop.is_set():
@@ -326,6 +328,7 @@ class ChatClient(QThread):
                             self.sig_delta.emit(ev["text"])
                         elif "reasoning" in ev:
                             # 思考模型的思考流：原样上抛（Pi 式思考展示）
+                            reasoning_seen = True
                             self.reasoning_text += ev["reasoning"]
                             self.sig_reasoning.emit(ev["reasoning"])
                         elif "tool_calls" in ev:
@@ -358,6 +361,23 @@ class ChatClient(QThread):
                         self.sig_status.emit(
                             "回答较长被截断，正在继续输出（第 %d 段）…"
                             % (cont_rounds + 1))
+                        continue
+                    # 思考安全网：只思考没正文且被 length 掐断 = 思考流
+                    # 把 max_tokens 吃光了（当初因此默认关思考）。加倍
+                    # max_tokens 原样重试（≤2 次），开思考模式也不怕
+                    # 「只思考不回答」。
+                    if (finish_reason == "length" and reasoning_seen
+                            and not "".join(round_text).strip()
+                            and empty_budget_retries < 2):
+                        empty_budget_retries += 1
+                        try:
+                            mt = int(cfg.get("max_tokens", 1024))
+                        except (TypeError, ValueError):
+                            mt = 1024
+                        cfg = dict(cfg, max_tokens=min(mt * 2, 16384))
+                        self.sig_status.emit(
+                            "思考占用了输出额度，正在加大额度重试（第 %d 次）…"
+                            % empty_budget_retries)
                         continue
                     break               # 模型给出最终回答，收工
                 # 工具调用回合自身被 length 截断（参数 JSON 不完整）：

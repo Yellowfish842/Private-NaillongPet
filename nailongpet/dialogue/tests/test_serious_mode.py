@@ -1021,5 +1021,92 @@ class SeriousFinishReplyTests(unittest.TestCase):
         self.assertEqual(entry["sources"], raw)
 
 
+class ReasoningEffortSettingTests(unittest.TestCase):
+    """思考模式（reasoning_effort）设置项：下拉读写、全局生效、会话模式
+    也写全局（与搜索引擎同层的连接级参数）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from nailongpet.dialogue import ai_config
+        self._store = dict(ai_config.DEFAULT_CONFIG)
+        self._store["api_key"] = "sk-test"
+
+    def _open(self):
+        from nailongpet.dialogue import login_dialog as ld
+
+        def fake_load():
+            return dict(self._store)
+
+        def fake_save(cfg):
+            self._store.update(cfg)
+
+        p1 = mock.patch.object(ld.ai_config, "load_config",
+                               side_effect=fake_load)
+        p2 = mock.patch.object(ld.ai_config, "save_config",
+                               side_effect=fake_save)
+        return p1, p2, ld
+
+    def test_dialog_has_reasoning_combo_with_five_options(self):
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            data = [dlg._cb_reasoning.itemData(i)
+                    for i in range(dlg._cb_reasoning.count())]
+            self.assertEqual(data, ["none", "", "low", "medium", "high"])
+            # 默认选中 none
+            self.assertEqual(dlg._cb_reasoning.currentData(), "none")
+            dlg.close()
+
+    def test_load_values_reads_saved_effort(self):
+        self._store["reasoning_effort"] = "medium"
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            self.assertEqual(dlg._cb_reasoning.currentData(), "medium")
+            dlg.close()
+
+    def test_collect_returns_selected_effort(self):
+        self._store["reasoning_effort"] = "high"
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            dlg._cb_reasoning.setCurrentIndex(
+                dlg._cb_reasoning.findData("low"))
+            data = dlg._collect_settings()
+            self.assertEqual(data["reasoning_effort"], "low")
+            dlg.close()
+
+    def test_save_global_mode_persists_effort(self):
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog()
+            dlg._cb_reasoning.setCurrentIndex(
+                dlg._cb_reasoning.findData("medium"))
+            # 全局模式保存会弹模态确认框（阻塞自动化测试），拦掉
+            from nailongpet.dialogue.login_parts import settings_flow_mixin
+            with mock.patch.object(settings_flow_mixin.QMessageBox,
+                                   "information"):
+                dlg._save_settings()
+            dlg.close()
+        self.assertEqual(self._store.get("reasoning_effort"), "medium")
+
+    def test_save_session_mode_writes_global_not_brain(self):
+        """会话（奶龙）模式下思考模式仍是全局参数，不进会话 brain。"""
+        brain = {"persona_prompt": "某个奶龙"}
+        p1, p2, ld = self._open()
+        with p1, p2:
+            dlg = ld.BrainDialog(session_brain=brain)
+            dlg._cb_reasoning.setCurrentIndex(
+                dlg._cb_reasoning.findData("high"))
+            dlg._save_settings()
+            dlg.close()
+        self.assertEqual(self._store.get("reasoning_effort"), "high")
+        self.assertNotIn("reasoning_effort", brain)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -395,6 +395,23 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         grid.addLayout(se, row, 1)
         row += 1
 
+        # 思考模式（方案十质量改造）：reasoning_effort 透传。全局连接级
+        # 参数（跟模型/网关走，与搜索引擎同层，会话模式下也写全局）。
+        self._lab_reasoning = QLabel("思考模式")
+        self._cb_reasoning = QComboBox()
+        self._cb_reasoning.setToolTip(
+            "回答前让模型先「想一下」再作答：复杂推理/数学/多步问题更准，"
+            "但首字延迟变长。默认关闭；开启后若思考占满输出额度，程序会"
+            "自动加大额度重试，不会出现「只思考不回答」。")
+        self._cb_reasoning.addItem("关闭（默认，响应最快）", "none")
+        self._cb_reasoning.addItem("跟随服务商默认", "")
+        self._cb_reasoning.addItem("低 low（简短思考）", "low")
+        self._cb_reasoning.addItem("中 medium（推荐）", "medium")
+        self._cb_reasoning.addItem("高 high（最深入，最慢）", "high")
+        grid.addWidget(self._lab_reasoning, row, 0)
+        grid.addWidget(self._cb_reasoning, row, 1)
+        row += 1
+
         # 随机度
         lab_temp = QLabel("随机度 temperature")
         self._sl_temp = QSlider(Qt.Horizontal)
@@ -520,6 +537,10 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         idx_s = self._cb_search.findData(sp)
         self._cb_search.setCurrentIndex(idx_s if idx_s >= 0 else 0)
         self._ed_search_key.setText(cfg.get("search_api_key") or "")
+        # 思考模式（全局连接级参数，与会话 brain 无关）
+        effort = str(cfg.get("reasoning_effort", "none") or "none")
+        idx_r = self._cb_reasoning.findData(effort)
+        self._cb_reasoning.setCurrentIndex(idx_r if idx_r >= 0 else 0)
         # 配置里可能残留 1.9/2.0（旧版上限），夹回滑条范围内
         try:
             temp = min(max(float(cfg.get("temperature", 0.8)), 0.1), 1.0)
