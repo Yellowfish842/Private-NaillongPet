@@ -50,6 +50,7 @@ try:
         MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
         RETRY_BACKOFF_SECONDS, _OPTIONAL_BODY_KEYS, ChatError, _int_cfg,
         normalize_base, error_message, list_models, _RoundState,
+        NO_PROXY, request_with_fallback,
         _merge_usage, _safe_temperature, _stream, _stream_round, _STOP,
         _handle_line, build_image_content,
     )
@@ -78,6 +79,7 @@ except ImportError:  # 被当成普通脚本运行
         MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
         RETRY_BACKOFF_SECONDS, _OPTIONAL_BODY_KEYS, ChatError, _int_cfg,
         normalize_base, error_message, list_models, _RoundState,
+        NO_PROXY, request_with_fallback,
         _merge_usage, _safe_temperature, _stream, _stream_round, _STOP,
         _handle_line, build_image_content,
     )

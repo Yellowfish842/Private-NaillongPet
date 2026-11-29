@@ -28,6 +28,35 @@ RETRY_BACKOFF_SECONDS = 0.8   # 自动重试前的短暂退避
 # （顺序即剔除顺序；本地/第三方网关常不认识 reasoning_effort/tools）。
 _OPTIONAL_BODY_KEYS = ("reasoning_effort", "tools")
 
+# 强制绕过代理的 proxies 值：键值为 None 表示该协议不走任何代理
+#（requests 语义：显式传入的 proxies 优先于环境变量与 macOS 系统代理）。
+NO_PROXY = {"http": None, "https": None}
+
+
+def request_with_fallback(rq, method, url, *args, **kwargs):
+    """发一次 HTTP 请求；连接类失败自动降级「绕过代理直连」再试一次。
+
+    背景（2026-11-29 实修「连不上服务器」）：macOS 上 requests 会自动
+    采用系统代理（如 Clash Verge 的 127.0.0.1:7897），而校园网/境内
+    API 常被代理节点掐断 TLS 握手（SSL EOF）——表现就是应用报
+    「连不上服务器」，浏览器直连却一切正常。对此降级直连即可自救；
+    依赖代理访问境外 API 的场景不受影响（首次仍走系统代理，只有
+    连接类失败才降级）。
+
+    - 首次尝试不带 proxies 参数：跟随环境/系统代理，同时兼容只接受
+      (url, headers, timeout) 形参的测试替身；
+    - 仅 ConnectionError 族（含 ConnectTimeout/SSLError/ProxyError）
+      触发直连重试；读超时等服务端慢故障不重试（直连也无济于事）；
+    - 两次都失败：抛出直连那次的原生异常，由调用方翻译成人话。
+    """
+    fn = getattr(rq, method)
+    try:
+        return fn(url, *args, **kwargs)
+    except getattr(rq, "exceptions", rq).ConnectionError:
+        pass
+    kwargs["proxies"] = NO_PROXY
+    return fn(url, *args, **kwargs)
+
 
 def _int_cfg(cfg, key, fallback, minimum):
     """读整型配置项：坏值回退默认，且不低于 minimum（方案八）。"""
@@ -95,7 +124,8 @@ def list_models(cfg):
     url = base + "/models"
     headers = {"Authorization": "Bearer " + (cfg.get("api_key") or "").strip()}
     try:
-        resp = rq.get(url, headers=headers, timeout=(8, 15))
+        resp = request_with_fallback(rq, "get", url, headers=headers,
+                                     timeout=(8, 15))
     except rq.Timeout:
         raise ChatError("连接超时，请检查 API 地址或网络")
     except rq.ConnectionError:
@@ -251,9 +281,13 @@ def _stream_round(payload, stop_event):
     "chunked encoding" 噪音异常，调用方按中断处理即可）。
     payload 可带 "tools"（OpenAI function calling 工具定义）。
 
-    网络容错（学 one-api「失败自动重试」的客户端对应物）：连接失败/
-    超时/HTTP 5xx 这类瞬时故障在「还没吐出任何正文」时自动重试一次
-    （短暂退避）；4xx（鉴权/额度/参数）与已开始流式后的中断不重试，
+    网络容错（学 one-api「失败自动重试」的客户端对应物）：
+    连接类故障（连接失败/SSL 中断/代理拒绝）按代理方案序列降级：
+    默认(跟随环境/系统代理) → 原样重试 → 强制直连。macOS 上 requests
+    会自动采用系统代理（如 Clash 的 7897 端口），校园网/境内 API 常
+    被代理节点掐断 TLS 握手——降级直连即可自救；依赖代理访问境外
+    API 的场景，前两步原样重试已覆盖瞬时抖动。超时与 HTTP 5xx 同
+    方案重试一次；4xx（鉴权/额度/参数）与已开始流式后的中断不重试，
     直接抛 ChatError 交给上层。
     """
     rq = _rq()
@@ -277,29 +311,37 @@ def _stream_round(payload, stop_event):
     }
     if payload.get("tools"):
         body["tools"] = payload["tools"]
-    attempt = 0
+    # 代理降级序列：None=跟随环境/系统代理；末位强制直连兜底。
+    _PLAN = (None, None, NO_PROXY)
+    step = 0                # 连接类故障已推进到的方案序号
+    retried_same = False    # 超时 / 5xx / 400剔键 的同方案重试（共用一次）
     while True:
-        # 还没重试过（此刻一定尚未吐出正文）；用户是否已按停止
-        # 在每个重试决策点现查——停止可能发生在请求挂起期间。
-        can_retry = attempt == 0
+        proxies = _PLAN[step]
         try:
             resp = rq.post(url, headers=headers, json=body, stream=True,
-                                 timeout=(_int_cfg(cfg, "connect_timeout_s",
-                                                   CONNECT_TIMEOUT, 5),
-                                          _int_cfg(cfg, "read_timeout_s",
-                                                   READ_TIMEOUT, 10)))
+                           proxies=proxies,
+                           timeout=(_int_cfg(cfg, "connect_timeout_s",
+                                             CONNECT_TIMEOUT, 5),
+                                    _int_cfg(cfg, "read_timeout_s",
+                                             READ_TIMEOUT, 10)))
+        except rq.exceptions.ConnectionError as e:
+            # 注意顺序：ConnectTimeout 同时是 Timeout 与 ConnectionError
+            # 的子类，先按连接类处理才能触发直连降级（代理黑洞场景）。
+            if step < len(_PLAN) - 1 and not stop_event.is_set():
+                step += 1
+                time.sleep(RETRY_BACKOFF_SECONDS)
+                continue
+            hint = ("（绕过代理直连也失败：检查网络，或代理软件是否"
+                    "拦了该站点）" if proxies is not None else "")
+            raise ChatError("连不上服务器：%s%s"
+                            % (e.__str__() or "网络错误", hint))
         except rq.exceptions.Timeout:
-            if can_retry and not stop_event.is_set():
-                attempt += 1
+            # 读超时/纯超时：服务端慢故障，换直连帮助不大，同方案重试一次。
+            if not retried_same and not stop_event.is_set():
+                retried_same = True
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
             raise ChatError("连接超时了，检查一下网络或 API 地址")
-        except rq.exceptions.ConnectionError as e:
-            if can_retry and not stop_event.is_set():
-                attempt += 1
-                time.sleep(RETRY_BACKOFF_SECONDS)
-                continue
-            raise ChatError("连不上服务器：%s" % (e.__str__() or "网络错误"))
         except rq.exceptions.RequestException as e:
             raise ChatError("网络异常：%s" % e)
 
@@ -310,16 +352,16 @@ def _stream_round(payload, stop_event):
                 # 4xx 是鉴权/额度/参数问题，重试也不会好——例外：HTTP 400
                 # 且错误文本点名了可选参数（本地/第三方网关不认识
                 # reasoning_effort/tools 等）→ 剔除该键重发（方案八）。
-                if (resp.status_code >= 500 and can_retry
+                if (resp.status_code >= 500 and not retried_same
                         and not stop_event.is_set()):
-                    attempt += 1
+                    retried_same = True
                     time.sleep(RETRY_BACKOFF_SECONDS)
                     continue
                 try:
                     text = resp.text
                 except Exception:
                     text = ""
-                if resp.status_code == 400 and can_retry:
+                if resp.status_code == 400 and not retried_same:
                     dropped = None
                     for key in _OPTIONAL_BODY_KEYS:
                         if key in body and key in text:
@@ -328,8 +370,8 @@ def _stream_round(payload, stop_event):
                     if dropped is not None:
                         body = {k: v for k, v in body.items()
                                 if k != dropped}
-                        attempt += 1
-                        continue      # 剔除该键后重发（用掉唯一一次重试）
+                        retried_same = True
+                        continue      # 剔除该键后重发（用掉同方案重试）
                 raise ChatError(error_message(resp, resp.status_code, text))
 
             buf = b""

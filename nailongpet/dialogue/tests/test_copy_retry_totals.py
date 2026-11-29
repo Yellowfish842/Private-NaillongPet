@@ -324,6 +324,42 @@ class StreamRetryTests(unittest.TestCase):
         texts = [e["text"] for e in events if e.get("text")]
         self.assertEqual(texts, ["hi"])
 
+    def test_connection_error_falls_back_to_direct(self):
+        """系统代理掐断连接（SSL EOF 等）：默认方案失败两次后第三拍
+        强制绕过代理直连成功（macOS 系统代理 × 校园网 API 的实际故障）。"""
+        calls = []
+
+        def post(*a, **k):
+            calls.append(k.get("proxies"))
+            if len(calls) <= 2:
+                raise self.ac.requests.exceptions.ConnectionError(
+                    "SSL: UNEXPECTED_EOF_WHILE_READING")
+            return self.FakeResp(200, [self._sse("直连成功"),
+                                       b"data: [DONE]\n\n"])
+
+        events = self._run(post)
+        self.assertEqual(len(calls), 3)
+        # 前两拍跟随系统/环境代理（proxies=None），第三拍强制直连
+        self.assertIsNone(calls[0])
+        self.assertIsNone(calls[1])
+        self.assertEqual(calls[2], {"http": None, "https": None})
+        texts = [e["text"] for e in events if e.get("text")]
+        self.assertEqual(texts, ["直连成功"])
+
+    def test_direct_fallback_exhausted_raises_with_hint(self):
+        """直连兜底也失败：报错带排查提示（代理/网络）。"""
+        calls = {"n": 0}
+
+        def post(*a, **k):
+            calls["n"] += 1
+            raise self.ac.requests.exceptions.ConnectionError("refused")
+
+        with self.assertRaises(self.ac.ChatError) as ctx:
+            self._run(post)
+        self.assertEqual(calls["n"], 3)          # 默认×2 + 直连×1
+        self.assertIn("连不上服务器", str(ctx.exception))
+        self.assertIn("直连", str(ctx.exception))
+
     def test_timeout_retries_once(self):
         calls = {"n": 0}
 

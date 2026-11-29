@@ -11,7 +11,7 @@ web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
 """
 import re
 
-from .http import ChatError, _rq
+from .http import ChatError, _rq, request_with_fallback
 
 
 def _facade_attr(name):
@@ -101,7 +101,8 @@ def _post_json(url, headers, body, timeout=(8, 15), service="搜索服务"):
     if rq is None:
         raise ChatError("缺少 requests 库，无法联网搜索")
     try:
-        resp = rq.post(url, headers=headers, json=body, timeout=timeout)
+        resp = request_with_fallback(rq, "post", url, headers=headers,
+                                     json=body, timeout=timeout)
     except rq.exceptions.RequestException as e:
         raise ChatError("%s请求失败：%s" % (service, e))
     if resp.status_code != 200:
@@ -381,8 +382,8 @@ def _bing_fetch(query, max_results):
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
     try:
-        resp = rq.get(
-            "https://cn.bing.com/search",
+        resp = request_with_fallback(
+            rq, "get", "https://cn.bing.com/search",
             params={"q": query, "setlang": "zh-hans"},
             headers=headers,
             timeout=(8, 15),
@@ -527,7 +528,8 @@ def _fetch_page_text(url, max_chars=3000):
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
     try:
-        resp = rq.get(url, headers=headers, timeout=(5, 10))
+        resp = request_with_fallback(rq, "get", url, headers=headers,
+                                     timeout=(5, 10))
     except rq.exceptions.RequestException as e:
         raise ChatError("网页打开失败：%s" % e)
     if resp.status_code != 200:

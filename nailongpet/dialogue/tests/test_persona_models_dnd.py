@@ -296,6 +296,23 @@ class ListModelsTests(unittest.TestCase):
             ac.list_models({"api_base": "https://api.x.com",
                             "api_key": "sk-1"})
 
+    def test_list_models_connection_error_direct_fallback(self):
+        """连接类失败（代理掐断）：自动绕过代理直连重取模型列表。"""
+        seen = []
+
+        def fake_get(url, headers=None, timeout=None, **kw):
+            seen.append(kw.get("proxies"))
+            if len(seen) == 1:
+                raise _ConnErr("SSL: UNEXPECTED_EOF_WHILE_READING")
+            return _FakeResp(200, {"data": [{"id": "m"}]})
+
+        self._patch(fake_get)
+        models = ac.list_models({"api_base": "https://api.x.com",
+                                 "api_key": "sk-1"})
+        self.assertEqual(models, ["m"])
+        self.assertIsNone(seen[0])               # 首拍跟随系统代理
+        self.assertEqual(seen[1], {"http": None, "https": None})
+
     def test_list_models_empty_result_raises(self):
         self._patch(lambda url, headers=None, timeout=None:
                     _FakeResp(200, {"data": []}))
