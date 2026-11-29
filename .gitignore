@@ -29,3 +29,6 @@ desktop-pet-site/.tmp/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ---- AI 本地记忆（WorkBuddy 项目记忆，不进版本库）----
+.workbuddy/
