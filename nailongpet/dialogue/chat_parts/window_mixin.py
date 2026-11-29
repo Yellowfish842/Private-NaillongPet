@@ -208,6 +208,18 @@ class WindowChromeMixin(object):
 
 
     # ================= 打开 =================
+    def _show_caps_notice(self, msg):
+        """CapsLock 兜底通知：状态栏显示，4 秒后自动清空。"""
+        self._set_status(msg)
+
+        def _clear():
+            try:
+                self._set_status("")
+            except RuntimeError:
+                pass   # 窗口已销毁
+        from PyQt5.QtCore import QTimer
+        QTimer.singleShot(4000, _clear)
+
     def show_chat(self):
         """打开窗口。配置刚被改过（比如刚登录）时重新加载。"""
         was_logged = bool(self._cfg.get("api_key"))
@@ -220,6 +232,12 @@ class WindowChromeMixin(object):
             self._set_status("")
         else:
             self._set_status("未登录：点「大脑设置」填 API Key 就能聊啦")
+        # CapsLock 兜底模块的通知走本窗口状态栏（幂等注册）
+        try:
+            from ..capslock_fallback import set_notice_callback
+            set_notice_callback(self._show_caps_notice)
+        except Exception:
+            pass
         self.show()
         self.raise_()
         self.activateWindow()

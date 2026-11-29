@@ -161,30 +161,56 @@ def _toggle_source():
 
 
 def _clear_caps_lock():
-    """尝试清除硬件大写锁定位（gate 失效时 caps 常卡住）。失败静默。"""
+    """尝试清除硬件大写锁定位（gate 失效时 caps 常卡住）。
+
+    macOS 26 已移除 CGEventSourceSetFlagsState（dlsym 找不到），合成
+    CapsLock 按键也会被系统过滤——应用层无法直接复位硬件大写。
+    因此这里只做尽力而为的尝试，失败时静默放弃（由 UI 提示用户
+    再短按一次 CapsLock 手动关闭大写）。
+    """
     try:
         import ctypes
         cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/"
                          "Versions/A/CoreGraphics")
-        cg.CGEventSourceGetFlagsState.restype = ctypes.c_ulonglong
-        cg.CGEventSourceGetFlagsState.argtypes = [ctypes.c_int]
-        cg.CGEventSourceSetFlagsState.restype = None
-        cg.CGEventSourceSetFlagsState.argtypes = [ctypes.c_int,
-                                                  ctypes.c_ulonglong]
+        try:
+            set_flags = cg.CGEventSourceSetFlagsState
+        except AttributeError:
+            _log("clear caps: API removed by macOS, skip (user will "
+                 "short-press CapsLock to clear)")
+            return False
+        set_flags.restype = None
+        set_flags.argtypes = [ctypes.c_int, ctypes.c_ulonglong]
+        cg.CGEventSourceFlagsState.restype = ctypes.c_ulonglong
+        cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int]
         COMBINED = 0   # kCGEventSourceStateCombinedSessionState
         ALPHA_SHIFT = 1 << 16   # kCGEventFlagMaskAlphaShift
-        flags = cg.CGEventSourceGetFlagsState(COMBINED)
+        flags = cg.CGEventSourceFlagsState(COMBINED)
         if flags & ALPHA_SHIFT:
-            cg.CGEventSourceSetFlagsState(COMBINED,
-                                          flags & ~ALPHA_SHIFT)
+            set_flags(COMBINED, flags & ~ALPHA_SHIFT)
             _log("caps lock bit cleared (was set)")
+        return True
     except Exception as exc:
         _log("clear caps error: %r" % exc)
+        return False
 
 
 # ---------------- Qt 监听 ----------------
 
-_EDIT_TYPES = ()   # 延迟填充（避免顶层导入 Qt）
+_notice_cb = None   # 由 UI 层注册（如聊天窗口状态栏）
+
+
+def set_notice_callback(cb):
+    """注册兜底动作的 UI 提示回调：cb(message)（在 Qt 主线程被调用）。"""
+    global _notice_cb
+    _notice_cb = cb
+
+
+def _notify(msg):
+    try:
+        if _notice_cb is not None:
+            _notice_cb(msg)
+    except Exception:
+        pass
 
 
 def _is_edit_focus():
@@ -202,6 +228,7 @@ def _verify_after_release():
     """Release 后 ~400ms 调用：输入源没变 = 系统 gate 失效 → 主动补切。"""
     try:
         st = _state
+        st["verify_pending"] = False
         st["last_verify"] = time.monotonic()
         press_src = st.get("press_src")
         now_src = current_source_id()
@@ -219,6 +246,10 @@ def _verify_after_release():
              % (press_src, held * 1000))
         if _toggle_source() is not None:
             _clear_caps_lock()
+            _notify("输入法已自动切换 ✓（系统切换偶发失效已兜底）；"
+                    "若打字仍是大写，请再短按一次 CapsLock 关闭大写锁定")
+        else:
+            _notify("未能自动切换输入法，请手动点击菜单栏输入法图标切换")
     except Exception as exc:
         _log("verify error: %r" % exc)
 
@@ -243,9 +274,16 @@ def install_fallback(app):
                             return False   # 长按连发：不干预
                         now = time.monotonic()
                         if et == QEvent.KeyPress:
+                            # 新按键序列：重置一次性处理标志
+                            _state["handled"] = False
                             _state["press_at"] = now
                             _state["press_src"] = current_source_id()
                         else:   # KeyRelease
+                            # 实测一次物理按键会产生多个 Release 事件
+                            # （held 逐次 +1ms 的重复日志）：只处理第一个
+                            if _state.get("handled"):
+                                return False
+                            _state["handled"] = True
                             held = (now - _state["press_at"]
                                     if _state["press_at"] else 0)
                             if held > 0.5:
@@ -253,15 +291,14 @@ def install_fallback(app):
                                 _log("long press (%.0fms): skip"
                                      % (held * 1000))
                             elif _is_edit_focus():
-                                delay = 400
                                 since_verify = (now - _state["last_verify"]
                                                 if _state["last_verify"]
                                                 else 999)
                                 if since_verify < 0.7:
                                     _log("debounce: skip rapid repeat")
                                 else:
-                                    QTimer.singleShot(delay,
-                                                      _verify_after_release)
+                                    QTimer.singleShot(
+                                        400, _verify_after_release)
                     except Exception as exc:
                         _log("spy error: %r" % exc)
                 return False
