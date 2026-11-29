@@ -159,6 +159,11 @@ DEFAULT_CONFIG = {
     # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
     "connect_timeout_s": 15,  # 建连超时（秒）
     "read_timeout_s": 60,     # 读超时（秒）；本地模型建议 300
+    # ---- 用户头像（2026-11-29）：路径 + 新用户初始化确认标记 ----
+    # 必须留在 DEFAULT_CONFIG 里：load_config 只带回默认键 + 迁移标记，
+    # 不在表里的自定义键会被读回过滤掉（曾导致每次启动都重弹选头像）。
+    "user_avatar": "",         # 当前头像文件路径（空 = 未设置）
+    "user_profile_ready": False,  # True = 新用户初始化已完成，不再自动弹窗
 }
 
 # 认真模式行为守则（跟人设解耦：语气专业，不卖萌、不零食梗）
