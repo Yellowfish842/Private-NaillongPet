@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from .http import ChatError
+from .websearch import LAST_PAGE_IMAGES   # _fetch_page_text 顺手提取的配图直链
 
 
 def _facade_attr(name):
@@ -84,25 +85,36 @@ def _tool_web_search(args, config):
 def _tool_read_webpage(args, config):
     """read_webpage 执行体：抓全文 → 落盘 → 回复里带头部 + 续读提示。
 
-    返回给模型看的文本；None = 参数无效。
+    返回给模型看的文本；None = 参数无效。页面里的配图直链（og:image /
+    正文 <img>，由 _fetch_page_text 顺手提取进 LAST_PAGE_IMAGES）一并
+    附在结果末尾——模型据此可用 ![描述](直链) 把图片嵌进回答，
+    程序会下载并在气泡里显示（用户要求 2026-11-29）。
     """
     url = str(args.get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
         return None
+    LAST_PAGE_IMAGES[:] = []           # 先清空，防上次抓页残留混入
     try:
         text = _facade_attr("_fetch_page_text")(url, max_chars=None)
     except (ChatError, Exception) as e:
+        LAST_PAGE_IMAGES[:] = []
         return ("网页读取失败（%s）。可以依据搜索摘要回答，"
                 "或换一个结果链接再试。" % e)
+    page_imgs = [u for u in LAST_PAGE_IMAGES if u != url][:3]
+    LAST_PAGE_IMAGES[:] = []
+    img_note = ""
+    if page_imgs:
+        img_note = ("\n（页面配图直链，若与回答相关可用 ![描述](链接) 嵌入"
+                    "回答展示给用户：%s）" % " ".join(page_imgs))
     spill_path, total = _spill_save(text)
     if spill_path is None:          # 全文不长：直接给全文（旧行为）
-        return "【网页内容 %s】\n%s" % (url, text)
+        return "【网页内容 %s】\n%s%s" % (url, text, img_note)
     head = text[:SPILL_MAX_CHARS]
     hint = ("（本页全文共约 %d 字，上面只是开头部分。要看后续内容，"
             "调用 read_spill 工具读取：path=%s，offset=%d；"
             "每次读完它会给新的 offset。）" % (total, spill_path,
                                              SPILL_MAX_CHARS))
-    return "【网页内容 %s】\n%s\n\n%s" % (url, head, hint)
+    return "【网页内容 %s】\n%s\n\n%s%s" % (url, head, hint, img_note)
 
 
 def _tool_read_spill(args, config):
@@ -403,15 +415,21 @@ def strip_answer_links(text):
                              or len(l.strip()) <= 40 for l in after):
                 lines = lines[:i]
             break
-    # 2) 末尾散落的纯链接行 + 尾部空行
+    # 2) 末尾散落的纯链接行 + 尾部空行（![描述](直链) 图片行是正文，
+    #    保留——图片会被下载并内嵌显示，不能当引用清单删掉）
     while lines and (not lines[-1].strip()
                      or _URL_LINE_RE.match(lines[-1].strip())
-                     or _MD_LINK_LINE_RE.match(lines[-1].strip())):
+                     or (_MD_LINK_LINE_RE.match(lines[-1].strip())
+                         and not lines[-1].strip().startswith("!["))
+                     ):
         lines.pop()
     text = "\n".join(lines)
     # 3) 内联 Markdown 链接只留文字；纯数字标签是引用编号，保留方括号
-    #    （[2](url) → [2]，与下方链接区的编号对应）
+    #    （[2](url) → [2]，与下方链接区的编号对应）。
+    #    图片 markdown ![alt](url) 原样保留（会被下载呈现，非引用清单）
     def _md_link_sub(m):
+        if m.group(0).startswith("!"):
+            return m.group(0)
         label = (m.group(1) or "").strip()
         if re.fullmatch(r"\d{1,2}", label):
             return "[%s]" % label

@@ -7,6 +7,7 @@ Qt 富文本支持的子集即可：表格/代码块/行内代码/标题/列表/
 chat_window 通过 `from .markdown_render import _md_html, ...` 保持原有
 调用点与 `cw._md_html` 式测试引用不变。
 """
+import re
 import unicodedata
 
 
@@ -17,6 +18,72 @@ import unicodedata
 def _esc_html(s):
     return (s.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;"))
+
+
+# ================= 网络图片语法 ![描述](https://…/x.png) =================
+# 模型在回答里嵌入图片直链（主要来自工具结果给出的配图链接）；
+# 渲染层把已下载到本地缓存的直链渲染成 <img>，未下载的先显示
+# 占位链接（点击用系统浏览器看原图），后台下载完成后整泡重画替换。
+# 下载与缓存逻辑在 ai_parts/imgfetch.py，本模块只负责「文本 → HTML」。
+_IMG_MD_RE = re.compile(r"!\[([^\]\n]*)\]\((https?://[^)\s]+)\)")
+_IMG_TOKEN_RE = re.compile("\x01IMG(\\d+)\x01")
+
+
+def extract_image_urls(text, cap=None):
+    """提取 ![描述](url) 里的图片直链：去重保序，只留 http(s)。
+
+    cap 限制返回条数（默认不限，下载侧另有 MAX_IMAGES_PER_REPLY 上限）。
+    URL 尾部粘连的句读标点剥掉（模型常把直链写在句号前）。
+    """
+    seen, out = set(), []
+    for m in _IMG_MD_RE.finditer(text or ""):
+        u = m.group(2).rstrip(".,;、。！？!?")
+        if u.startswith(("http://", "https://")) and u not in seen:
+            seen.add(u)
+            out.append(u)
+            if cap is not None and len(out) >= cap:
+                break
+    return out
+
+
+class _ImgTokens:
+    """图片 markdown ↔ 占位 token 的双向转换（保护 URL 过渲染管线）。
+
+    tokenize 把 ![alt](url) 换成 \\x01IMGk\\x01——纯占位字符不会被
+    转义/加粗/链接等 Markdown 规则破坏；restore 用于代码块（代码里
+    要还原成原始写法）；substitute 在最终 HTML 上把 token 换成
+    <img>（有本地缓存）或占位链接（未下载）。
+    """
+
+    def __init__(self):
+        self.items = []          # [(alt, url), ...]
+
+    def tokenize(self, text):
+        def _sub(m):
+            token = "\x01IMG%d\x01" % len(self.items)
+            self.items.append((m.group(1), m.group(2)))
+            return token
+        return _IMG_MD_RE.sub(_sub, text or "")
+
+    def restore(self, text):
+        def _sub(m):
+            alt, url = self.items[int(m.group(1))]
+            return "![%s](%s)" % (alt, url)
+        return _IMG_TOKEN_RE.sub(_sub, text or "")
+
+    def substitute(self, html, images=None):
+        if not self.items:
+            return html
+        def _sub(m):
+            alt, url = self.items[int(m.group(1))]
+            local = (images or {}).get(url)
+            if local:
+                return '<img src="%s">' % _esc_html(str(local))
+            label = alt.strip() or "图片"
+            return ('<a href="%s" style="color:#a16207;">'
+                    '\N{FRAME WITH PICTURE} %s（查看原图）</a>'
+                    % (_esc_html(url), _esc_html(label)))
+        return _IMG_TOKEN_RE.sub(_sub, html)
 
 
 def _display_width(s):
@@ -355,16 +422,23 @@ def _table_html(header, rows, aligns=None):
 _LIST_RE = None   # 惰性编译（chat_window 不在 import 期做重活）
 
 
-def _md_html(text, code_key=None, code_sink=None):
+def _md_html(text, code_key=None, code_sink=None, images=None):
     """把助手回复的 Markdown 渲染成 Qt 可显示的 HTML 片段。
 
     code_key/code_sink：提供时每个围栏代码块登记进 sink，并在语言标签行
     生成 `copy:<key>:<idx>` 复制链接（sink[idx] = 代码文本）。
+    images：{图片直链: 本地缓存路径}——映射里命中的 ![alt](url) 渲染成
+    <img>（src=本地路径），未命中的渲染成占位链接（点击看原图）。
     """
     import re
     global _LIST_RE
     if _LIST_RE is None:
         _LIST_RE = re.compile(r"^\s*([-*+]|\d+[.、)])\s+(.*)$")
+
+    # 图片 markdown 先换成占位 token（防 URL 被转义/加粗/链接规则破坏）；
+    # 代码块渲染时还原原始写法（代码里复制的应是原文）。
+    img_tok = _ImgTokens()
+    text = img_tok.tokenize(text)
 
     lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     # 将独立行的多行展示公式合并，避免 Markdown 按行拆开公式。
@@ -423,6 +497,7 @@ def _md_html(text, code_key=None, code_sink=None):
                 i += 1
             i += 1                       # 跳过收尾 ```（流式没收到时也兜住）
             code_text = "\n".join(code)
+            code_text = img_tok.restore(code_text)   # 代码块里还原原始写法
             copy_link = ""
             if code_sink is not None:
                 idx = len(code_sink)
@@ -519,5 +594,6 @@ def _md_html(text, code_key=None, code_sink=None):
             i += 1
         out.append("<div>%s</div>" % "<br>".join(para))
 
-    return "".join(out) or "<br>"
+    html = "".join(out) or "<br>"
+    return img_tok.substitute(html, images)
 

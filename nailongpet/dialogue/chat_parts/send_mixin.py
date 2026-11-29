@@ -1,5 +1,7 @@
 """发送与流式请求生命周期 mixin：send/stop/重试/收尾。"""
 
+from PyQt5.QtCore import QTimer
+
 try:
     from .. import ai_config
     from ..ai_client import (ChatClient, build_image_content, ChatError,
@@ -7,7 +9,8 @@ try:
     from ..compaction import build_model_history
     from ..file_extract import extract_text
     from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
-                         _sessions_save, _usage_to_tokens)
+                         _sessions_save, _usage_to_tokens,
+                         _generated_files_meta)
 except ImportError:
     import ai_config
     from ai_client import (ChatClient, build_image_content, ChatError,
@@ -16,7 +19,7 @@ except ImportError:
     from file_extract import extract_text
     from chat_parts.common import (THINKING_TEXT, _flatten_for_model,
                                    _history_save, _sessions_save,
-                                   _usage_to_tokens)
+                                   _usage_to_tokens, _generated_files_meta)
 
 
 class SendStreamMixin(object):
@@ -278,7 +281,8 @@ class SendStreamMixin(object):
         # 认真模式：模型有时会在回答末尾自写「参考资料/来源」网址清单，
         # 与程序附在气泡下方的来源链接区重复且编号对不上（用户观感：
         # 两处网址互相矛盾）。这里把链接类内容从正文里清掉，只保留下方
-        # 链接区作为唯一来源展示（strip 幂等，正文语义不动）。
+        # 链接区作为唯一来源展示（strip 幂等，正文语义与 ![图片](直链)
+        # 原样保留——图片随后会被下载并内嵌显示）。
         if self._cfg.get("serious_mode"):
             cleaned = strip_answer_links(self._full_reply)
             if cleaned.strip():
@@ -295,6 +299,11 @@ class SendStreamMixin(object):
                 getattr(self._client, "sources", []) or [])
         else:
             sources = []
+        # run_python 产物文件（附件卡片展示，点击打开）
+        files_meta = []
+        if self._client is not None:
+            files_meta = _generated_files_meta(
+                getattr(self._client, "output_files", None) or [])
         # 思考模型的思考过程全文（气泡上方灰色块 + 历史留存）
         reasoning = str(getattr(self._client, "reasoning_text", "") or "") \
             if self._client is not None else ""
@@ -305,7 +314,7 @@ class SendStreamMixin(object):
             elapsed = max(0.0, _time.time() - self._stream_started_at)
         self._replace_pending_bubble(self._full_reply, tokens=tokens,
                                      sources=sources, reasoning=reasoning,
-                                     elapsed=elapsed)
+                                     elapsed=elapsed, files=files_meta)
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
         if elapsed is not None:
@@ -316,6 +325,8 @@ class SendStreamMixin(object):
             entry["sources"] = sources
         if reasoning:
             entry["reasoning"] = reasoning   # 重开会话仍可见思考过程
+        if files_meta:
+            entry["files"] = files_meta      # 重开会话附件卡片仍在（可打开）
         self._history.append(entry)
         self._trim_history()
         self._sync_reply_history_indices()
@@ -327,6 +338,62 @@ class SendStreamMixin(object):
         self._ensure_persona_label()
         self._update_token_total()
         self._reset_send_button()
+        # 回答里的 ![描述](图片直链)：未缓存的丢给后台线程下载，
+        # 每张就绪合批重画气泡（已缓存的上面 _replace_pending_bubble
+        # 重画时已直接内嵌显示）。
+        self._maybe_fetch_reply_images(self._full_reply)
+
+    def _maybe_fetch_reply_images(self, text):
+        """回复完成后：把正文里未缓存的图片直链丢给后台线程下载。
+
+        已缓存的在 _bubble_html 里已直接渲染成 <img>；未缓存的显示
+        「查看原图」占位链接，每张下载成功合批重画气泡替换为真图。
+        """
+        try:
+            from ..ai_parts.imgfetch import (cached_image_path,
+                                             extract_image_urls)
+            from .img_worker import ImageFetchWorker
+        except ImportError:
+            from ai_parts.imgfetch import (cached_image_path,
+                                           extract_image_urls)
+            from img_worker import ImageFetchWorker
+        urls = [u for u in extract_image_urls(text)
+                if not cached_image_path(u)]
+        if not urls:
+            return
+        worker = ImageFetchWorker(urls, self)
+        self._img_workers = getattr(self, "_img_workers", [])
+        self._img_workers.append(worker)   # 持引用防 GC；关闭窗口时统一收
+        worker.sig_one.connect(lambda url, path: self._on_reply_image_ready())
+        worker.sig_done_all.connect(
+            lambda ok: self._on_reply_images_done(worker))
+        worker.start()
+
+    def _on_reply_image_ready(self):
+        """第一张图就绪即安排重画；200ms 内陆续就绪的合并成一次整页重画。"""
+        if getattr(self, "_img_redraw_pending", False):
+            return
+        self._img_redraw_pending = True
+        QTimer.singleShot(200, self._redraw_for_images)
+
+    def _redraw_for_images(self):
+        """图片就绪后的整页重画（保持滚动位置；流式中不动——完成气泡
+        由 _replace_pending_bubble 管辖）。"""
+        self._img_redraw_pending = False
+        if self._stream_start is not None:
+            return
+        sb = self._view.verticalScrollBar()
+        old, at_bottom = sb.value(), sb.value() >= sb.maximum() - 12
+        self._render_native_history()
+        sb.setValue(sb.maximum() if at_bottom else old)
+
+    def _on_reply_images_done(self, worker):
+        self._img_workers = getattr(self, "_img_workers", [])
+        try:
+            self._img_workers.remove(worker)
+        except ValueError:
+            pass
+        worker.deleteLater()
 
     def _reset_send_button(self):
         self._btn_send.setText("发送")

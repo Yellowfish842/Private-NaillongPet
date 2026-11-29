@@ -88,6 +88,37 @@ def _history_load():
     return []
 
 
+def _generated_files_meta(paths):
+    """run_python 产物路径列表 → 气泡附件卡片 meta（复用 describe_file）。
+
+    已不存在的文件直接丢弃（缓存目录可能被系统清理）；meta 里带
+    path/name/kind/icon/size，_attachment_chip_html 与历史重建共用。
+    """
+    out = []
+    for p in (paths or [])[:9]:
+        path = str(p or "")
+        if not path or not Path(path).is_file():
+            continue
+        try:
+            meta = dict(describe_file(path))
+        except Exception:
+            meta = {}
+        meta.setdefault("path", path)
+        meta.setdefault("name", Path(path).name)
+        meta.setdefault("kind", Path(path).suffix.lstrip(".") or "file")
+        meta.setdefault("icon", "📄")
+        if not meta.get("size"):
+            try:
+                n = Path(path).stat().st_size
+                meta["size"] = ("%.1f MB" % (n / 1048576) if n >= 1048576
+                                else "%.1f KB" % (n / 1024) if n >= 1024
+                                else "%d B" % n)
+            except OSError:
+                pass
+        out.append(meta)
+    return out
+
+
 def _plain_messages(messages):
     """压平成落盘/存档用列表：role/content 必留，assistant 消息保留
     tokens/sources/reasoning（重开会话引用仍可点、思考过程仍可见）。"""
@@ -109,6 +140,11 @@ def _plain_messages(messages):
                 entry["reasoning"] = str(m["reasoning"])
             if isinstance(m.get("elapsed"), (int, float)):
                 entry["elapsed"] = float(m["elapsed"])
+            # run_python 产物文件（只存路径元信息，体积小；重开会话
+            # 卡片仍可点开——产物目录由桌宠自己管理，7 天 TTL）
+            if isinstance(m.get("files"), list) and m["files"]:
+                entry["files"] = [dict(f) for f in m["files"]
+                                  if isinstance(f, dict)]
         plain.append(entry)
     return plain
 

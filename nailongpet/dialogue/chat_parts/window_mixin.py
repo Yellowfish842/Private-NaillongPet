@@ -285,6 +285,14 @@ class WindowChromeMixin(object):
                 self._remove_pending_bubble()
                 self._reset_send_button()
         self._reset_stream_pending()
+        # 图片下载线程：窗口销毁前停干净（QThread 对象被销毁时还在跑会崩）
+        for w in list(getattr(self, "_img_workers", []) or []):
+            try:
+                w.stop()
+                w.wait(2000)
+            except RuntimeError:
+                pass
+        self._img_workers = []
         if not self._cleanup_client():
             e.ignore()
             self._set_status("上一条请求仍在停止，请稍后关闭")

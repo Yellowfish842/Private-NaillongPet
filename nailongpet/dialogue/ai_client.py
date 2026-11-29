@@ -72,6 +72,7 @@ try:
         is_complex_question, is_self_check_ok,
         strip_out_of_range_citations,
     )
+    from .ai_parts.local_tools import parse_generated_files
 except ImportError:  # 被当成普通脚本运行
     from ai_parts.http import (
         MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
@@ -99,6 +100,7 @@ except ImportError:  # 被当成普通脚本运行
         is_complex_question, is_self_check_ok,
         strip_out_of_range_citations,
     )
+    from ai_parts.local_tools import parse_generated_files
 
 def _plain_text(user_text):
     """从 user content（纯文本或 vision 数组）里取出纯文本部分。"""
@@ -168,6 +170,7 @@ class ChatClient(QThread):
         self.usage = None               # 全部轮次合计的 token 用量（可能为 None）
         self.sources = []               # 本次检索到的全部来源（原始收集，去重）
         self.used_sources = None        # 精选后的来源（run() 末尾计算；None=未跑完）
+        self.output_files = []          # run_python 产物文件路径（附件卡片展示）
         self.read_urls = set()          # read_webpage 实际打开读过的链接
         self.reasoning_text = ""        # 本次回复累计的思考过程全文
         self.tool_materials = []        # 全部工具返回原文（诊断用）
@@ -224,6 +227,13 @@ class ChatClient(QThread):
             self.tool_materials.append(result)
             if name in WEB_TOOL_NAMES:
                 self.web_material_text += "\n\n" + result
+        # run_python 产物文件：【已生成的文件】段里的路径收进
+        # output_files，UI 据此渲染可点击打开的附件卡片
+        if spec.get("collect_files") and isinstance(result, str):
+            for fp in parse_generated_files(result):
+                if fp not in self.output_files and \
+                        len(self.output_files) < 10:
+                    self.output_files.append(fp)
         if spec.get("collect_sources"):
             # 全局续号：多轮搜索的序号连续（不每轮从 1 重来），模型
             # 据此写的 [n] 引用才能与 self.sources 的序号一一对应

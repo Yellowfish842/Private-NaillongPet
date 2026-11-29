@@ -9,6 +9,8 @@ web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
 全部被剔除 = 没搜到（返回空串），不再把垃圾结果喂给模型或展示为
 引用来源（修复「苍南天气」搜出一堆苍南百科的 bug）。
 """
+import re
+
 from .http import ChatError, _rq
 
 
@@ -459,16 +461,65 @@ def _html_to_text(html):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# ---------------- 页面配图直链（网络图片呈现，2026-11-29） ----------------
+# read_webpage 抓正文时顺手把页面配图（og:image 优先，其次正文 <img>）
+# 提取出来；_tool_read_webpage 把直链附在工具结果末尾，模型可用
+# ![描述](直链) 嵌进回答，程序下载后在气泡里显示。列表原地更新
+# （LAST_PAGE_IMAGES[:] = ...）：tools.py 持有的是同一 list 对象引用。
+LAST_PAGE_IMAGES = []
+
+_IMG_SRC_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.I)
+_OG_IMAGE_RES = (
+    re.compile(r"<meta[^>]+property=[\"']og:image[\"'][^>]+"
+               r"content=[\"']([^\"']+)[\"']", re.I),
+    re.compile(r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+"
+               r"property=[\"']og:image[\"']", re.I),
+)
+# 跳过内联数据与图标类小图（svg/ico 多为 logo，嵌进回答意义不大）
+_IMG_SRC_SKIP = ("data:", "javascript:")
+
+
+def _page_images(html, base_url, cap=3):
+    """从 HTML 里提取配图直链（og:image 优先，其余取正文前几张）。
+
+    相对路径经 urljoin 绝对化；只留 http(s) 直链。尽力而为，不抛异常。
+    """
+    from urllib.parse import urljoin
+    urls = []
+    for rx in _OG_IMAGE_RES:
+        m = rx.search(html or "")
+        if m:
+            u = urljoin(base_url, m.group(1).strip())
+            if u not in urls:
+                urls.append(u)
+    for m in _IMG_SRC_RE.finditer(html or ""):
+        if len(urls) >= cap:
+            break
+        raw = m.group(1).strip()
+        if raw.lower().startswith(_IMG_SRC_SKIP):
+            continue
+        low = raw.lower().split("?")[0]
+        if low.endswith((".svg", ".ico")):
+            continue
+        u = urljoin(base_url, raw)
+        if u not in urls:
+            urls.append(u)
+    return [u for u in urls if u.startswith(("http://", "https://"))][:cap]
+
+
 def _fetch_page_text(url, max_chars=3000):
     """抓取网页正文文字（供模型读具体数据：温度/价格/比分等）。
 
     失败抛 ChatError（人话）；成功返回截断后的正文纯文本。
+    顺手把页面配图直链提取进 LAST_PAGE_IMAGES（原地更新），
+    供 read_webpage 工具附给模型（网络图片呈现）。
     """
     rq = _rq()
     if rq is None:
         raise ChatError("缺少 requests 库，无法读取网页")
     if not url.startswith(("http://", "https://")):
         raise ChatError("不是有效的网页链接")
+    LAST_PAGE_IMAGES[:] = []           # 每次抓取前清空（防上次残留）
     headers = {
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -487,6 +538,10 @@ def _fetch_page_text(url, max_chars=3000):
             resp.encoding = resp.apparent_encoding
         except Exception:
             pass
+    try:
+        LAST_PAGE_IMAGES[:] = _page_images(resp.text, url)
+    except Exception:
+        LAST_PAGE_IMAGES[:] = []
     text = _html_to_text(resp.text)
     if not text:
         raise ChatError("这个页面没有可读的正文文字")

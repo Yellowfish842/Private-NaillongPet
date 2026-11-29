@@ -422,20 +422,116 @@ def _tool_calculator(args, config):
 _PY_TIMEOUT_S = 15          # 子进程执行上限（秒）
 _PY_OUTPUT_CHARS = 3000     # 回传给模型的输出上限（字符）
 
+# ---------------- run_python 产物文件收集（2026-11-29） ----------------
+# 子进程 cwd 固定为专用输出目录；执行前后对目录做快照，新出现/变化的
+# 文件即「产物」，作为附件卡片展示给用户（点击用系统程序打开）。
+# 目录由桌宠自己管理：TTL 过期自动清理，重开会话卡片仍可点开。
+_RUN_FILES_CAP = 10            # 一次最多收集几个产物
+_RUN_OUTPUT_TTL_DAYS = 7       # 产物文件保留天数
+
+
+def run_output_dir():
+    """run_python 专用产物目录：config_dir/run_outputs（懒创建+TTL 清理）。"""
+    from .. import ai_config
+    d = ai_config._config_dir() / "run_outputs"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    import time
+    now = time.time()
+    try:
+        for old in d.iterdir():
+            try:
+                if old.is_file() and not old.name.startswith(".") \
+                        and now - old.stat().st_mtime > _RUN_OUTPUT_TTL_DAYS * 86400:
+                    old.unlink()
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return d
+
+
+def _snapshot_dir(d):
+    """目录快照：name → (mtime_ns, size)；隐藏文件不算。"""
+    snap = {}
+    try:
+        for p in d.iterdir():
+            try:
+                if p.is_file() and not p.name.startswith("."):
+                    st = p.stat()
+                    snap[p.name] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return snap
+
+
+def _diff_products(before, after):
+    """执行后新增或内容变化的文件名（按修改时间新→旧）。纯函数。"""
+    names = [n for n, v in after.items() if before.get(n) != v]
+    names.sort(key=lambda n: after[n][0], reverse=True)
+    return names[:_RUN_FILES_CAP]
+
+
+def _human_size(n):
+    if n >= 1048576:
+        return "%.1f MB" % (n / 1048576)
+    if n >= 1024:
+        return "%.1f KB" % (n / 1024)
+    return "%d B" % n
+
+
+def parse_generated_files(result_text):
+    """从 run_python 结果文本解析【已生成的文件】段落里的绝对路径。"""
+    paths, in_section = [], False
+    for line in (result_text or "").splitlines():
+        s = line.strip()
+        if s.startswith("【已生成的文件"):
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if not s:
+            if paths:
+                break                    # 段落结束（收集过内容后再遇空行）
+            continue
+        if s.startswith("- "):
+            item = s[2:]
+            # 剥掉末尾「（大小）」说明（全角/半角括号都兼容）
+            if item.endswith("）") and "（" in item:
+                item = item.rsplit("（", 1)[0].rstrip()
+            elif item.endswith(")") and " (" in item:
+                item = item.rsplit(" (", 1)[0]
+            if item:
+                paths.append(item)
+        else:
+            break
+    return paths
+
 
 def _tool_run_python(args, config):
-    """run_python 执行体：隔离子进程跑代码，回传 stdout/stderr。"""
+    """run_python 执行体：隔离子进程跑代码，回传 stdout/stderr。
+
+    子进程 cwd = 专用输出目录：代码里用相对路径写文件即可（如
+    open('result.csv','w')），执行后目录里新出现/变化的文件作为
+    产物附在结果末尾，UI 渲染成可点击打开的附件卡片。
+    """
     code = str(args.get("code") or "").strip()
     if not code:
         return None
     import subprocess
     import sys
+    out_dir = run_output_dir()
+    before = _snapshot_dir(out_dir)
     try:
         proc = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", "-c", code],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", stdin=subprocess.DEVNULL,
-            timeout=_PY_TIMEOUT_S)
+            timeout=_PY_TIMEOUT_S, cwd=str(out_dir))
     except subprocess.TimeoutExpired:
         return ("代码执行超过 %d 秒被终止。请简化计算，纯算术改用 "
                 "calculator 工具。" % _PY_TIMEOUT_S)
@@ -455,7 +551,21 @@ def _tool_run_python(args, config):
         text = text[:_PY_OUTPUT_CHARS] + "\n…（输出过长已截断）"
     if proc.returncode != 0:
         return "【代码执行出错，exit=%d】\n%s" % (proc.returncode, text)
-    return "【代码执行结果】\n%s" % text
+    result = "【代码执行结果】\n%s" % text
+    # 产物收集：执行成功才认（失败时可能是半成品文件）
+    products = _diff_products(before, _snapshot_dir(out_dir))
+    if products:
+        lines = ["", "", "【已生成的文件（已作为附件展示给用户）】"]
+        for name in products:
+            try:
+                size = (out_dir / name).stat().st_size
+            except OSError:
+                size = 0
+            lines.append("- %s（%s）" % (out_dir / name, _human_size(size)))
+        lines.append("（这些文件用户已经能看到，回答里提一句文件名即可，"
+                     "不要把文件内容整段贴进回答。）")
+        result += "\n".join(lines)
+    return result
 
 
 def _tool_dict_lookup(args, config):
@@ -528,7 +638,15 @@ def _wiki_fetch(lang, title):
         return None
     shown = (data.get("titles") or {}).get("normalized") or title
     page = ((data.get("content_urls") or {}).get("desktop") or {}).get("page") or url
-    return "【百科 · %s】\n%s\n（来源：%s）" % (shown, extract, page)
+    text = "【百科 · %s】\n%s\n（来源：%s）" % (shown, extract, page)
+    # 配图直链（原供图优先，缩略图兜底）：模型可用 ![描述](直链) 把
+    # 图片嵌进回答，程序会下载并在气泡里显示（2026-11-29 网络图片呈现）
+    img = data.get("originalimage") or data.get("thumbnail") or {}
+    img_url = str((img or {}).get("source") or "").strip()
+    if img_url.startswith(("http://", "https://")):
+        text += ("\n（条目配图直链，若与回答相关可用 ![描述](%s) 嵌入"
+                 "回答展示给用户）" % img_url)
+    return text
 
 
 def _tool_wiki_summary(args, config):
@@ -735,8 +853,11 @@ def _local_defs():
                 "description": (
                     "在隔离的 Python 子进程里执行一段代码并返回输出。适合"
                     "calculator 表达不了的精确计算、日期推算、数据/文本"
-                    "处理。代码必须 print() 结果；不要读写大量文件、"
-                    "不要联网、不要执行任何破坏性操作。"
+                    "处理，以及生成文件：代码里把文件写进当前工作目录"
+                    "（如 open('result.csv','w')），执行后新文件会自动"
+                    "作为附件卡片展示给用户（txt/csv/json/html/png 等，"
+                    "依赖库可用时 docx/xlsx 也可以）。代码必须 print() "
+                    "结果；不要联网、不要执行任何破坏性操作。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -895,6 +1016,7 @@ LOCAL_TOOLS = {
         "status": "正在运行 Python 代码…",
         "invalid_msg": "参数无效：run_python 需要 code 代码。",
         "collect_sources": False,
+        "collect_files": True,    # 结果里的【已生成的文件】段收进 output_files
     },
     "dict_lookup": {
         "definition": _DEFS["dict_lookup"],

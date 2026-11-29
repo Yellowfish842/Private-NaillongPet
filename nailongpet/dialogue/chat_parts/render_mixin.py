@@ -12,13 +12,15 @@ from PyQt5.QtGui import QTextCursor, QImage, QTextDocument
 
 try:
     from .. import math_render
-    from ..markdown_render import _esc_html, _md_html, _fit_display_width
+    from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
+                                   extract_image_urls)
     from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
                          _history_save, _history_clear, _new_session_dict,
                          _sessions_save)
 except ImportError:
     import math_render
-    from markdown_render import _esc_html, _md_html, _fit_display_width
+    from markdown_render import (_esc_html, _md_html, _fit_display_width,
+                                 extract_image_urls)
     from chat_parts.common import (HISTORY_LIMIT, THINKING_TEXT,
                                    _flatten_for_model, _history_save,
                                    _history_clear, _new_session_dict,
@@ -30,13 +32,67 @@ class BubbleRenderMixin(object):
     def _esc(self, s):
         return _esc_html(s)
 
-    def _attachment_chip_html(self, path, is_image=False, meta=None):
+    def _reply_image_map(self, text):
+        """回复文本里的图片直链 → 已缓存本地路径（未缓存的给占位链接）。
+
+        顺带把命中的本地图片注册进 QTextDocument 资源（<img src> 才
+        能显示）；缓存文件持久落盘，重开会话重画历史时同样命中。
+        """
+        mapping = {}
+        urls = extract_image_urls(text)
+        if not urls:
+            return mapping
+        try:
+            from ..ai_parts.imgfetch import cached_image_path
+        except ImportError:
+            from ai_parts.imgfetch import cached_image_path
+        for u in urls:
+            p = cached_image_path(u)
+            if p:
+                mapping[u] = Path(p).as_posix()
+        if mapping:
+            self._ensure_image_resources(list(mapping.values()))
+        return mapping
+
+    def _fit_local_imgs(self, html):
+        """给无尺寸的本地 <img> 补 width/height，超宽的等比缩到气泡宽内。
+
+        只处理回复正文里的下载图：头像/公式/附件 chip 的 <img> 自带
+        尺寸（rest 里已有 width=）直接跳过。QTextDocument 对无尺寸
+        图片按原始像素排版，大图会撑破气泡布局——渲染期读一次
+        QImage 尺寸把宽度钳到视图宽度内（与公式图片同一上限）。
+        """
+        import re
+        max_w = self._math_max_width()
+        skip_prefix = ("nailong-avatar", "user-avatar", "math:", "chip:")
+
+        def _sub(m):
+            src, rest = m.group(1), m.group(2)
+            if src.startswith(skip_prefix) or "width=" in rest:
+                return m.group(0)
+            img = QImage(src)
+            if img.isNull():
+                return m.group(0)
+            w, h = img.width(), img.height()
+            if w <= 0 or h <= 0:
+                return m.group(0)
+            if w > max_w:
+                h = max(1, round(h * max_w / w))
+                w = max_w
+            return '<img src="%s"%s width="%d" height="%d">' % (src, rest, w, h)
+
+        return re.sub(r'<img src="([^"]+)"([^>]*)>', _sub, html)
+
+    def _attachment_chip_html(self, path, is_image=False, meta=None,
+                              openable=False):
         """附件 chip：浅灰小胶囊（图标 + 文件名 + 类型），内嵌在消息
         文字流里，视觉宽度基本固定（约三分之一对话区）。
 
         文件名按显示宽度（全角=2 半角=1）截断出固定预算，末尾固定
         带「[类型]」后缀。悬停弹预览：包在 <a href="attach:N"> 里，
         highlighted 信号拿到 href 后查 _attach_hrefs 找到本地路径。
+        openable=True（奶龙的输出文件）：href 直接用 file:// 本地路径，
+        点击用系统默认程序打开（悬停预览对 file: 链接不生效，可接受）。
         QTextBrowser 的 HTML 子集不支持圆角/内边距，用 &nbsp; 撑出
         胶囊感。
         """
@@ -53,9 +109,13 @@ class BubbleRenderMixin(object):
                     % Path(path).as_posix())
         else:
             icon = meta.get("icon") or ("🖼" if is_image else "📄")
-        href = "attach:%d" % self._attach_hrefs_seq
-        self._attach_hrefs[href] = path
-        self._attach_hrefs_seq += 1
+        if openable and path:
+            import urllib.parse
+            href = "file://" + urllib.parse.quote(Path(path).as_posix())
+        else:
+            href = "attach:%d" % self._attach_hrefs_seq
+            self._attach_hrefs[href] = path
+            self._attach_hrefs_seq += 1
         return ('<a href="%s" style="color:#8a5a12; '
                 'background-color:#fdf6e3;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
                 % (href, icon, _esc_html(shown)))
@@ -101,8 +161,13 @@ class BubbleRenderMixin(object):
                            and not pending) else None
         if role == "assistant" and not error and not pending:
             # 助手回复（已完成）：Markdown 渲染（代码块登记供「复制代码」）
+            # 回复里的 ![描述](图片直链)：已缓存的渲染成内嵌 <img>，
+            # 未缓存的显示占位链接（后台下载完成后整泡重画替换）。
+            img_map = self._reply_image_map(text or "")
             shown = self._math_markdown_html(
-                text or "", code_key=message_id, code_sink=code_sink)
+                text or "", code_key=message_id, code_sink=code_sink,
+                images=img_map)
+            shown = self._fit_local_imgs(shown)
             if message_id:
                 self._code_blocks[message_id] = code_sink
         elif role == "assistant" and pending:
@@ -158,14 +223,16 @@ class BubbleRenderMixin(object):
                 shown = block + shown
         if pre:
             shown = "".join(pre) + shown
-        # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流，
-        # 悬停出预览（attach: 链接 + highlighted 信号）。
+        # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流。
+        # 用户自己的附件悬停出预览（attach:）；奶龙的输出文件点击
+        # 直接用系统程序打开（file:，openable=True）。
         chips = []
         for p in (image_paths or []):
             chips.append(self._attachment_chip_html(p, is_image=True))
         for f in (files or []):
             chips.append(self._attachment_chip_html(
-                f.get("path") or "", is_image=False, meta=f))
+                f.get("path") or "", is_image=False, meta=f,
+                openable=(role == "assistant")))
         chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
         # 气泡：奶龙回复=白色卡片容器靠左；我=奶油黄卡片容器靠右
         # （豆包式；表格 align="right" 实证生效 → QTextTableFormat 对齐）。
@@ -376,7 +443,7 @@ class BubbleRenderMixin(object):
         return any(kind != "text" for kind, _ in segments)
 
     def _math_markdown_html(self, text, code_key=None, code_sink=None,
-                            math_images=True):
+                            math_images=True, images=None):
         """已完成助手回复：公式占位 -> Markdown 渲染 -> 占位替换为公式图片。
 
         占位符方案保证公式内容不会被 Markdown 规则（转义/加粗/表格）
@@ -387,10 +454,13 @@ class BubbleRenderMixin(object):
         嵌套事件循环期间增量信号可重入渲染（JS 结果槽 'r0' 被覆盖、
         每次等满超时），曾把 UI 线程压垮（内存暴涨死机）；完成后
         _replace_pending_bubble 走完整渲染，公式此时才变成图片。
+
+        images：{图片直链: 本地路径}，透传给 _md_html（网络图片内嵌）。
         """
         segments = math_render.split_math(text)
         if not self._has_math(segments):
-            return _md_html(text, code_key=code_key, code_sink=code_sink)
+            return _md_html(text, code_key=code_key, code_sink=code_sink,
+                            images=images)
         pieces, table = [], {}
         for idx, (kind, content) in enumerate(segments):
             if kind == "text":
@@ -408,7 +478,7 @@ class BubbleRenderMixin(object):
                              'monospace; font-size:12px; color:#55708f;">%s'
                              '</code>' % _esc_html(raw))
         joined = _md_html("".join(pieces), code_key=code_key,
-                          code_sink=code_sink)
+                          code_sink=code_sink, images=images)
         for ph, html in table.items():
             joined = joined.replace(ph, html)
         return joined
@@ -611,7 +681,8 @@ class BubbleRenderMixin(object):
         self._stream_trailing_cr = False
 
     def _replace_pending_bubble(self, text, error=False, tokens=None,
-                                sources=None, reasoning=None, elapsed=None):
+                                sources=None, reasoning=None, elapsed=None,
+                                files=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
@@ -627,6 +698,8 @@ class BubbleRenderMixin(object):
             self._history_view_messages[idx]["reasoning"] = str(reasoning)
         if elapsed is not None and not error:
             self._history_view_messages[idx]["elapsed"] = elapsed
+        if files and not error:
+            self._history_view_messages[idx]["files"] = list(files)
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -640,7 +713,8 @@ class BubbleRenderMixin(object):
             "assistant", m["text"], error=bool(error),
             message_id=m["id"],
             tokens=m.get("tokens"), sources=m.get("sources"),
-            reasoning=m.get("reasoning"), elapsed=m.get("elapsed")))
+            reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+            files=m.get("files") or []))
         sb.setValue(sb.maximum() if at_bottom else old_value)
 
     def _remove_pending_bubble(self):
