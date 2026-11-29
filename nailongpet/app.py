@@ -211,6 +211,14 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
+    # CapsLock 中英切换兜底：系统 gate 偶发失效（短按变大写、输入源不动）
+    # 时，松开 400ms 后主动补切输入源并复位大写位（仅 macOS，可
+    # NAILONG_CAPS_FALLBACK=0 关闭；详见 capslock_fallback.py）。
+    try:
+        from .dialogue.capslock_fallback import install_fallback
+        install_fallback(app)
+    except Exception:
+        pass
     # 悬停简介：原生 tooltip 触发链，唤起延迟调到 1.5s（上一版方案）
     from .dialogue.ui_kit import NailongTooltipStyle
     app.setStyle(NailongTooltipStyle())
