@@ -48,12 +48,12 @@ class SeriousModeMixin(object):
         on = bool(self._cfg.get("serious_mode"))
         self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
         self._btn_serious.setText("认真中" if on else "认真模式")
-        # 激活态白底蓝字胶囊 → 图标同步换成白色版本
+        # 激活态橙底白字胶囊（奶龙黄主题的点缀橙）→ 图标同步换白色版本
         self._btn_serious.setIcon(icons.icon(
-            "target", "#ffffff" if on else "#2b5bd7", 15))
+            "target", "#ffffff" if on else "#c8860d", 15))
         self._btn_serious.setStyleSheet(
-            "QPushButton{background:#2b5bd7; color:#ffffff;"
-            " border:1px solid #2b5bd7;"
+            "QPushButton{background:#e8862e; color:#ffffff;"
+            " border:1px solid #d97a2b;"
             " border-radius:6px; padding:0 10px; font-weight:600;}"
             if on else "")
 

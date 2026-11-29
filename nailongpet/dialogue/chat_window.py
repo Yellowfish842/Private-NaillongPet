@@ -188,14 +188,14 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         root.setSpacing(0)
         outer.addWidget(right, 1)
 
-        # 标题栏（AI Life OS 风：标题右侧一枚橙色小徽标，呼应网页的胶囊 tag）
+        # 标题栏（奶龙黄主题：标题右侧一枚橙色小徽标，呼应奶龙的胶囊 tag）
         bar = TitleBar("和奶龙聊天")
         tag = QLabel("AI 对话")
         tag.setStyleSheet(
             "QLabel{color:#e8862e; background:#fdf1e2;"
             "border:1px solid #f3d9b6; border-radius:8px;"
             "font-size:10px; font-weight:600; padding:1px 8px;}")
-        tag.setToolTip("奶龙 AI 对话 · 蓝白新装")
+        tag.setToolTip("奶龙 AI 对话 · 奶黄新装")
         bar.layout().insertWidget(2, tag)
         btn_close = QPushButton("✕")
         btn_close.setFixedSize(28, 28)
@@ -226,7 +226,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         input_row.setSpacing(8)
         self._btn_image = QPushButton()
         self._btn_image.setProperty("role", "soft")
-        self._btn_image.setIcon(icons.icon("plus", "#2b5bd7", 18))
+        self._btn_image.setIcon(icons.icon("plus", "#c8860d", 18))
         self._btn_image.setIconSize(QSize(18, 18))
         self._btn_image.setFixedSize(48, 48)
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
@@ -264,7 +264,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         tools.setSpacing(6)
         self._btn_brain = QPushButton("大脑设置")
         self._btn_brain.setProperty("role", "ghost")
-        self._btn_brain.setIcon(icons.icon("gear", "#2b5bd7", 15))
+        self._btn_brain.setIcon(icons.icon("gear", "#c8860d", 15))
         self._btn_brain.setIconSize(QSize(15, 15))
         self._btn_brain.setFixedHeight(28)
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
@@ -273,7 +273,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         # 认真模式开关：先联网查证再回答，回复带 [n] 编号来源（技术栈方案）
         self._btn_serious = QPushButton("认真模式")
         self._btn_serious.setProperty("role", "ghost")
-        self._btn_serious.setIcon(icons.icon("target", "#2b5bd7", 15))
+        self._btn_serious.setIcon(icons.icon("target", "#c8860d", 15))
         self._btn_serious.setIconSize(QSize(15, 15))
         self._btn_serious.setFixedHeight(28)
         self._btn_serious.setCursor(Qt.PointingHandCursor)

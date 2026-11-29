@@ -303,9 +303,9 @@ class MarkdownTableTests(unittest.TestCase):
     def test_table_html_has_border_and_header(self):
         html = cw._md_html("| A | B |\n| --- | --- |\n| 1 | 2 |")
         self.assertIn('border="1"', html)
-        self.assertIn('bordercolor="#c9d8ee"', html)
+        self.assertIn('bordercolor="#f0e2b6"', html)
         self.assertIn("<th", html)
-        self.assertIn('bgcolor="#eaf1fb"', html)
+        self.assertIn('bgcolor="#fdf3d9"', html)
 
     def test_table_alignment_markers(self):
         html = cw._md_html(
@@ -365,7 +365,7 @@ class MarkdownTableTests(unittest.TestCase):
             md_table = tables[-1]
             fmt = md_table.format()
             self.assertEqual(fmt.border(), 1.0)
-            self.assertEqual(fmt.borderBrush().color().name(), "#c9d8ee")
+            self.assertEqual(fmt.borderBrush().color().name(), "#f0e2b6")
             self.assertEqual(md_table.columns(), 2)
             # 表头单元格带底色
             cell = md_table.cellAt(0, 0)

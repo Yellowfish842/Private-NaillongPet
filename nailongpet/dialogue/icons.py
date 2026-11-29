@@ -1,16 +1,17 @@
-"""单色矢量小图标：QPainter 手绘，与蓝白主题统一（替代彩色 emoji）。
+"""单色矢量小图标：QPainter 手绘，与奶龙黄主题统一（替代彩色 emoji）。
 
-背景：界面上原用的 📎🧠🎯✏️🗑🕘👁 等彩色 emoji 与蓝白设计语言冲突、
+背景：界面上原用的 📎🧠🎯✏️🗑🕘👁 等彩色 emoji 与奶龙黄设计语言冲突、
 跨平台字形不一致。本模块用 QPainter 画单色图标，颜色随主题传入，
 按钮/标签可与之同色系。
 
 用法：
     from . import icons
-    btn.setIcon(icons.icon("plus", "#2b5bd7", 18))
-    lbl.setPixmap(icons.pixmap("clock", "#8294b4", 14))
+    btn.setIcon(icons.icon("plus", "#c8860d", 18))
+    lbl.setPixmap(icons.pixmap("clock", "#b08d4f", 14))
 
 可用图标：plus / clock / gear / target / pencil / trash / download /
-eye / eye_off。全部以 24x24 逻辑坐标绘制，2x 超采样输出（高分屏清晰）。
+eye / eye_off / image。全部以 24x24 逻辑坐标绘制，2x 超采样输出
+（高分屏清晰）。
 """
 import math
 
@@ -113,6 +114,17 @@ def _draw(p, name, color):
         if name == "eye_off":
             p.setPen(_pen(color, 2.0))
             p.drawLine(QPointF(6.0, 18.5), QPointF(18.0, 5.5))
+
+    elif name == "image":
+        # 选图/头像：相框 + 山 + 太阳
+        p.setPen(_pen(color, 2.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 3.0, 3.0)
+        p.drawLine(QPointF(6.0, 16.0), QPointF(11.0, 10.5))
+        p.drawLine(QPointF(11.0, 10.5), QPointF(15.0, 14.5))
+        p.drawLine(QPointF(13.2, 12.6), QPointF(15.5, 10.5))
+        p.drawLine(QPointF(15.5, 10.5), QPointF(18.5, 13.5))
+        _dot(p, 9.0, 8.4, 1.5, color)
 
     else:
         raise KeyError("unknown icon: %s" % name)

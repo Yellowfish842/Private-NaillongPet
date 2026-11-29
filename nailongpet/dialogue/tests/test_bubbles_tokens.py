@@ -123,8 +123,8 @@ class BubbleHtmlTests(unittest.TestCase):
         win = self._win()
         html = win._bubble_html("user", "你好")
         self.assertIn('align="right"', html)              # 卡片与名字行靠右
-        self.assertIn('bgcolor="#e9f1fd"', html)          # 浅蓝卡片
-        self.assertIn('bordercolor="#d4e3f8"', html)
+        self.assertIn('bgcolor="#fff3c9"', html)          # 奶油黄卡片
+        self.assertIn('bordercolor="#f2d78f"', html)
         self.assertIn("我", html)
         self.assertNotIn("&nbsp;&nbsp;&nbsp;&nbsp;", html)  # 旧空白占位已移除
         self.assertNotIn("🐲", html)
@@ -136,7 +136,7 @@ class BubbleHtmlTests(unittest.TestCase):
         self.assertIn('src="nailong-avatar"', html)
         # 完成消息 = 豆包式白色卡片容器（单格表格）
         self.assertIn('bgcolor="#ffffff"', html)
-        self.assertIn('bordercolor="#dfe8f4"', html)
+        self.assertIn('bordercolor="#f0e2b6"', html)
         self.assertNotIn("🐲", html)
         win.close()
 
@@ -144,7 +144,7 @@ class BubbleHtmlTests(unittest.TestCase):
         """流式/错误消息保持色块气泡（流式受位置追踪限制，不能包表格）。"""
         win = self._win()
         pending_html = win._bubble_html("assistant", "正在想", pending=True)
-        self.assertIn("background-color:#eef4ff", pending_html)
+        self.assertIn("background-color:#fff7e0", pending_html)
         self.assertNotIn("<table", pending_html)
         error_html = win._bubble_html("assistant", "出错啦", error=True)
         self.assertIn("background-color:#fdecec", error_html)
@@ -165,7 +165,7 @@ class BubbleHtmlTests(unittest.TestCase):
         win = self._win()
         text = "看代码：\n```python\nprint(1)\nprint(2)\n```\n完毕"
         html = win._bubble_html("assistant", text, message_id="mid1")
-        self.assertIn('bgcolor="#f6f8fa"', html)             # 灰底代码表格
+        self.assertIn('bgcolor="#fdf9ec"', html)             # 奶黄底代码表格
         self.assertIn("python", html)                        # 语言标签
         self.assertIn('href="copy:mid1:0"', html)            # 复制链接
         self.assertIn("复制代码", html)
@@ -179,7 +179,7 @@ class BubbleHtmlTests(unittest.TestCase):
         """无 message_id（欢迎语等）：代码块仍灰底，但无复制链接。"""
         win = self._win()
         html = win._bubble_html("assistant", "```js\nvar a=1\n```")
-        self.assertIn('bgcolor="#f6f8fa"', html)
+        self.assertIn('bgcolor="#fdf9ec"', html)
         self.assertNotIn('href="copy:', html)
         win.close()
 
@@ -190,7 +190,7 @@ class BubbleHtmlTests(unittest.TestCase):
         html = win._bubble_html(
             "assistant", "```\n%s\n```" % long_code, message_id="mid9")
         self.assertNotIn("<pre", html)
-        self.assertIn('bgcolor="#f6f8fa"', html)
+        self.assertIn('bgcolor="#fdf9ec"', html)
         self.assertEqual(win._code_blocks.get("mid9"), [long_code])
         win.close()
 

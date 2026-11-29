@@ -66,10 +66,10 @@ class _DragOverlay(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 235))
             p.drawEllipse(QPointF(cx, cy), r, r)
-            p.setPen(QPen(QColor(43, 91, 215, 90), 1.5))
+            p.setPen(QPen(QColor(224, 169, 47, 110), 1.5))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(cx, cy), r, r)
-            p.setPen(QPen(QColor("#2b5bd7"), 8, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor("#e0a92f"), 8, Qt.SolidLine, Qt.RoundCap))
             arm = 19.0
             p.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy))
             p.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm))
@@ -78,13 +78,13 @@ class _DragOverlay(QWidget):
             f.setPixelSize(15)
             f.setBold(True)
             p.setFont(f)
-            p.setPen(QColor("#2b4a7a"))
+            p.setPen(QColor("#8a5a12"))
             p.drawText(QRectF(0, cy + r + 12, w, 22),
                        Qt.AlignHCenter | Qt.AlignTop, "松开添加到对话")
             f2 = QFont(self.font())
             f2.setPixelSize(12)
             p.setFont(f2)
-            p.setPen(QColor("#7d8db0"))
+            p.setPen(QColor("#b09a70"))
             p.drawText(QRectF(0, cy + r + 36, w, 18),
                        Qt.AlignHCenter | Qt.AlignTop,
                        "图片、文档、代码等文件都能识别")
@@ -177,9 +177,9 @@ class AttachmentsMixin(object):
             p.setRenderHint(QPainter.Antialiasing, True)
             rect = QRectF(0.5, 0.5, w - 1, h - 1)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#eef3fa"))
+            p.setBrush(QColor("#fdf6e3"))
             p.drawRoundedRect(rect, 8, 8)
-            p.setPen(QPen(QColor("#ccd9ec"), 1))
+            p.setPen(QPen(QColor("#e8dcb8"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect, 8, 8)
             # 图标：图片用真实缩略图，文档用 emoji
@@ -195,7 +195,7 @@ class AttachmentsMixin(object):
                 self._draw_capsule_icon(
                     p, font, 8, icon_w, h, _input_capsule_label(path, False)[0])
             p.setFont(font)
-            p.setPen(QColor("#2b4a7a"))
+            p.setPen(QColor("#8a5a12"))
             p.drawText(QRect(8 + icon_w + 4, 0, text_w + 2, h),
                        Qt.AlignVCenter | Qt.AlignLeft, label)
         finally:

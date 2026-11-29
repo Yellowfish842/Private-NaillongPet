@@ -369,9 +369,9 @@ class BrainDialogLockTests(unittest.TestCase):
             self.assertFalse(dlg._ck_persona.isChecked())  # 锁成关闭
             self.assertFalse(dlg._ed_prompt.isEnabled())
             # 蓝色锁定外观（区别于普通灰置）：滑条+数值+勾选栏
-            self.assertIn("#2b5bd7", dlg._sl_temp.styleSheet())
-            self.assertIn("#2b5bd7", dlg._ck_web.styleSheet())
-            self.assertIn("#2b5bd7", dlg._ck_persona.styleSheet())
+            self.assertIn("#e0a92f", dlg._sl_temp.styleSheet())
+            self.assertIn("#a16207", dlg._ck_web.styleSheet())
+            self.assertIn("#a16207", dlg._ck_persona.styleSheet())
             dlg.close()
 
     def test_unlocked_when_serious_off(self):
@@ -907,7 +907,10 @@ class GlobalRenumberTests(unittest.TestCase):
                "2. 百科（https://b.com/2）\n   摘要：x"
         res2 = "1. 气温实况（https://c.com/3）\n   摘要：25 度\n" \
                "2. 旅游网（https://d.com/4）\n   摘要：y"
-        c = ChatClient({"api_key": "k", "serious_mode": True}, [], "问题")
+        # serious_self_check=False：自检轮是独立功能（见 test_verify.py），
+        # 本用例锁定的是「多轮搜索全局续号」，关掉以免多出第三轮请求
+        c = ChatClient({"api_key": "k", "serious_mode": True,
+                        "serious_self_check": False}, [], "问题")
         with mock.patch.object(ai_client, "_stream_round",
                                side_effect=fake_stream), \
                 mock.patch.object(ai_client, "web_search",

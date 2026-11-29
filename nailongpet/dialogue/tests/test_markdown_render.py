@@ -76,7 +76,7 @@ class MdHtmlTests(unittest.TestCase):
     def test_table_renders(self):
         html = _md_html("| A | B |\n| --- | --- |\n| 1 | 2 |")
         self.assertIn("<table", html)
-        self.assertIn("bgcolor=\"#eaf1fb\"", html)
+        self.assertIn("bgcolor=\"#fdf3d9\"", html)
         self.assertIn("border", html)
 
     def test_list_and_quote(self):

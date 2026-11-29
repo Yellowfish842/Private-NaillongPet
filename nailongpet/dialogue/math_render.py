@@ -36,8 +36,8 @@ except Exception:
     _QTWEBENGINE = False
 
 RENDER_VERSION = 3
-COLOR_ASSISTANT = "#33415e"   # 助手气泡文字色
-COLOR_USER = "#1f3a66"        # 用户气泡文字色
+COLOR_ASSISTANT = "#4a3b22"   # 助手气泡文字色（深咖）
+COLOR_USER = "#6b4a00"        # 用户气泡文字色（深金褐）
 
 # 显示尺寸：1ex 的像素数。MathJax 公式主字号 ≈ ex_px / 0.5(exFactor)。
 # 正文 13px，行内公式主字号约 15px、块级约 17px（修复“公式字太小”）。

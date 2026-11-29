@@ -68,20 +68,20 @@ _SERIOUS_BANNER_TEXT = (
     "正在认真中——奶龙已停止角色扮演，化身强力 AI 助手："
     "先联网查证再回答，人设口吻暂歇，来源编号见回答末尾。")
 _SERIOUS_BANNER_SS = (
-    "QLabel{background:#e8effd; color:#2b53c4; border:1px solid #b9caf5;"
+    "QLabel{background:#fdf3d9; color:#a16207; border:1px solid #f0dca6;"
     " border-radius:8px; padding:8px 10px; font-size:12px; font-weight:600;}")
-# 认真模式锁定参数的蓝色高亮：被系统接管的配置项以蓝色呈现（而非
+# 认真模式锁定参数的金褐高亮：被系统接管的配置项以琥珀色呈现（而非
 # 单调灰置），一眼分清「锁定的认真参数」与「可调的闲聊参数」。
-_BLUE_SLIDER_SS = (
-    "QSlider::groove:horizontal:disabled{background:#c9d7f8;}"
-    "QSlider::sub-page:horizontal:disabled{background:#8fadf4;}"
-    "QSlider::handle:horizontal:disabled{background:#2b5bd7;"
+_LOCK_SLIDER_SS = (
+    "QSlider::groove:horizontal:disabled{background:#f0e2b6;}"
+    "QSlider::sub-page:horizontal:disabled{background:#ffd45e;}"
+    "QSlider::handle:horizontal:disabled{background:#e0a92f;"
     " width:14px; margin:-4px 0; border-radius:7px;}")
-_BLUE_SPIN_SS = ("QSpinBox:disabled{color:#2b5bd7; background:#eef3ff;"
-                 " border:1px solid #b9caf5;}")
-_BLUE_CHECK_SS = "QCheckBox:disabled{color:#2b5bd7; font-weight:600;}"
-_BLUE_PROMPT_SS = ("QPlainTextEdit:disabled{color:#2b5bd7;"
-                   " background:#eef3ff; border:1px solid #b9caf5;}")
+_LOCK_SPIN_SS = ("QSpinBox:disabled{color:#a16207; background:#fff7e0;"
+                 " border:1px solid #f0dca6;}")
+_LOCK_CHECK_SS = "QCheckBox:disabled{color:#a16207; font-weight:600;}"
+_LOCK_PROMPT_SS = ("QPlainTextEdit:disabled{color:#a16207;"
+                   " background:#fff7e0; border:1px solid #f0dca6;}")
 
 
 
@@ -207,7 +207,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         self._ed_key.setPlaceholderText("sk-...（保存后存在本机，不上传）")
         self._ed_key.setToolTip("在服务商官网申请的密钥；只保存在本机，不会上传")
         btn_eye = QPushButton()
-        btn_eye.setIcon(icons.icon("eye", "#2b5bd7", 14))
+        btn_eye.setIcon(icons.icon("eye", "#c8860d", 14))
         btn_eye.setIconSize(QSize(14, 14))
         btn_eye.setFixedSize(34, 28)
         btn_eye.setCursor(Qt.PointingHandCursor)

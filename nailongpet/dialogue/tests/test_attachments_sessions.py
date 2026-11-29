@@ -234,7 +234,7 @@ class ChipPreviewTests(unittest.TestCase):
                                      files=[describe_file(doc)])
         self.assertIn("attach:", html)
         self.assertIn("lab.docx", html)
-        self.assertIn("background-color:#eef3fa", html)
+        self.assertIn("background-color:#fdf6e3", html)
         # 旧版独立卡片（大写类型徽标）不再出现
         self.assertNotIn("<b>DOCX</b>", html)
 
@@ -448,12 +448,12 @@ class RememberMigrationTests(unittest.TestCase):
             self.assertTrue(cfg["remember"])
             self.assertTrue(saved.get("remember_migrated_v4"))
             # 第二次：标记已在，用户手动关掉也不会被改回
-            # （v5/v6 标记也在，迁移彻底不再触发 → 不应再有任何保存）
+            # （v5/v6/v7 标记也在，迁移彻底不再触发 → 不应再有任何保存）
             calls = []
             ai_config._keyring_load = lambda: {
                 "api_key": "sk-x", "remember": False,
                 "remember_migrated_v4": True, "migrated_v5": True,
-                "migrated_v6": True}
+                "migrated_v6": True, "migrated_v7": True}
             ai_config._keyring_save = lambda d: calls.append(d)
             cfg2 = ai_config.load_config()
             self.assertFalse(cfg2["remember"])

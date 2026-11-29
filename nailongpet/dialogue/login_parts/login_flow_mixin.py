@@ -104,7 +104,7 @@ class LoginFlowMixin(object):
         self._ed_key.setEchoMode(QLineEdit.Normal if hidden else QLineEdit.Password)
         # 图标随可见性切换：睁眼=明文，闭眼=密码
         self._eye_btn.setIcon(icons.icon(
-            "eye_off" if hidden else "eye", "#2b5bd7", 14))
+            "eye_off" if hidden else "eye", "#c8860d", 14))
 
     def _collect_login(self):
         return {
@@ -121,7 +121,7 @@ class LoginFlowMixin(object):
             return
         self._btn_test.setEnabled(False)
         self._btn_test.setText("测试中…")
-        self._lbl_test.setStyleSheet("color:#8294b4; font-size:12px;")
+        self._lbl_test.setStyleSheet("color:#b08d4f; font-size:12px;")
         self._lbl_test.setText("正在敲奶龙的大脑门……")
         self._test_worker = _TestWorker({
             "api_key": data["api_key"],

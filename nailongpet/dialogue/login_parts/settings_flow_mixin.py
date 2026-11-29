@@ -93,12 +93,12 @@ class SettingsFlowMixin(object):
         serious_tip = "认真模式下由系统固定，关闭认真模式后可调整"
         # 蓝色锁定外观：被接管的参数以蓝色呈现（区别于普通灰置），
         # 关闭认真模式后全部还原
-        self._sl_temp.setStyleSheet(_main()._BLUE_SLIDER_SS if on else "")
-        self._sp_tokens.setStyleSheet(_main()._BLUE_SPIN_SS if on else "")
+        self._sl_temp.setStyleSheet(_main()._LOCK_SLIDER_SS if on else "")
+        self._sp_tokens.setStyleSheet(_main()._LOCK_SPIN_SS if on else "")
         self._lbl_temp_val.setStyleSheet(
-            "color:#2b5bd7; font-weight:600;" if on else "")
-        self._ck_web.setStyleSheet(_main()._BLUE_CHECK_SS if on else "")
-        self._ck_persona.setStyleSheet(_main()._BLUE_CHECK_SS if on else "")
+            "color:#a16207; font-weight:600;" if on else "")
+        self._ck_web.setStyleSheet(_main()._LOCK_CHECK_SS if on else "")
+        self._ck_persona.setStyleSheet(_main()._LOCK_CHECK_SS if on else "")
         self._sl_temp.setEnabled(not on)
         self._sl_temp.setToolTip(
             serious_tip + "（当前显示的 %.1f 就是实际生效的认真模式随机度，"
@@ -184,17 +184,17 @@ class SettingsFlowMixin(object):
         self._ed_prompt.setEnabled(on or self._persona_locked)
         self._ed_prompt.setReadOnly(not on)
         self._lab_prompt.setEnabled(on)
-        # 角色卡配色单一来源：会话锁定=浅蓝灰只读；认真模式接管=蓝色
+        # 角色卡配色单一来源：会话锁定=淡奶黄只读；认真模式接管=琥珀
         # 锁定；正常=默认外观
         if self._persona_locked:
             self._ed_prompt.setStyleSheet(
-                "QPlainTextEdit { background-color:#eef3fa;"
-                " color:#8294b4; }")
+                "QPlainTextEdit { background-color:#fdf9ec;"
+                " color:#b08d4f; }")
             self._ed_prompt.setToolTip(
                 "人设在对话创建时已锁定，仅可查看；内容较长时可用滚轮"
                 "或拖动右侧滚动条上下翻看")
         elif serious:
-            self._ed_prompt.setStyleSheet(_main()._BLUE_PROMPT_SS)
+            self._ed_prompt.setStyleSheet(_main()._LOCK_PROMPT_SS)
         else:
             self._ed_prompt.setStyleSheet("")
         self._ck_persona.setEnabled(

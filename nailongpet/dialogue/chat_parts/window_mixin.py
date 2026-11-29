@@ -43,7 +43,11 @@ class WindowChromeMixin(object):
         self._ensure_avatar_resource()
 
     def _ensure_avatar_resource(self):
-        """注册气泡发送者行头像（奶龙 + 我），56px 原图按 28px 显示（高分屏更清晰）。"""
+        """注册气泡发送者行头像（奶龙 + 我），56px 原图按 28px 显示（高分屏更清晰）。
+
+        每次调用都重新注册「我」的头像：换头像后立即生效（旧文档缓存的
+        图片资源会被新图覆盖）。奶龙头像不变，仍按需注册一次。
+        """
         try:
             doc = self._view.document()
         except RuntimeError:
@@ -54,12 +58,21 @@ class WindowChromeMixin(object):
         if existing is None or existing.isNull():
             doc.addResource(QTextDocument.ImageResource, url,
                             avatar_mod.load_avatar(56))
-        # 「我」：代码绘制的蓝底人形头像（与奶龙同风格对称）
-        url_u = QUrl("user-avatar")
-        existing_u = doc.resource(QTextDocument.ImageResource, url_u)
-        if existing_u is None or existing_u.isNull():
-            doc.addResource(QTextDocument.ImageResource, url_u,
-                            avatar_mod.load_user_avatar(56))
+        # 「我」：用户头像照片（新用户初始化后为所选照片，默认吴彦祖）
+        doc.addResource(QTextDocument.ImageResource, QUrl("user-avatar"),
+                        avatar_mod.load_user_avatar(56))
+
+    def _on_user_avatar_changed(self):
+        """换头像后的联动：侧栏头像刷新 + 气泡头像立即重绘。"""
+        try:
+            self._sidebar.refresh_user()
+        except RuntimeError:
+            pass
+        if getattr(self, "_view", None) is None:
+            return
+        self._ensure_avatar_resource()
+        self._render_history()
+        self._flash_feedback("头像已更新")
 
     def _view_is_built(self):
         return getattr(self, "_view", None) is not None
@@ -126,8 +139,8 @@ class WindowChromeMixin(object):
             lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
                          | Qt.WindowStaysOnTopHint)
             lbl.setStyleSheet(
-                "QLabel{background:#ffffff; border:1px solid #c9d8ee;"
-                " border-radius:8px; padding:8px; color:#33415e;}")
+                "QLabel{background:#fffdf5; border:1px solid #f0dca6;"
+                " border-radius:8px; padding:8px; color:#4a3b22;}")
             self._hover_preview = lbl
         lbl = self._hover_preview
         if p.suffix.lower() in IMAGE_EXTS:
@@ -200,6 +213,7 @@ class WindowChromeMixin(object):
         was_logged = bool(self._cfg.get("api_key"))
         self._cfg = self._effective_cfg()
         self._sync_serious_btn()   # 认真模式按钮跟随最新配置
+        self._ensure_user_profile_once()
         if ai_config.is_logged_in(self._cfg):
             if not was_logged and not self._history:
                 self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
@@ -210,6 +224,25 @@ class WindowChromeMixin(object):
         self.raise_()
         self.activateWindow()
         self._input.setFocus()
+
+    def _ensure_user_profile_once(self):
+        """新用户初始化：首次打开聊天且未确认过头像时，弹一次选头像。
+
+        「确定」后写配置（不再自动更改）；用户关掉则本次运行不再打扰，
+        下次打开再给一次机会（聊天气泡此时回落默认头像吴彦祖）。
+        """
+        if getattr(self, "_profile_prompted", False):
+            return
+        self._profile_prompted = True
+        if avatar_mod.user_profile_ready():
+            return
+        try:
+            from ..user_profile_dialog import ensure_user_profile
+        except ImportError:
+            from user_profile_dialog import ensure_user_profile
+        if ensure_user_profile(self):
+            self._ensure_avatar_resource()
+            self._render_history()
 
     def show_bubble(self, text):
         """兼容外部调用（PetWindow.show_bubble 同名不同义，这里就是聊天气泡）。"""

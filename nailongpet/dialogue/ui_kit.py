@@ -41,22 +41,25 @@ GOLD_FILL  = "#ffe9a8"    # 金·选中底
 DANGER     = "#c0392b"    # 错误红
 
 # ----------------------------------------------------------------------------
-# 聊天窗口主题（AI Life OS 蓝白设计，2026-11-28）
-# 对话窗口专属：浅蓝白渐变纸面 + 深蓝主按钮 + 橙色点缀（眉标/进行态）。
-# 只影响 ChatWindow / SessionsSidebar；登录、大脑设置等仍走金色主题。
+# 聊天窗口主题（奶龙黄设计，2026-11-29）
+# 对话窗口专属：奶白→奶油黄渐变纸面 + 金色主按钮 + 橙色点缀（眉标/进行态），
+# 与奶龙本体的黄色小恐龙形象同一色系。登录、大脑设置等窗口同走本主题。
 # ----------------------------------------------------------------------------
-BLUE        = "#2b5bd7"   # 主蓝（按钮/链接/选中，截图里「添加任务」同款）
-BLUE_HI     = "#3a68e0"   # 主蓝·悬停提亮
-BLUE_DEEP   = "#2550c4"   # 主蓝·按下加深
-BLUE_LINE   = "#c9d8ee"   # 蓝·细线（ghost 按钮描边/表格线）
-BLUE_FILL   = "#e8f0fd"   # 蓝·选中底（菜单/列表高亮）
-INK_NAVY    = "#16294d"   # 标题·藏青（截图「早上好！」同款）
-INK_BLUE    = "#33415e"   # 正文·蓝灰深
-HINT_BLUE   = "#8294b4"   # 提示·蓝灰
-PAPER_BLUE  = "#eaf2fb"   # 窗口纸面·浅蓝（渐变起点）
-PAPER_BLUE_2 = "#f8fbff"  # 窗口纸面·近白（渐变末端）
-EDGE_BLUE   = "#c7daf0"   # 窗口描边·浅蓝
-ACCENT      = "#e8862e"   # 点缀橙（眉标/生成中状态，截图「PHASE 1」同款）
+BLUE        = "#2b5bd7"   # 兼容旧名：仍导出（历史调用方可能取色），不再用于聊天主题
+BLUE_HI     = "#3a68e0"
+BLUE_DEEP   = "#2550c4"
+BLUE_LINE   = "#c9d8ee"
+BLUE_FILL   = "#e8f0fd"
+INK_NAVY    = "#8a5a12"   # 兼容旧名：现指向焦糖标题色
+INK_BLUE    = "#4a3b22"   # 兼容旧名：现指向深咖正文色
+HINT_BLUE   = "#b08d4f"   # 兼容旧名：现指向浅棕提示色
+PAPER_BLUE  = "#fffef8"   # 兼容旧名：奶白（渐变起点）
+PAPER_BLUE_2 = "#fff3cf"  # 兼容旧名：奶油黄（渐变末端）
+EDGE_BLUE   = "#e8c96a"   # 兼容旧名：金描边
+ACCENT      = "#e8862e"   # 点缀橙（眉标/生成中状态/认真模式）
+# 聊天主题新增令牌
+LINK_GOLD   = "#a16207"   # 链接/选中文字·琥珀
+ICON_GOLD   = "#c8860d"   # 图标·金褐
 
 import sys as _sys
 
@@ -352,11 +355,11 @@ def apply_nailong_style(widget):
 
 
 # ============================================================================
-# 聊天窗口主题（AI Life OS 蓝白设计）：结构与金色 QSS 一一对应，只换配色，
+# 聊天窗口主题（奶龙黄设计）：结构与全局 QSS 一一对应，同走奶龙金色系，
 # 并额外定义输入卡片 #inputCard（白底圆角容器，输入区套壳用）。
 # ============================================================================
 QSS_CHAT = """
-/* ---- 根窗口：浅蓝白渐变 + 浅蓝描边 + 圆角 ---- */
+/* ---- 根窗口：奶白→奶油黄渐变 + 金描边 + 圆角 ---- */
 QWidget#chatRoot {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                 stop:0 %(PAPER_BLUE)s, stop:1 %(PAPER_BLUE_2)s);
@@ -373,7 +376,7 @@ QLabel[role="hint"]  { color: %(HINT_BLUE)s; font-size: 11px; }
 /* ---- 输入卡片：白底圆角容器（输入框 + 附件/发送按钮套壳）---- */
 QWidget#inputCard {
     background: #ffffff;
-    border: 1px solid #d6e2f2;
+    border: 1px solid #f0e2b6;
     border-radius: 14px;
 }
 QWidget#inputCard QTextEdit {
@@ -382,92 +385,97 @@ QWidget#inputCard QTextEdit {
 }
 QWidget#inputCard QTextEdit:focus { border: none; }
 
-/* ---- 输入类：白底圆角，聚焦主蓝描边 ---- */
+/* ---- 输入类：白底圆角，聚焦金描边 ---- */
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {
     background: #ffffff;
-    border: 1px solid #d6e2f2;
+    border: 1px solid #e8dcb8;
     border-radius: 10px;
     padding: 5px 10px;
     color: %(INK_BLUE)s;
     font-size: 13px;
-    selection-background-color: %(BLUE_FILL)s;
-    selection-color: %(INK_NAVY)s;
+    selection-background-color: %(GOLD_FILL)s;
+    selection-color: %(INK_BLUE)s;
 }
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
 QSpinBox:focus, QComboBox:focus {
-    border: 1px solid %(BLUE)s;
-    background: #fdfeff;
+    border: 1px solid #f0b429;
+    background: #fffdf4;
 }
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView {
-    background: #ffffff;
-    border: 1px solid %(BLUE_LINE)s;
+    background: #fffdf5;
+    border: 1px solid %(EDGE_BLUE)s;
     border-radius: 8px;
-    selection-background-color: %(BLUE_FILL)s;
-    selection-color: %(INK_NAVY)s;
+    selection-background-color: %(GOLD_FILL)s;
+    selection-color: %(INK_BLUE)s;
     outline: none;
 }
 
-/* ---- 主按钮：深蓝胶囊，悬停提亮，按下加深 ---- */
+/* ---- 主按钮：金色渐变胶囊，悬停提亮，按下加深 ---- */
 QPushButton {
-    background: %(BLUE)s;
-    color: #ffffff;
-    border: 1px solid %(BLUE)s;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 %(GOLD_HI)s, stop:1 %(GOLD)s);
+    color: #6b4a00;
+    border: 1px solid %(GOLD_DEEP)s;
     border-radius: 10px;
     padding: 6px 18px;
     font-size: 13px;
     font-weight: 600;
 }
-QPushButton:hover { background: %(BLUE_HI)s; border-color: %(BLUE_HI)s; }
-QPushButton:pressed { background: %(BLUE_DEEP)s; }
-QPushButton:disabled { background: #dfe7f3; color: #a8b6cf; border-color: #dfe7f3; }
-/* 幽灵按钮：白底蓝字蓝细线（工具行/收起条） */
-QPushButton[role="ghost"] {
-    background: #ffffff; color: %(BLUE)s; font-weight: 600;
-    border: 1px solid %(BLUE_LINE)s;
+QPushButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 #ffdf7e, stop:1 #ffd45e);
+    border-color: #d9a92e;
 }
-QPushButton[role="ghost"]:hover { background: #eef4fe; }
-QPushButton[role="ghost"]:pressed { background: %(BLUE_FILL)s; }
-/* 柔和方块（输入卡片内的附件按钮）：淡蓝底无边框 */
+QPushButton:pressed { background: #f2bd3c; }
+QPushButton:disabled { background: #f4ead0; color: #b7a987; border-color: #e6d9b4; }
+/* 幽灵按钮：奶白底焦糖字金细线（工具行/收起条） */
+QPushButton[role="ghost"] {
+    background: #fffdf5; color: %(INK_NAVY)s; font-weight: 600;
+    border: 1px solid %(EDGE_BLUE)s;
+}
+QPushButton[role="ghost"]:hover { background: #fff3cf; }
+QPushButton[role="ghost"]:pressed { background: %(GOLD_FILL)s; }
+/* 柔和方块（输入卡片内的附件按钮）：淡奶黄底无边框 */
 QPushButton[role="soft"] {
-    background: #f3f7fd; color: %(BLUE)s; font-weight: 600;
-    border: 1px solid #e2ecf9;
+    background: #fff7e0; color: %(ICON_GOLD)s; font-weight: 600;
+    border: 1px solid #f3e5bb;
     border-radius: 10px;
 }
-QPushButton[role="soft"]:hover { background: %(BLUE_FILL)s; }
-QPushButton[role="soft"]:pressed { background: #d8e6fb; }
+QPushButton[role="soft"]:hover { background: %(GOLD_FILL)s; }
+QPushButton[role="soft"]:pressed { background: #ffe9a8; }
 /* 幽灵工具按钮（QToolButton 版，侧栏收起条用） */
 QToolButton[role="ghost"] {
-    background: #ffffff; color: %(BLUE)s; border: 1px solid %(BLUE_LINE)s;
+    background: #fffdf5; color: %(INK_NAVY)s; border: 1px solid %(EDGE_BLUE)s;
     border-radius: 8px; font-size: 11px; font-weight: 600; padding: 4px 2px;
 }
-QToolButton[role="ghost"]:hover { background: #eef4fe; }
-QToolButton[role="ghost"]:pressed { background: %(BLUE_FILL)s; }
+QToolButton[role="ghost"]:hover { background: #fff3cf; }
+QToolButton[role="ghost"]:pressed { background: %(GOLD_FILL)s; }
 
-/* ---- 标题栏：底部浅蓝发丝线 + 幽灵关闭按钮 ---- */
-QWidget#titlebar { border-bottom: 1px solid %(EDGE_BLUE)s; }
+/* ---- 标题栏：底部金色发丝线 + 幽灵关闭按钮 ---- */
+QWidget#titlebar { border-bottom: 1px solid #47e0b53f; }
 TitleBar QPushButton {
     background: transparent; border: none; border-radius: 14px;
     color: %(HINT_BLUE)s; font-size: 15px; font-weight: normal; padding: 0;
 }
-TitleBar QPushButton:hover { background: %(BLUE_FILL)s; color: %(BLUE)s; }
+TitleBar QPushButton:hover { background: %(GOLD_FILL)s; color: %(INK_NAVY)s; }
 
 /* ---- 滑杆 ---- */
-QSlider::groove:horizontal { height: 6px; background: #dbe6f5; border-radius: 3px; }
-QSlider::sub-page:horizontal { background: %(BLUE)s; border-radius: 3px; }
+QSlider::groove:horizontal { height: 6px; background: #f1e2b6; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ffd45e, stop:1 %(GOLD)s); border-radius: 3px; }
 QSlider::handle:horizontal {
     width: 16px; height: 16px; margin: -6px 0;
-    border-radius: 8px; background: #ffffff; border: 2px solid %(BLUE)s;
+    border-radius: 8px; background: #fffdf5; border: 2px solid #e0a92f;
 }
-QSlider::handle:horizontal:hover { background: %(BLUE_FILL)s; }
+QSlider::handle:horizontal:hover { background: %(GOLD_FILL)s; }
 
 /* ---- 滚动条：细圆角，悬停加深 ---- */
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
-QScrollBar::handle:vertical { background: #c3d2e8; border-radius: 4px; min-height: 30px; }
-QScrollBar::handle:vertical:hover { background: #a9bedd; }
+QScrollBar::handle:vertical { background: #e3d3a4; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #d4bd7f; }
 QScrollBar:horizontal { background: transparent; height: 8px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #c3d2e8; border-radius: 4px; min-width: 30px; }
-QScrollBar::handle:horizontal:hover { background: #a9bedd; }
+QScrollBar::handle:horizontal { background: #e3d3a4; border-radius: 4px; min-width: 30px; }
+QScrollBar::handle:horizontal:hover { background: #d4bd7f; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
@@ -475,32 +483,32 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QCheckBox { color: %(INK_BLUE)s; font-size: 13px; spacing: 7px; }
 QCheckBox::indicator {
     width: 16px; height: 16px; border-radius: 5px;
-    border: 1px solid #b9cbe6; background: #ffffff;
+    border: 1px solid #d8c68e; background: #ffffff;
 }
-QCheckBox::indicator:hover { border-color: %(BLUE)s; }
+QCheckBox::indicator:hover { border-color: #e0a92f; }
 QCheckBox::indicator:checked {
-    background: %(BLUE)s; border-color: %(BLUE_DEEP)s;
+    background: %(GOLD)s; border-color: %(GOLD_DEEP)s;
     image: none;
 }
 
 /* ---- tooltip ---- */
 QToolTip {
-    background: #ffffff; color: %(INK_NAVY)s;
-    border: 1px solid %(BLUE_LINE)s; border-radius: 6px;
+    background: #fffdf5; color: #6b4a00;
+    border: 1px solid %(EDGE_BLUE)s; border-radius: 6px;
     padding: 5px 10px; font-size: 12px;
 }
 
 /* ---- 窗口内菜单 ---- */
 QMenu {
-    background: #ffffff;
-    border: 1px solid %(BLUE_LINE)s;
+    background: #fffdf5;
+    border: 1px solid #e3c878;
     border-radius: 10px;
     padding: 6px;
 }
-QMenu::item { padding: 7px 26px 7px 12px; border-radius: 7px; color: %(INK_NAVY)s; font-size: 13px; }
-QMenu::item:selected { background: %(BLUE_FILL)s; }
-QMenu::item:pressed { background: #d8e6fb; }
-QMenu::separator { height: 1px; background: #e4edf8; margin: 5px 10px; }
+QMenu::item { padding: 7px 26px 7px 12px; border-radius: 7px; color: #4a3212; font-size: 13px; }
+QMenu::item:selected { background: %(GOLD_FILL)s; }
+QMenu::item:pressed { background: %(GOLD)s; }
+QMenu::separator { height: 1px; background: #f0e2b6; margin: 5px 10px; }
 
 QTextBrowser { background: transparent; border: none; }
 """
@@ -508,16 +516,16 @@ QSS_CHAT = QSS_CHAT % {
     "FONT_STACK": FONT_STACK,
     "PAPER_BLUE": PAPER_BLUE, "PAPER_BLUE_2": PAPER_BLUE_2,
     "EDGE_BLUE": EDGE_BLUE, "INK_BLUE": INK_BLUE, "INK_NAVY": INK_NAVY,
-    "HINT_BLUE": HINT_BLUE, "BLUE": BLUE, "BLUE_HI": BLUE_HI,
-    "BLUE_DEEP": BLUE_DEEP, "BLUE_LINE": BLUE_LINE, "BLUE_FILL": BLUE_FILL,
+    "HINT_BLUE": HINT_BLUE, "GOLD": GOLD, "GOLD_HI": GOLD_HI,
+    "GOLD_DEEP": GOLD_DEEP, "GOLD_FILL": GOLD_FILL, "ICON_GOLD": ICON_GOLD,
 }
 
 
 def apply_chat_style(widget):
-    """聊天窗口专属主题（AI Life OS 蓝白设计）。
+    """聊天窗口专属主题（奶龙黄设计）。
 
     与 apply_nailong_style 同一套机制：顶层窗口获得 _RootBackdrop
-    背景板（浅蓝白渐变 + 浅蓝描边 + 12px 圆角）、透明背景四角、
+    背景板（奶白→奶油黄渐变 + 金描边 + 12px 圆角）、透明背景四角、
     show 时 120ms 淡入；样式表换成 QSS_CHAT。
     """
     backdrop = None
