@@ -21,7 +21,8 @@ from nailongpet.dialogue.ai_client import ChatClient
 from nailongpet.dialogue.ai_parts.verify import (
     DECOMPOSE_PROMPT, build_review_prompt, check_citation_range,
     check_grounding, collect_problems, extract_salient_numbers,
-    is_complex_question, is_self_check_ok, strip_out_of_range_citations,
+    is_complex_question, is_self_check_ok, parse_review_reply,
+    strip_out_of_range_citations,
 )
 
 
@@ -150,7 +151,53 @@ class SelfCheckSignalTests(unittest.TestCase):
         self.assertIn("[7]", p)
         self.assertIn("自检通过", p)
         self.assertIn("修正后的完整回答", p)
+        self.assertIn("【修正稿】", p)
         self.assertNotIn("程序预检", build_review_prompt([]))
+
+    def test_review_prompt_general_mode(self):
+        p = build_review_prompt([], general=True)
+        self.assertIn("完整回答", p)
+        self.assertIn("自洽", p)
+        self.assertNotIn("资料一致", p)      # 联网溯源清单不出现
+
+
+class ParseReviewReplyTests(unittest.TestCase):
+    """自检回复解析：显式修正稿标记才替换，检查说明不误替换。"""
+
+    def test_empty_is_ok(self):
+        self.assertEqual(parse_review_reply(""), ("ok", None))
+        self.assertEqual(parse_review_reply(None), ("ok", None))
+        self.assertEqual(parse_review_reply("   "), ("ok", None))
+
+    def test_short_ok_marker(self):
+        self.assertEqual(parse_review_reply("自检通过"), ("ok", None))
+        self.assertEqual(parse_review_reply(" 核对无误。 "), ("ok", None))
+
+    def test_ok_marker_with_explanation(self):
+        # 带说明的通过（≤100 字）：保留草稿，不把说明当修正稿
+        reply = "自检通过，我逐条核对了数据与引用编号，均与资料一致。"
+        self.assertEqual(parse_review_reply(reply), ("ok", None))
+
+    def test_fixed_marker_prefix(self):
+        kind, fixed = parse_review_reply(
+            "【修正稿】\n今天多云，25 度。[1]")
+        self.assertEqual(kind, "fixed")
+        self.assertEqual(fixed, "今天多云，25 度。[1]")
+
+    def test_fixed_marker_after_commentary(self):
+        kind, fixed = parse_review_reply(
+            "发现气温写错了。\n【修正稿】今天多云，25 度。[1]")
+        self.assertEqual(kind, "fixed")
+        self.assertEqual(fixed, "今天多云，25 度。[1]")
+
+    def test_bare_marker_is_ok(self):
+        self.assertEqual(parse_review_reply("【修正稿】"), ("ok", None))
+
+    def test_long_reply_without_marker_is_fixed(self):
+        # 无标记的长回复：按旧行为视作修正稿（兜底）
+        kind, fixed = parse_review_reply("今天多云，25 度。[1]")
+        self.assertEqual(kind, "fixed")
+        self.assertEqual(fixed, "今天多云，25 度。[1]")
 
 
 class VerifyClientTests(unittest.TestCase):
@@ -217,6 +264,71 @@ class VerifyClientTests(unittest.TestCase):
         self.assertEqual(replaces, [1])
         self.assertTrue(c.verification["fixed"])
         self.assertEqual(c.verification["problems"], [])
+
+    def test_self_check_meta_commentary_keeps_draft(self):
+        """回归（2026-11-29）：带说明的「自检通过」不是修正稿。
+
+        此类回复旧逻辑会被当成修正稿整段替换掉正常回答，用户看到
+        的是一句检查说明而不是答案。
+        """
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "今天多云，25 度。[1]"
+        meta = "自检通过，我逐条核对了数据与引用编号，均与资料一致。"
+        c, _, replaces, dones, _ = self._run(cfg, [
+            self.TOOL_EV,
+            [{"text": draft}, {"finish_reason": "stop", "tool_calls": []}],
+            [{"text": meta}, {"finish_reason": "stop", "tool_calls": []}],
+        ])
+        self.assertEqual(dones, [draft])        # 草稿保留
+        self.assertEqual(replaces, [])
+        self.assertFalse(c.verification["fixed"])
+
+    def test_self_check_marker_replaces_draft(self):
+        """显式【修正稿】标记：替换为标记之后的完整回答。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "今天多云，30 度。[1]"
+        c, _, replaces, dones, _ = self._run(cfg, [
+            self.TOOL_EV,
+            [{"text": draft}, {"finish_reason": "stop", "tool_calls": []}],
+            [{"text": "气温有误。\n【修正稿】今天多云，25 度。[1]"},
+             {"finish_reason": "stop", "tool_calls": []}],
+        ])
+        self.assertEqual(dones, ["今天多云，25 度。[1]"])
+        self.assertEqual(replaces, [1])
+        self.assertTrue(c.verification["fixed"])
+
+    def test_self_check_truncated_review_keeps_draft(self):
+        """自检稿自身被 length 截断：保留草稿（半截修正稿不可信）。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "今天多云，30 度。[1]"
+        c, _, replaces, dones, _ = self._run(cfg, [
+            self.TOOL_EV,
+            [{"text": draft}, {"finish_reason": "stop", "tool_calls": []}],
+            [{"text": "【修正稿】今天多云，25 度"},
+             {"finish_reason": "length", "tool_calls": []}],
+        ])
+        self.assertEqual(dones, [draft])
+        self.assertEqual(replaces, [])
+        self.assertFalse(c.verification["fixed"])
+
+    def test_complex_nonweb_question_triggers_review(self):
+        """没有联网资料时：复杂问题 / 用过工具也触发自检（旧逻辑不触发）。"""
+        cfg = {"api_key": "k", "serious_mode": True,
+               "web_search": False}
+        draft = "第一，A 的优点是便宜；第二，B 的优点是快。"
+        c, _, replaces, dones, state = self._run(
+            cfg, [
+                [{"text": draft},
+                 {"finish_reason": "stop", "tool_calls": []}],
+                [{"text": "自检通过"},
+                 {"finish_reason": "stop", "tool_calls": []}],
+            ],
+            user_text="请分别对比杭州和上海的气候、物价以及两地的宜居程度")
+        self.assertEqual(dones, [draft])
+        self.assertEqual(state["n"], 2)         # 发生过自检轮请求
+        # 自检指令应为 general 模式（没有联网资料可溯源）
+        review_msgs = state["last_payload"]["messages"]
+        self.assertIn("自洽", review_msgs[-1]["content"])
 
     def test_self_check_disabled_skips_review_round(self):
         cfg = {"api_key": "k", "serious_mode": True,

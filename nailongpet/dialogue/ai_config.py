@@ -160,6 +160,12 @@ DEFAULT_CONFIG = {
     # True=认真模式回答完成后加一轮模型自检：对照检索资料核对数字与
     # 引用，有问题输出修正稿替换草稿。程序侧引用校验不受此开关影响。
     "serious_self_check": True,
+    # ---- 思考模式（方案十质量修复 2026-11-29）----
+    # 透传给服务端的 reasoning_effort："none"=关闭思考（默认，兼容
+    # 本地/第三方网关——思考会吃掉 max_tokens 导致正文为空）；
+    # "low"/"medium"/"high"=开启思考（复杂推理更稳，配合截断续写）；
+    # 空串=不下发该参数（跟随服务商默认，OpenAI o 系列默认 medium）。
+    "reasoning_effort": "none",
     # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
     "connect_timeout_s": 15,  # 建连超时（秒）
     "read_timeout_s": 60,     # 读超时（秒）；本地模型建议 300

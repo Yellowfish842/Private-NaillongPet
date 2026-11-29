@@ -305,10 +305,15 @@ def _stream_round(payload, stop_event):
         "stream": True,
         "temperature": _safe_temperature(cfg.get("temperature", 0.8)),
         "max_tokens": int(cfg.get("max_tokens", 1024)),
-        # 关闭思考模式：思考内容会先流出来并把 max_tokens 吃光，
-        # 导致正文（content）永远为空、奶龙"不吭声"。官方开关 reasoning_effort=none。
-        "reasoning_effort": "none",
     }
+    # 思考模式开关（方案十质量修复，2026-11-29）：默认 "none" 关闭思考
+    # ——思考内容会先流出来并把 max_tokens 吃光，导致正文（content）
+    # 永远为空、奶龙"不吭声"。可配置："low"/"medium"/"high" 开启思考
+    # （复杂推理更稳，配合主循环的截断续写机制）；空串 = 不下发该
+    # 参数，跟随服务商默认（OpenAI o 系列默认 medium）。
+    effort = str(cfg.get("reasoning_effort", "none") or "").strip()
+    if effort:
+        body["reasoning_effort"] = effort
     if payload.get("tools"):
         body["tools"] = payload["tools"]
     # 代理降级序列：None=跟随环境/系统代理；末位强制直连兜底。

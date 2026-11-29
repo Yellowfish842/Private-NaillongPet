@@ -69,9 +69,9 @@ try:
         _renumber_results, filter_useful_sources, strip_answer_links,
     )
     from .ai_parts.verify import (
-        DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
-        is_complex_question, is_self_check_ok,
-        strip_out_of_range_citations,
+        DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
+        collect_problems, is_complex_question, is_self_check_ok,
+        parse_review_reply, strip_out_of_range_citations,
     )
     from .ai_parts.local_tools import parse_generated_files
 except ImportError:  # 被当成普通脚本运行
@@ -98,9 +98,9 @@ except ImportError:  # 被当成普通脚本运行
         _renumber_results, filter_useful_sources, strip_answer_links,
     )
     from ai_parts.verify import (
-        DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
-        is_complex_question, is_self_check_ok,
-        strip_out_of_range_citations,
+        DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
+        collect_problems, is_complex_question, is_self_check_ok,
+        parse_review_reply, strip_out_of_range_citations,
     )
     from ai_parts.local_tools import parse_generated_files
 
@@ -112,6 +112,37 @@ def _plain_text(user_text):
         return " ".join(p.get("text", "") for p in user_text
                         if isinstance(p, dict))
     return ""
+
+
+# ---------------------------------------------------------------------------
+# 回答质量保障（方案十 2026-11-29）：
+# 1) finish_reason=length 截断自动续写——此前回答超过 max_tokens 被拦腰
+#    砍断，不续写不提示（「没完成目标就结束」的最大来源）；
+# 2) 工具额度用尽后注入一次性收尾指令——此前模型查到一半被断粮，
+#    只能带着半成品草草交差；
+# 3) 自检轮协议化——修正稿必须带【修正稿】标记，检查说明不再误替换。
+# ---------------------------------------------------------------------------
+MAX_CONTINUATIONS = 3      # length 截断后的最大续写段数（防死循环烧 token）
+
+CONTINUE_PROMPT = (
+    "【继续输出】你的回答刚被长度上限截断了。请从中断处直接继续："
+    "不要重复已输出的任何内容，不要重新开头或改写，接着写完剩余部分，"
+    "直到自然收尾。"
+)
+
+BUDGET_WRAPUP_WEB = (
+    "【额度提示】联网查询轮数已用完（计算器/课表/记忆等本地工具仍可用）。"
+    "请现在就基于以上已获取的资料整理最终回答：\n"
+    "1. 已查到的数据正常给出并标注 [n] 来源；\n"
+    "2. 没查到或不确定的部分，明确写「未能核实」，禁止编造；\n"
+    "3. 资料已够就不要再联网搜索，直接完成回答。"
+)
+
+BUDGET_WRAPUP_ALL = (
+    "【额度提示】工具调用总轮数已达上限。请立即基于以上已获取的资料"
+    "给出最终回答：已确认的内容正常给出，未确认的明确说明「未能核实」，"
+    "禁止编造，不要再调用任何工具。"
+)
 
 
 def build_system_prompt(config):
@@ -178,6 +209,7 @@ class ChatClient(QThread):
         self.tool_materials = []        # 全部工具返回原文（诊断用）
         self.web_material_text = ""     # 联网工具资料拼接（数据溯源校验用）
         self.verification = None        # 交付前校验报告 {"problems": [...]}
+        self._complex_question = is_complex_question(_plain_text(user_text))
 
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
@@ -268,6 +300,9 @@ class ChatClient(QThread):
         seen_calls = {}
         web_rounds = 0      # 联网工具轮数（受 max_rounds 限制）
         total_rounds = 0    # 全部工具轮数（安全兜底，防死循环烧 token）
+        cont_rounds = 0     # length 截断已续写的段数（方案十质量修复一）
+        trunc_tool_retries = 0   # 工具调用参数被截断的原样重试次数
+        budget_notified = False  # 额度收尾指令只注入一次（质量修复二）
         chunks = []
         usage_total = None
         try:
@@ -280,6 +315,7 @@ class ChatClient(QThread):
                         include_web=web_enabled and web_rounds < max_rounds)
                 round_text = []
                 tool_calls = []
+                finish_reason = None
                 try:
                     for ev in _stream_round(payload, self._stop):
                         if self._stop.is_set():
@@ -294,6 +330,7 @@ class ChatClient(QThread):
                             self.sig_reasoning.emit(ev["reasoning"])
                         elif "tool_calls" in ev:
                             tool_calls = ev["tool_calls"]
+                            finish_reason = ev.get("finish_reason")
                             usage_total = _merge_usage(
                                 usage_total, ev.get("usage"))
                 except ChatError:
@@ -306,7 +343,29 @@ class ChatClient(QThread):
                 if self._stop.is_set():
                     return
                 if not tool_calls:
+                    # 质量修复一：finish_reason=length 说明回答被
+                    # max_tokens 掐断（没有 tool_calls、本轮有正文才有
+                    # 续写的意义）。把截断稿挂回上下文要求接着写，用户
+                    # 在气泡里看到的是无缝拼接的完整回答。
+                    if (finish_reason == "length"
+                            and "".join(round_text).strip()
+                            and cont_rounds < MAX_CONTINUATIONS):
+                        cont_rounds += 1
+                        messages.append({"role": "assistant",
+                                         "content": "".join(round_text)})
+                        messages.append({"role": "user",
+                                         "content": CONTINUE_PROMPT})
+                        self.sig_status.emit(
+                            "回答较长被截断，正在继续输出（第 %d 段）…"
+                            % (cont_rounds + 1))
+                        continue
                     break               # 模型给出最终回答，收工
+                # 工具调用回合自身被 length 截断（参数 JSON 不完整）：
+                # 原样重发本轮（有限次），避免拿残缺参数执行出无意义结果
+                if finish_reason == "length" and trunc_tool_retries < 2:
+                    trunc_tool_retries += 1
+                    self.sig_status.emit("工具调用参数被截断，正在重试…")
+                    continue
                 # 模型要求调用工具：执行后把结果作为 tool 消息回传，
                 # 继续下一轮。轮数分开计：联网工具轮受 max_rounds 限制，
                 # 本地工具轮只受总兜底——查课表/算数不烧联网额度。
@@ -320,7 +379,12 @@ class ChatClient(QThread):
                     "tool_calls": tool_calls,
                 })
                 for tc in tool_calls:
-                    content = self._exec_tool(tc)
+                    if total_rounds > TOTAL_TOOL_CAP:
+                        # 总兜底已破：不再执行（防个别网关无视 tools
+                        # 缺失继续发工具调用，原地死循环烧 token）
+                        content = BUDGET_WRAPUP_ALL
+                    else:
+                        content = self._exec_tool(tc)
                     fn = (tc.get("function") or {})
                     key = (fn.get("name") or "",
                            _canonical_args(fn.get("arguments")))
@@ -338,6 +402,21 @@ class ChatClient(QThread):
                         "role": "tool",
                         "tool_call_id": tc.get("id", ""),
                         "content": content,
+                    })
+                # 质量修复二：额度刚用尽时注入一次性收尾指令，让模型
+                # 立即基于已有资料整理回答并如实标注「未能核实」，
+                # 而不是被静默断粮后草草交差。
+                budget_out = (
+                    (web_rounds > 0 and web_enabled
+                     and web_rounds >= max_rounds)
+                    or total_rounds >= TOTAL_TOOL_CAP)
+                if budget_out and not budget_notified:
+                    budget_notified = True
+                    messages.append({
+                        "role": "user",
+                        "content": (BUDGET_WRAPUP_ALL
+                                    if total_rounds >= TOTAL_TOOL_CAP
+                                    else BUDGET_WRAPUP_WEB),
                     })
         except ChatError as e:
             if not self._stop.is_set():
@@ -363,14 +442,18 @@ class ChatClient(QThread):
             self.sig_done.emit("".join(chunks))
 
     def _verify_and_fix(self, cfg, messages, chunks):
-        """认真模式交付前校验（Agent 化改造）。
+        """认真模式交付前校验（Agent 化改造 + 方案十质量修复）。
 
         流程：
         1. 程序侧检查（零成本）：[n] 越界引用 + 具体数据溯源，得到疑点；
-        2. 模型自检轮（serious_self_check，默认开；本轮动用过联网工具
-           或存在疑点才触发）：把草稿与疑点发回模型复核——回复
-           「自检通过」保留草稿，否则用修正稿替换（先发 sig_replace
-           通知 UI 重置气泡，再整段重放修正稿）；
+        2. 模型自检轮（serious_self_check，默认开）：触发面从「动用过
+           联网工具」扩大到「有疑点 / 动用过任何工具 / 复杂问题」——
+           此前纯推理类复杂问题完全不过自检；把草稿与疑点发回模型
+           复核，回复按 parse_review_reply 解析：显式【修正稿】标记
+           才替换（sig_replace 通知 UI 重置气泡后整段重放），带说明
+           的「自检通过」或纯检查说明保留草稿；自检稿自身被截断
+           （finish_reason=length）一律保留草稿——半截修正稿不如
+           完整草稿；
         3. 兜底：清掉最终文本里仍越界的引用编号（编号是全局续号，
            越界即幻觉引用）。
 
@@ -383,16 +466,20 @@ class ChatClient(QThread):
         self.verification = {"problems": list(problems), "fixed": False}
         review_enabled = bool(cfg.get("serious_self_check", True))
         had_web = bool(self.sources or self.web_material_text.strip())
-        if problems or (review_enabled and had_web):
+        had_tools = bool(self.tool_materials)
+        if review_enabled and (problems or had_web or had_tools
+                               or self._complex_question):
             try:
                 self.sig_status.emit("自检中：正在核对回答与检索资料…")
                 review_msgs = list(messages) + [
                     {"role": "assistant", "content": draft},
                     {"role": "user",
-                     "content": build_review_prompt(problems)},
+                     "content": build_review_prompt(
+                         problems, general=not had_web)},
                 ]
                 payload = {"config": cfg, "messages": review_msgs}
                 review_chunks = []
+                review_finish = None
                 for ev in _stream_round(payload, self._stop):
                     if self._stop.is_set():
                         return chunks        # 用户停止：保留已有草稿
@@ -401,19 +488,22 @@ class ChatClient(QThread):
                     elif "reasoning" in ev:
                         self.reasoning_text += ev["reasoning"]
                         self.sig_reasoning.emit(ev["reasoning"])
-                    elif ev.get("usage") is not None:
-                        self.usage = _merge_usage(self.usage, ev["usage"])
+                    elif "tool_calls" in ev:
+                        review_finish = ev.get("finish_reason")
+                        self.usage = _merge_usage(self.usage, ev.get("usage"))
                 if self._stop.is_set():
                     return chunks
                 reviewed = "".join(review_chunks)
-                if (reviewed.strip() and not is_self_check_ok(reviewed)
-                        and reviewed.strip() != draft.strip()):
+                kind, fixed = parse_review_reply(reviewed)
+                if (kind == "fixed" and fixed
+                        and fixed.strip() != draft.strip()
+                        and review_finish != "length"):
                     # 修正稿替换草稿：UI 重置后整段重放
-                    chunks = [reviewed]
-                    draft = reviewed
+                    chunks = [fixed]
+                    draft = fixed
                     self.verification["fixed"] = True
                     self.sig_replace.emit()
-                    self.sig_delta.emit(reviewed)
+                    self.sig_delta.emit(fixed)
             except Exception:
                 pass                          # 自检轮失败：保留草稿
         # 兜底：清掉最终文本里仍越界的引用编号
