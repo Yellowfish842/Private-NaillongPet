@@ -8,8 +8,11 @@
    「Qt 摆位 ↔ 系统回灌几何」两套账本互相纠偏就是抖动的来源；
 2. **退回自算偏移时必须每帧重新基线**：窗口被屏幕边界钳住时，旧写法
    偏移量越积越多，表现为回弹/来回抖；
-3. **连续 Resize（拖边缘缩放）期间暂停整窗重绘**，松手后恢复：半透明
-   自绘背景板的窗口每 1px 重排文档 + 重绘整窗是缩放抖动的直接来源。
+3. **连续几何事件（拖边缘缩放 Resize / 按住标题栏拖动 Move）期间暂停
+   整窗重绘**，松手后恢复：半透明自绘背景板的窗口每 1px 重排文档 +
+   重绘整窗是缩放抖动的直接来源；2026-11-30 追加——缩放修好后用户
+   反馈「拖动很卡」，同一闸门推广到移动手势，拖动期间冻结整窗重绘
+   （流式刷新/光标闪烁不再和拖动手势抢主线程），静默后一次收尾重绘。
 
 运行：
     QT_QPA_PLATFORM=offscreen python3 -m unittest \
@@ -186,6 +189,31 @@ class ResizeRepaintGateTests(unittest.TestCase):
         self.assertEqual(win._ui_kit_backdrop.size(), win.size())
         self._wait(600)                       # 超过 RESIZE_IDLE_MS
         self.assertTrue(win.updatesEnabled(), "松手后必须恢复重绘")
+
+    def test_move_burst_gates_repaint_and_recovers(self):
+        """按住标题栏连续移动（连续 Move）同样冻结整窗重绘。
+
+        2026-11-30 用户反馈「缩放很流畅，但拖动很卡」——移动手势期间
+        流式刷新/光标闪烁仍会整窗重绘，和拖动手势抢主线程就是卡顿源。
+        """
+        win = self._make_styled()
+        self._wait(400)
+        for i in range(6):                    # 模拟拖标题栏的连续 Move
+            win.move(120 + i * 10, 90 + i * 4)
+            QApplication.processEvents()
+        self.assertFalse(win.updatesEnabled(),
+                         "连续 move（拖标题栏）期间应暂停整窗重绘")
+        self._wait(600)                       # 超过 GESTURE_IDLE_MS
+        self.assertTrue(win.updatesEnabled(), "停手后必须恢复重绘")
+
+    def test_single_move_keeps_repaint_on(self):
+        """单次 move（程序摆位/贴边吸附）不是拖动手势，不得冻结重绘。"""
+        win = self._make_styled()
+        self._wait(400)
+        win.move(150, 110)
+        QApplication.processEvents()
+        self.assertTrue(win.updatesEnabled(),
+                        "单次 move 不得关掉整窗重绘")
 
 
 if __name__ == "__main__":

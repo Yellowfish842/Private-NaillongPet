@@ -291,23 +291,34 @@ def apply_macos_native_titled(widget):
 
 
 # ============================================================================
-# 窗口淡入（show 时自动播放）+ 拖动边缘缩放期间的重绘闸门
+# 窗口淡入（show 时自动播放）+ 拖动/缩放手势期间的重绘闸门
 # ============================================================================
 class _WindowPolisher(QObject):
     """挂在顶层窗口上：show 播放 120ms 淡入；resize 同步背景板尺寸，并把
-    「拖动边缘缩放」的逐像素整窗重绘压成松手后的一次收尾重绘。
+    「拖动边缘缩放」「按住标题栏移动」期间的逐帧整窗重绘压成松手后的
+    一次收尾重绘。
 
-    为什么需要闸门（2026-11-30 用户反馈「拖动边框大量抖动」）：
+    为什么需要闸门（2026-11-30 用户反馈「拖动边框大量抖动」，修复缩放后
+    又反馈「拖动很卡」）：
     顶层窗口是 WA_TranslucentBackground + 半透明层 + 自绘圆角背景板，
     原生 Resizable 掩码（apply_macos_native_titled 为 CapsLock 中英切换
     补回来的）让 macOS 在缩放时**每 1px** 回灌一次 Resize——每帧都要重排
     文档 + 重绘渐变背景板 + 重画整屏气泡，主线程跟不上合成节拍，画面
-    就表现为拖边框时的高频抖动/撕裂。缩放中关掉整窗重绘（内容由窗口
-    服务器按旧位图过渡），松手 160ms 后一次性重绘，观感即恢复顺滑。
+    就表现为拖边框时的高频抖动/撕裂。
+    移动窗口同理：几何事件（Resize/Move）连续到达 = 用户正按住拖，此时
+    任何整窗重绘（流式回答刷新、输入光标闪烁、隐藏 QtWebEngine 的
+    Chromium runloop 源在事件跟踪模式下照常泵动）都在和拖动手势抢主
+    线程——实测正是「拖动卡」的来源。手势中关掉整窗重绘（内容由窗口
+    服务器按旧位图搬运），静默 160ms 视为松手，一次性重绘收尾；缩放
+    路径真机验证「冻结 + 收尾重绘」观感即顺滑，移动路径同一机制。
     """
 
-    RESIZE_IDLE_MS = 160   # 连续 Resize 静默这么久 = 用户已松手
-    RESIZE_BURST = 2       # 第 2 次连续 Resize 才关重绘，单次 resize 不误伤
+    GESTURE_IDLE_MS = 160   # 连续几何事件静默这么久 = 用户已松手
+    GESTURE_BURST = 2       # 第 2 次连续事件才关重绘，单次摆位不误伤
+
+    # 旧名保留（工作区验收脚本按此名打点）
+    RESIZE_IDLE_MS = GESTURE_IDLE_MS
+    RESIZE_BURST = GESTURE_BURST
 
     def __init__(self, widget, backdrop):
         super().__init__(widget)
@@ -317,7 +328,7 @@ class _WindowPolisher(QObject):
         self._resize_seq = 0
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
-        self._resize_timer.setInterval(self.RESIZE_IDLE_MS)
+        self._resize_timer.setInterval(self.GESTURE_IDLE_MS)
         self._resize_timer.timeout.connect(self._resize_settled)
 
     def eventFilter(self, obj, event):
@@ -332,18 +343,24 @@ class _WindowPolisher(QObject):
         elif et == QEvent.Resize:
             if self._backdrop is not None:
                 self._backdrop.setGeometry(self._widget.rect())
-            self._throttle_repaint_while_resizing()
+            self._throttle_repaint_during_gesture()
+        elif et == QEvent.Move:
+            self._throttle_repaint_during_gesture()
         elif et == QEvent.Close:
             self._resize_timer.stop()
             self._resize_settled()
         return False
 
+    # 兼容旧调用名（等价于手势闸门打点）
     def _throttle_repaint_while_resizing(self):
-        """缩放过程中暂停整窗重绘（只在连续 Resize 时生效）。"""
+        self._throttle_repaint_during_gesture()
+
+    def _throttle_repaint_during_gesture(self):
+        """拖动/缩放进行过程中暂停整窗重绘（只在连续事件时生效）。"""
         w = self._widget
         self._resize_seq += 1
-        self._resize_timer.start(self.RESIZE_IDLE_MS)
-        if self._resize_seq < self.RESIZE_BURST:
+        self._resize_timer.start(self.GESTURE_IDLE_MS)
+        if self._resize_seq < self.GESTURE_BURST:
             return
         try:
             if w.updatesEnabled():

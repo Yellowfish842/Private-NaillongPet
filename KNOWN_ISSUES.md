@@ -164,6 +164,18 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   必跑该模块（TESTMAP 已登记）。
 - **附带教训**：给无边框窗口做拖动/缩放，先问「谁拥有这扇窗的几何」——
   Qt 自算和系统原生只能留一个，混用必然抖。
+- **跟进（同日，用户反馈「缩放很流畅，但拖动的时候很卡」）**：缩放闸门
+  有效，但 startSystemMove 移动窗口观感发黏。真机量化（线程采样光标 vs
+  NSWindow.frame）：空闲拖动本身跟随正常（~35-60Hz、滞后数 px），说明
+  「卡」不是系统接管搬不动窗口，而是**手势期间主线程仍有整窗重绘**
+  （流式回答刷新、输入光标闪烁、隐藏 QtWebEngine 的 Chromium runloop
+  源在事件跟踪模式下照常泵动）与手势互相纠缠。修法：把缩放闸门推广
+  成**手势闸门**（`_WindowPolisher`，Resize/Move 共用同一计数与静默
+  计时器）——连续 Move（≥2 次）期间同样 `setUpdatesEnabled(False)`，
+  静默 160ms 视为松手，恢复并收尾重绘一次；单次 Move（程序摆位/贴边
+  吸附）不误伤。锁：`test_drag_border_jitter` 追加
+  `test_move_burst_gates_repaint_and_recovers` /
+  `test_single_move_keeps_repaint_on`（共 8 条）。
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 
