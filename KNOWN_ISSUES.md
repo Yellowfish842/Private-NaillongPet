@@ -79,3 +79,38 @@ QApplication`。`run_tests.sh` 按模块循环跑，天然规避；新写测试�
 macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去重 + 400ms 延迟
 判定（3fc465d、30b8c73），且 macOS 26 移除了 SetFlagsState 要判空。
 动 `capslock_fallback.py` 注意这两个历史约束。
+
+## 11. test_multiround_e2e 在 import 期抢建 QCoreApplication，毒死同进程后续模块（2026-11-30 已修）
+
+- **症状**：`test_serious_mode + test_failure_matrix + test_compaction +
+  test_quality_continuation + test_session_export + test_persona_cards`
+  组合跑 15 个类全部 setUpClass 报错
+  `'QCoreApplication' object has no attribute 'setQuitOnLastWindowClosed'`；
+  任意单跑全绿。
+- **根因**：`test_quality_continuation` 顶部 `from test_multiround_e2e import
+  run_client`，而该模块在 **import 期**执行
+  `app = QCoreApplication.instance() or QCoreApplication([])`——Qt 全局单例被
+  QCoreApplication 抢占后，后续模块 setUpClass 的
+  `QApplication.instance() or QApplication([])` 拿到的是 QCoreApplication
+  （它没有 setQuitOnLastWindowClosed），且 `or` 分支永远不会 new QApplication。
+- **修法**：`test_multiround_e2e` 改为惰性 `_ensure_app()`（run_client 内首
+  次调用才建，且优先复用已有实例）。**import 期不碰 Qt 单例**是与第 9 条同源
+  的纪律。
+- **防复发**：新测试模块禁止在 import 期 new Q*Application；需要 app 一律放
+  setUpClass 或惰性函数里。
+
+## 12. WorkBuddy 沙箱跑回归的两类环境噪音（不是项目 bug，别追着修）
+
+在 WorkBuddy agent 的受限 shell 里跑 `run_tests.sh` 可能出现：
+- timetable `test_service`/`test_sources` 大面积
+  `FileExistsError: mkdir .../data/imports`——沙箱注入的
+  `sitecustomize.py`（`/Applications/WorkBuddy.app/.../shim/`）broker 掉
+  `Path.mkdir` 且不透传 `exist_ok`。**验证方法**：`python3 -S` 跳过 shim 即
+  全绿；`run_tests.sh` 已内置自动检测 + 降级到 `-S`。
+- 网络类用例拿到代理编造的「HTTP 502 upstream connect failed」而不是拒连/
+  超时——沙箱注入 `HTTP_PROXY=http://127.0.0.1:<port>`。已修锁：
+  `test_aiimport.test_network_error_is_friendly` 内
+  `mock.patch.dict(os.environ, {}, clear=True)` 清空代理环境再打 port 9。
+- 偶发：个别对话用例在闸门里失败、重跑即过（同样疑为代理/broker 噪音）。
+  重跑一次确认，两次都红才当回归处理。
+

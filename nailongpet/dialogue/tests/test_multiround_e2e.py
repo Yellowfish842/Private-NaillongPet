@@ -14,11 +14,27 @@ from nailongpet.dialogue import ai_client
 
 from PyQt5.QtCore import QCoreApplication, QTimer
 
-app = QCoreApplication.instance() or QCoreApplication([])
+_app = None
+
+
+def _ensure_app():
+    """惰性创建 app：import 本模块不得抢占 Qt 单例。
+
+    若在 import 期就 new QCoreApplication，同进程里后续模块的
+    `QApplication.instance() or QApplication([])` 会拿到
+    QCoreApplication，setUpClass 调 setQuitOnLastWindowClosed 即报错，
+    整套一起跑时 15 个类全挂（单跑无恙、组合复现）。
+    """
+    global _app
+    inst = QCoreApplication.instance()
+    if inst is None:
+        _app = QCoreApplication([])   # 保持全局引用防回收
+    return QCoreApplication.instance()
 
 
 def run_client(cfg, history, user_text, timeout_ms=15000):
     """跑一个 ChatClient 到结束，收集信号。"""
+    _ensure_app()
     client = ai_client.ChatClient(cfg, history, user_text)
     deltas, done, failed, status = [], [], [], []
     client.sig_delta.connect(deltas.append)

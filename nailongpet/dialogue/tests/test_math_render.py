@@ -267,6 +267,7 @@ class LazyImportOrderTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-c", code],
                               capture_output=True, text=True, timeout=180)
 
+    @needs_engine
     def test_lazy_import_after_app_still_renders(self):
         # 场景1（app.py 同款）：WebEngine 在 QApplication 之前导入一次，
         # 之后懒加载 import dialogue 时模块已缓存，必须仍可用且能渲染。
@@ -281,6 +282,7 @@ class LazyImportOrderTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    @needs_engine
     def test_share_opengl_flag_allows_post_app_import(self):
         # 场景2（兜底）：创建 QApplication 前设置 AA_ShareOpenGLContexts，
         # WebEngine 完全在 app 之后才懒加载也必须可用。

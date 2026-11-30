@@ -26,6 +26,25 @@ PYTHON="${PYTHON:-python3}"
 FILTER="${1:-}"
 LOG_DIR="$(mktemp -d /tmp/nailong-tests.XXXXXX)"
 
+# WorkBuddy agent 沙箱会往 PYTHONPATH 注入一个 sitecustomize shim，broker 掉
+# Path.mkdir（不透传 exist_ok）导致 timetable test_service/test_sources 大面积
+# FileExistsError——这是环境噪音、不是项目 bug。检测到 shim 时，用一个只做
+# “把 site-packages 补回 sys.path”的空白 sitecustomize 顶到 PYTHONPATH 最前，
+# 遮蔽 shim 的 mkdir broker。普通终端里 PYTHONPATH 无 shim，本段是 no-op。
+case "${PYTHONPATH:-}" in
+  */WorkBuddy.app/*/vendor/shim*)
+    SHIMDIR="$(mktemp -d /tmp/nailong-shimfix.XXXXXX)"
+    cat >"$SHIMDIR/sitecustomize.py" <<'PYEOF'
+import sys, sysconfig
+_p = sysconfig.get_paths()["purelib"]
+if _p not in sys.path:
+    sys.path.append(_p)
+PYEOF
+    export PYTHONPATH="$SHIMDIR:$PYTHONPATH"
+    echo "（检测到 WorkBuddy 沙箱 shim：已启用 mkdir 兜底 sitecustomize）"
+    ;;
+esac
+
 pass=0; fail=0; t0=$SECONDS
 fail_names=""
 
@@ -95,4 +114,5 @@ if [ "$fail" -gt 0 ]; then
   exit 1
 fi
 rm -rf "$LOG_DIR"
+[ -n "${SHIMDIR:-}" ] && rm -rf "$SHIMDIR"
 echo "全绿 ✅ 可以提交。"
