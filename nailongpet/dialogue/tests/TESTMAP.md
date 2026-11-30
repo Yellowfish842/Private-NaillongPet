@@ -28,6 +28,7 @@
 | `ai_parts/tools.py` | `tool_registry` `multiround_e2e` | |
 | `ai_parts/verify.py` | `verify` `quality_continuation` | |
 | `chat_window.py` / `chat_parts/*` | `sessions` `attachments_sessions` `serious_mode` `image_preview` `bubbles_tokens` | |
+| `ui_kit.py`（TitleBar 拖动 / `_WindowPolisher` 重绘闸门 / 原生 Titled 掩码） | `drag_border_jitter` | 无边框窗口的几何只有一个主人：系统接管后 Qt 不得再搬窗；缩放中整窗重绘必须被闸门压住（见 KNOWN_ISSUES #14） |
 | `compaction.py` | `compaction` | |
 | `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口 |
 

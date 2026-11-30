@@ -19,7 +19,7 @@ tooltip 方案（2026-11-25 定稿）：纯原生触发链 + NailongTooltipStyle
 驱动 QToolTip）已移除——用户拍板「原来的悬停挺好的，改回上一版」。
 """
 from PyQt5.QtCore import Qt, QEvent, QObject, QPropertyAnimation, \
-    QEasingCurve
+    QEasingCurve, QTimer
 from PyQt5.QtGui import QPainter, QLinearGradient, QColor, QPen, QBrush
 from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QLabel, QPushButton, QProxyStyle, QStyle)
@@ -291,28 +291,79 @@ def apply_macos_native_titled(widget):
 
 
 # ============================================================================
-# 窗口淡入（show 时自动播放，无需调用方操心）
+# 窗口淡入（show 时自动播放）+ 拖动边缘缩放期间的重绘闸门
 # ============================================================================
 class _WindowPolisher(QObject):
-    """挂在顶层窗口上：每次 show 播放 120ms 淡入；resize 时同步背景板尺寸。"""
+    """挂在顶层窗口上：show 播放 120ms 淡入；resize 同步背景板尺寸，并把
+    「拖动边缘缩放」的逐像素整窗重绘压成松手后的一次收尾重绘。
+
+    为什么需要闸门（2026-11-30 用户反馈「拖动边框大量抖动」）：
+    顶层窗口是 WA_TranslucentBackground + 半透明层 + 自绘圆角背景板，
+    原生 Resizable 掩码（apply_macos_native_titled 为 CapsLock 中英切换
+    补回来的）让 macOS 在缩放时**每 1px** 回灌一次 Resize——每帧都要重排
+    文档 + 重绘渐变背景板 + 重画整屏气泡，主线程跟不上合成节拍，画面
+    就表现为拖边框时的高频抖动/撕裂。缩放中关掉整窗重绘（内容由窗口
+    服务器按旧位图过渡），松手 160ms 后一次性重绘，观感即恢复顺滑。
+    """
+
+    RESIZE_IDLE_MS = 160   # 连续 Resize 静默这么久 = 用户已松手
+    RESIZE_BURST = 2       # 第 2 次连续 Resize 才关重绘，单次 resize 不误伤
 
     def __init__(self, widget, backdrop):
         super().__init__(widget)
         self._widget = widget
         self._backdrop = backdrop
         self._anim = None
+        self._resize_seq = 0
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(self.RESIZE_IDLE_MS)
+        self._resize_timer.timeout.connect(self._resize_settled)
 
     def eventFilter(self, obj, event):
         if obj is not self._widget:
             return False
-        if event.type() == QEvent.Show:
+        et = event.type()
+        if et == QEvent.Show:
             # 每次显示前确保窗口是「原生普通窗口」身份（CapsLock 中英
             # 切换等系统功能依赖 Titled 掩码；幂等，见函数注释）
             apply_macos_native_titled(self._widget)
             self._fade()
-        elif event.type() == QEvent.Resize and self._backdrop is not None:
-            self._backdrop.setGeometry(self._widget.rect())
+        elif et == QEvent.Resize:
+            if self._backdrop is not None:
+                self._backdrop.setGeometry(self._widget.rect())
+            self._throttle_repaint_while_resizing()
+        elif et == QEvent.Close:
+            self._resize_timer.stop()
+            self._resize_settled()
         return False
+
+    def _throttle_repaint_while_resizing(self):
+        """缩放过程中暂停整窗重绘（只在连续 Resize 时生效）。"""
+        w = self._widget
+        self._resize_seq += 1
+        self._resize_timer.start(self.RESIZE_IDLE_MS)
+        if self._resize_seq < self.RESIZE_BURST:
+            return
+        try:
+            if w.updatesEnabled():
+                w.setUpdatesEnabled(False)
+        except RuntimeError:
+            pass   # 窗口已销毁
+
+    def _resize_settled(self):
+        """松手收尾：恢复重绘并整体刷一次（背景板 + 文档按新尺寸重排）。"""
+        self._resize_seq = 0
+        try:
+            w = self._widget
+        except RuntimeError:
+            return
+        try:
+            if not w.updatesEnabled():
+                w.setUpdatesEnabled(True)
+            w.update()
+        except RuntimeError:
+            pass   # 窗口已销毁
 
     def _fade(self):
         w = self._widget
@@ -596,10 +647,31 @@ class TitleBar(QWidget):
 
     # 拖动：按住标题栏移动整个窗口
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            win = self.window()
-            self._drag_offset = e.globalPos() - win.frameGeometry().topLeft()
+        if e.button() != Qt.LeftButton:
+            return
+        win = self.window()
+        # 优先把拖动交给窗口系统（macOS 走 performWindowDragWithEvent:、
+        # Windows 走系统移动循环）：由窗口服务器/合成器直接搬窗口，Qt 不再
+        # 每个鼠标事件 move() 一次，也就不存在「Qt 摆位 ↔ 系统回灌几何」
+        # 互相纠偏的高频抖动（2026-11-30 用户反馈「AI 对话拖边框/标题栏
+        # 大量抖动」的主因之一——无边框窗口的 NSWindow 掩码被原生改回
+        # Titled 后，自算 move 与系统 KVO 通知是两套几何账本）。
+        # 返回 False（X11 等不支持的后端）时才退回下面的自算拖动。
+        if self._start_system_move(win):
+            self._drag_offset = None
             e.accept()
+            return
+        self._drag_offset = e.globalPos() - win.frameGeometry().topLeft()
+        e.accept()
+
+    @staticmethod
+    def _start_system_move(win):
+        """请求窗口系统接管本次拖动；成功返回 True。"""
+        try:
+            wh = win.windowHandle()
+            return bool(wh is not None and wh.startSystemMove())
+        except Exception:
+            return False
 
     def mouseMoveEvent(self, e):
         if self._drag_offset is not None and e.buttons() & Qt.LeftButton:
@@ -611,6 +683,9 @@ class TitleBar(QWidget):
             else:
                 # 仅保留给其他无边框窗口；ChatWindow 必须走边界控制。
                 win.move(target)
+            # 每帧按窗口「实际落点」重新基线：被屏幕边界钳制时偏移量不会
+            # 越积越多（旧写法积累到一定量就出现回弹/抖动）。
+            self._drag_offset = e.globalPos() - win.frameGeometry().topLeft()
             e.accept()
 
     def mouseReleaseEvent(self, e):

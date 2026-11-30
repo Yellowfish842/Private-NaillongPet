@@ -1,0 +1,192 @@
+"""无边框窗口「拖动/缩放不抖动」的行为锁。
+
+对应 2026-11-30 用户反馈：AI 对话窗口拖动边框时大量抖动（移动窗口和
+改大小都抖，空闲与生成中都抖）。锁三件事：
+
+1. **标题栏按下优先交给窗口系统拖**（`QWindow.startSystemMove`）：
+   成功时 Qt 不再逐事件 `move()`，也不再留下偏移量给下一帧纠偏——
+   「Qt 摆位 ↔ 系统回灌几何」两套账本互相纠偏就是抖动的来源；
+2. **退回自算偏移时必须每帧重新基线**：窗口被屏幕边界钳住时，旧写法
+   偏移量越积越多，表现为回弹/来回抖；
+3. **连续 Resize（拖边缘缩放）期间暂停整窗重绘**，松手后恢复：半透明
+   自绘背景板的窗口每 1px 重排文档 + 重绘整窗是缩放抖动的直接来源。
+
+运行：
+    QT_QPA_PLATFORM=offscreen python3 -m unittest \
+        nailongpet.dialogue.tests.test_drag_border_jitter -v
+"""
+import os
+import unittest
+import unittest.mock as mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+
+from PyQt5.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PyQt5.QtGui import QWindow
+from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
+
+from nailongpet.dialogue.ui_kit import TitleBar, apply_chat_style
+
+
+class _FakeMouse(object):
+    """只实现 ui_kit 用到的那几个鼠标事件接口，避免构造 QMouseEvent 的
+    Qt5/Qt6 签名差异。"""
+
+    def __init__(self, global_pos, button=Qt.LeftButton,
+                 buttons=Qt.LeftButton):
+        self._g = QPoint(*global_pos)
+        self._button = button
+        self._buttons = buttons
+        self.accepted = False
+
+    def button(self):
+        return self._button
+
+    def buttons(self):
+        return self._buttons
+
+    def globalPos(self):
+        return self._g
+
+    def accept(self):
+        self.accepted = True
+
+
+class _ClampedWindow(QWidget):
+    """move() 会把 y 钳到 CLAMP_Y 以内，模拟「拖到屏幕下边缘拖不动」。"""
+
+    CLAMP_Y = 150
+
+    def move(self, *args):
+        pos = args[0] if len(args) == 1 else QPoint(args[0], args[1])
+        if pos.y() > self.CLAMP_Y:
+            pos = QPoint(pos.x(), self.CLAMP_Y)
+        return super().move(pos)
+
+
+def _make_window(cls=QWidget):
+    win = cls()
+    win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+    win.setMinimumSize(320, 300)
+    lay = QVBoxLayout(win)
+    bar = TitleBar("和奶龙聊天")
+    lay.addWidget(bar)
+    win.resize(400, 420)
+    win.move(100, 80)
+    win.show()
+    QApplication.processEvents()
+    return win, bar
+
+
+class TitleBarSystemMoveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_press_hands_drag_to_window_system(self):
+        """startSystemMove 成功 → 不留偏移量，Qt 不再自己搬窗口。"""
+        win, bar = _make_window()
+        with mock.patch.object(QWindow, "startSystemMove",
+                               return_value=True) as fake:
+            bar.mousePressEvent(_FakeMouse((500, 300)))
+            self.assertTrue(fake.called, "标题栏按下应优先请求系统接管拖动")
+        self.assertIsNone(bar._drag_offset,
+                          "系统接管后不得留下自算偏移量")
+        # 系统接管期间 Qt 侧的 move 事件不得再搬窗口
+        before = win.pos()
+        bar.mouseMoveEvent(_FakeMouse((620, 380)))
+        self.assertEqual(win.pos(), before,
+                         "系统接管后 Qt 不应再逐事件移动窗口")
+
+    def test_press_falls_back_when_unsupported(self):
+        """后端不支持（返回 False）→ 退回自算偏移拖动。"""
+        win, bar = _make_window()
+        with mock.patch.object(QWindow, "startSystemMove",
+                               return_value=False):
+            bar.mousePressEvent(_FakeMouse((500, 300)))
+        self.assertIsNotNone(bar._drag_offset, "不支持时必须建立自算偏移")
+        tl = win.frameGeometry().topLeft()
+        self.assertEqual(bar._drag_offset, QPoint(500, 300) - tl)
+        bar.mouseMoveEvent(_FakeMouse((560, 350)))
+        # 目标 = 鼠标全局 - 偏移 = (560-400, 350-220) = (160, 130)
+        self.assertEqual(win.frameGeometry().topLeft(), QPoint(160, 130))
+        self.assertEqual(bar._drag_offset,
+                         QPoint(560, 350) - QPoint(160, 130),
+                         "每帧按实际落点重新基线（钳制时不积累偏移）")
+
+    def test_fallback_rebaselines_so_clamp_does_not_jitter(self):
+        """被边界钳住时偏移量必须每帧重新基线：位置单调、无反转。"""
+        win, bar = _make_window(_ClampedWindow)
+        with mock.patch.object(QWindow, "startSystemMove",
+                               return_value=False):
+            bar.mousePressEvent(_FakeMouse((500, 300)))
+        ys = []
+        y = 300
+        for _ in range(12):
+            y += 40
+            bar.mouseMoveEvent(_FakeMouse((500, y)))
+            ys.append(win.pos().y())
+        self.assertTrue(all(b >= a for a, b in zip(ys, ys[1:])),
+                        "拖动过程中窗口位置不得来回反转（抖动）：%r" % ys)
+        self.assertTrue(all(v <= _ClampedWindow.CLAMP_Y for v in ys))
+        # 反向拖回：偏移量未积累误差，窗口应立刻跟着手走
+        y -= 40
+        bar.mouseMoveEvent(_FakeMouse((500, y)))
+        self.assertLess(win.pos().y(), _ClampedWindow.CLAMP_Y,
+                        "回拖应立刻生效（偏移量被钳制时重新基线）")
+
+    def test_no_window_handle_is_safe(self):
+        win, bar = _make_window()
+        with mock.patch.object(QWidget, "windowHandle", return_value=None):
+            self.assertFalse(TitleBar._start_system_move(win))
+
+
+class ResizeRepaintGateTests(unittest.TestCase):
+    """拖边缘缩放：连续 Resize 期间关整窗重绘，松手后恢复。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _wait(self, ms):
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec_()
+
+    def _make_styled(self):
+        win = QWidget()
+        win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        apply_chat_style(win)          # 装背景板 + _WindowPolisher
+        win.resize(400, 420)
+        win.show()
+        QApplication.processEvents()
+        return win
+
+    def test_single_resize_keeps_repaint_on(self):
+        win = self._make_styled()
+        # 先让上一轮的缩放闸门彻底收尾
+        self._wait(400)
+        win.resize(430, 450)
+        QApplication.processEvents()
+        self.assertTrue(win.updatesEnabled(),
+                        "单次 resize（布局/显示）不得关掉重绘")
+        self.assertEqual(win._ui_kit_backdrop.size(), win.size(),
+                        "背景板必须跟着窗口尺寸走")
+
+    def test_resize_burst_gates_repaint_and_recovers(self):
+        win = self._make_styled()
+        self._wait(400)
+        for i in range(6):                    # 模拟拖动边缘的连续 Resize
+            win.resize(420 + i * 8, 440 + i * 8)
+            QApplication.processEvents()
+        self.assertFalse(win.updatesEnabled(),
+                         "连续 resize（拖边框缩放）期间应暂停整窗重绘")
+        # 缩放中背景板几何仍要跟到位（恢复重绘后第一帧就是对的）
+        self.assertEqual(win._ui_kit_backdrop.size(), win.size())
+        self._wait(600)                       # 超过 RESIZE_IDLE_MS
+        self.assertTrue(win.updatesEnabled(), "松手后必须恢复重绘")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

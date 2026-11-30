@@ -133,3 +133,35 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **防复发**：`test_verify` 新增 4 条锁（narration 两条、自检轮关思考
   一条、思考分隔一条），TESTMAP「其他关键锁」已登记。
 
+## 14. 无边框窗口拖边框/标题栏大量抖动（2026-11-30 已修）
+
+- **症状**：AI 对话窗口拖动边框改大小、拖动标题栏移动窗口都出现高频
+  抖动，空闲和生成中都抖（用户 2026-11-30 反馈，两种拖动、两种时机
+  都复现）。
+- **根因**：为了让 CapsLock 中英切换生效，`apply_macos_native_titled`
+  把 `FramelessWindowHint` 窗口的 NSWindow 掩码原生改回
+  Titled|Resizable|FullSizeContentView（9f25db9），于是**同一扇窗口同时
+  有两套几何账本**：
+  1. 移动——`TitleBar` 自算偏移量，每个鼠标事件 Qt 侧 `move()` 一次，
+     而系统按 Titled 窗口维护自己的 frame 并 KVO 回灌，两边互相纠偏；
+     偏移量还只在按下时算一次，被屏幕边界钳住时误差逐帧累积 → 回弹/抖。
+  2. 缩放——原生 live resize 每 1px 回灌一次 Resize，而顶层窗口是
+     `WA_TranslucentBackground` + QPainter 自绘圆角背景板 + 整屏气泡文档，
+     每帧重排+重绘整窗跟不上合成节拍 → 内容滞后于窗口框，表现为抖动。
+- **修法**（都在 `ui_kit.py`）：
+  ① `TitleBar.mousePressEvent` 优先 `windowHandle().startSystemMove()`
+     （macOS 走 `performWindowDragWithEvent:`、Windows 走系统移动循环），
+     由窗口服务器搬窗口，Qt 不再逐事件 `move()`；后端不支持才退回自算
+     偏移，且**每帧按窗口实际落点重新基线**（钳住时不积累误差）。
+  ② `_WindowPolisher` 加缩放重绘闸门：连续 Resize（≥2 次）期间
+     `setUpdatesEnabled(False)`，最后一次 Resize 160ms 后恢复并整体
+     `update()` 一次；背景板几何照常每帧跟随，恢复重绘后首帧即正确。
+     单次 Resize（show/布局）不触发闸门，避免误伤首帧绘制。
+- **防复发**：`test_drag_border_jitter`（6 条锁：系统接管、接管后 Qt
+  不得再搬窗、不支持时退回自算、钳制下位置单调无反转且回拖立即生效、
+  单次 resize 不关重绘、连续 resize 关重绘并在松手后恢复）。动
+  `ui_kit.py` 的 `TitleBar` / `_WindowPolisher` / `apply_macos_native_titled`
+  必跑该模块（TESTMAP 已登记）。
+- **附带教训**：给无边框窗口做拖动/缩放，先问「谁拥有这扇窗的几何」——
+  Qt 自算和系统原生只能留一个，混用必然抖。
+
