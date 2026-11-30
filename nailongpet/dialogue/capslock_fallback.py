@@ -240,18 +240,71 @@ def _verify_after_release():
             # 系统已正常切换（或兜底后已生效）
             _log("ok: %s -> %s (held %.0fms)" % (press_src, now_src,
                                                  held * 1000))
-            return
-        # gate 失效：输入源没动
-        _log("gate miss: src stayed %s (held %.0fms) -> manual toggle"
-             % (press_src, held * 1000))
-        if _toggle_source() is not None:
-            _clear_caps_lock()
-            _notify("输入法已自动切换 ✓（系统切换偶发失效已兜底）；"
-                    "若打字仍是大写，请再短按一次 CapsLock 关闭大写锁定")
         else:
-            _notify("未能自动切换输入法，请手动点击菜单栏输入法图标切换")
+            # gate 失效：输入源没动
+            _log("gate miss: src stayed %s (held %.0fms) -> manual toggle"
+                 % (press_src, held * 1000))
+            if _toggle_source() is not None:
+                _clear_caps_lock()
+                _notify("输入法已自动切换 ✓（系统切换偶发失效已兜底）；"
+                        "若打字仍是大写，请再短按一次 CapsLock 关闭大写锁定")
+            else:
+                _notify("未能自动切换输入法，请手动点击菜单栏输入法图标切换")
+        _watch_caps_until_off()
     except Exception as exc:
         _log("verify error: %r" % exc)
+
+
+# ---------------- 大写锁定卡住的持续提示 ----------------
+
+_caps_watch = {"active": False, "warned": False}
+
+
+def _caps_is_on():
+    """当前大写锁定是否开启；失败返回 None。"""
+    try:
+        import ctypes
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/"
+                         "Versions/A/CoreGraphics")
+        cg.CGEventSourceFlagsState.restype = ctypes.c_ulonglong
+        cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int]
+        return bool(cg.CGEventSourceFlagsState(0) & (1 << 16))
+    except Exception:
+        return None
+
+
+def _watch_caps_until_off():
+    """大写开着时在状态栏持续警告，直到关闭（或 30s 超时）。"""
+    from PyQt5.QtCore import QTimer
+    if _caps_watch["active"]:
+        return
+    on = _caps_is_on()
+    if on is None:
+        return
+    _caps_watch["active"] = True
+    _caps_watch["warned"] = bool(on)
+    if on:
+        _notify("⚠️ 大写锁定开启中——打字会变大写；短按一次 CapsLock 可关闭")
+    deadline = time.monotonic() + 30.0
+
+    def poll():
+        try:
+            on = _caps_is_on()
+            if on is False or time.monotonic() > deadline:
+                if _caps_watch["warned"]:
+                    _notify("")   # 大写已关（或超时）：清状态栏
+                _caps_watch["active"] = False
+                _caps_watch["warned"] = False
+                return
+            if on:
+                # 持续刷新：盖过其他状态消息/清空定时器，保证警告常驻
+                _notify("⚠️ 大写锁定开启中——打字会变大写；"
+                        "短按一次 CapsLock 可关闭")
+            QTimer.singleShot(600, poll)
+        except Exception:
+            _caps_watch["active"] = False
+
+    QTimer.singleShot(600, poll)
 
 
 def install_fallback(app):
@@ -291,12 +344,18 @@ def install_fallback(app):
                                 _log("long press (%.0fms): skip"
                                      % (held * 1000))
                             elif _is_edit_focus():
-                                since_verify = (now - _state["last_verify"]
-                                                if _state["last_verify"]
-                                                else 999)
-                                if since_verify < 0.7:
-                                    _log("debounce: skip rapid repeat")
+                                # 防重入：以「上次调度时刻」计。verify 在
+                                # 400ms 后才执行，若按「执行时刻」判重，
+                                # 延迟窗口内到达的连按 Release 会全部漏网、
+                                # 各自调度验证 → 多次重复补切（实测发生）。
+                                since_sched = (now - _state["last_sched"]
+                                               if _state.get("last_sched")
+                                               else 999)
+                                if since_sched < 1.0:
+                                    _log("debounce: skip (sched %.0fs ago)"
+                                         % since_sched)
                                 else:
+                                    _state["last_sched"] = now
                                     QTimer.singleShot(
                                         400, _verify_after_release)
                     except Exception as exc:
