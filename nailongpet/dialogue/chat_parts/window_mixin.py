@@ -28,6 +28,10 @@ class WindowChromeMixin(object):
         self._view.setFrameShape(QFrame.NoFrame)
         self._view.setOpenLinks(False)
         self._view.setOpenExternalLinks(False)
+        # 消息文档关撤销栈：聊天 UI 没有撤销语义，而流式每帧整泡
+        # remove+insert 都往撤销栈压一份整段快照，长对话白白吃掉
+        # 等量内存（2026-11-30 流式卡顿/内存治理）
+        self._view.document().setUndoRedoEnabled(False)
         # 消息区拒收拖放：QTextBrowser 是 QAbstractScrollArea，真正接收
         # 拖放事件的是 viewport（外壳 setAcceptDrops(False) 管不到它，
         # 真机实测仍拖不进文件）——两层都要关，事件才能上抛到窗口。
@@ -40,6 +44,8 @@ class WindowChromeMixin(object):
         # 悬停在附件 chip 上弹浮动预览（highlighted：进链接发 href、
         # 离开发空串，正好对应「显示/隐藏预览」两个动作）
         self._view.highlighted.connect(self._on_link_hovered)
+        # 滚轮监听：滚动期间暂停流式整泡重画（见 _on_view_wheel）
+        self._view.viewport().installEventFilter(self)
         self._ensure_avatar_resource()
 
     def _ensure_avatar_resource(self):
@@ -279,6 +285,13 @@ class WindowChromeMixin(object):
     # ================= 事件 =================
     def eventFilter(self, obj, event):
         from PyQt5.QtCore import QEvent
+        # 消息区滚轮：通知流式重画暂停（QEvent.Wheel 即滚轮；PyQt5 无
+        # Qt4 的 QEvent.MouseWheel，误用会每次滚动抛 AttributeError）
+        if (self._view_is_built()
+                and obj is self._view.viewport()
+                and event.type() == QEvent.Wheel):
+            self._on_view_wheel()
+            return super().eventFilter(obj, event)
         if obj is self._input and event.type() == QEvent.KeyPress:
             # ⌘V（macOS Command = Qt.MetaModifier）兜底入口：剪贴板里是
             # 文件时直接加附件。拖放依赖 macOS 拖拽会话（本应用真机一直

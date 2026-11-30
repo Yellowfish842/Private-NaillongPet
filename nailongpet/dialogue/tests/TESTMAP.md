@@ -27,10 +27,10 @@
 | `ai_parts/local_tools.py` | `local_tools` `run_files` | |
 | `ai_parts/tools.py` | `tool_registry` `multiround_e2e` | |
 | `ai_parts/verify.py` | `verify` `quality_continuation` | |
-| `chat_window.py` / `chat_parts/*` | `sessions` `attachments_sessions` `serious_mode` `image_preview` `bubbles_tokens` | |
+| `chat_window.py` / `chat_parts/*` | `sessions` `attachments_sessions` `serious_mode` `image_preview` `bubbles_tokens` `stream_scroll` | 流式增量渲染/整泡重画/滚轮暂停在 `render_mixin.py`+`window_mixin.py`（见 KNOWN_ISSUES #15） |
 | `ui_kit.py`（TitleBar 拖动 / `_WindowPolisher` 重绘闸门 / 原生 Titled 掩码） | `drag_border_jitter` | 无边框窗口的几何只有一个主人：系统接管后 Qt 不得再搬窗；缩放中整窗重绘必须被闸门压住（见 KNOWN_ISSUES #14） |
 | `compaction.py` | `compaction` | |
-| `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口 |
+| `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口；`_md_html` 主循环对「# 开头却非标题」的行必须保证推进 i（裸 `#` 死循环锁，见 KNOWN_ISSUES #15 附带） |
 
 改完**任意**对话文件，最省事的正确姿势：`./run_tests.sh dialogue`（全量对话模块）。
 
@@ -69,6 +69,22 @@
 | 认真模式来源精选：只留回答真正用到的链接 | `serious_mode` |
 | usage 统计跨轮累计、会话 token 累计 | `bubbles_tokens` `copy_retry_totals` |
 | compaction 纯函数：超阈值压缩、不丢最近消息 | `compaction` |
+
+### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
+
+| 不变量 | 断言位置 |
+| --- | --- |
+| 逐行定稿：任意素材逐字喂入的定稿前缀 == 整段一次性扫描的边界 | `test_stream_boundary_incremental_matches_full` |
+| 增量渲染上屏文本（toPlainText）== 整段渲染（渲染器等价，前缀只渲一次） | `test_incremental_body_html_identical_for_all_samples` |
+| 定稿边界恒落在行尾换行后，绝不切进围栏/展示公式/表格/列表内部 | `test_boundary_never_splits_fences_math_tables` |
+| 定稿缓存随 `_reset_stream_pending` 清空（换会话/重画历史不残留旧前缀） | `test_reset_clears_finalization_cache` |
+| 滚轮活跃标记 `_user_scrolling` + 停滚 260ms 定时器复位 | `test_wheel_marks_scrolling_and_pause_expires` |
+| 滚动期间整泡重画跳过、文档零改写、脏标记保留；停滚后 flush 补画不丢内容 | `test_rewrite_skipped_while_scrolling_then_catches_up` |
+| 滚动期间 flush 让流式定时器保活轮询（不丢后续增量） | `test_flush_keeps_timer_alive_while_scrolling` |
+| 完成收尾 `_replace_pending_bubble` 不受滚动暂停影响（最终内容必上屏） | `test_finish_replaces_even_while_scrolling` |
+| 消息文档撤销栈关闭（长会话不积压整段快照），输入框仍保留撤销 | `test_message_document_undo_disabled` |
+| 撤销栈关闭后连续整泡重画不累积撤销数据（`isUndoAvailable` 恒 False） | `test_rewrite_undo_stack_not_grown` |
+| `_md_html` 遇「# 开头却非标题」的行（裸 `#`/`#hashtag`/`#1`）不得死循环 | `markdown_render` `test_hash_like_lines_do_not_hang` |
 
 ## 三、MockLLM 使用陷阱（写新测试必读）
 

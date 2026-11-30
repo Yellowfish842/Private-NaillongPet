@@ -165,3 +165,58 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **附带教训**：给无边框窗口做拖动/缩放，先问「谁拥有这扇窗的几何」——
   Qt 自算和系统原生只能留一个，混用必然抖。
 
+## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
+
+- **症状**：AI 对话窗口流式回复正在生成时，用滚轮上下滚动消息区出现
+  肉眼可见的掉帧/卡顿（用户 2026-11-30 反馈）。生成结束后滚动正常。
+- **根因**（三处叠加，都在流式整泡重画这条唯一上屏路径上）：
+  1. **尾部每帧整段重渲染**：增量渲染只按「空行 / 闭合围栏」定稿前缀，
+     长段落**内部**没有空行 → 每一帧都把整个不断变长的尾段重新过一遍
+     Markdown/公式（实测 ~34ms/帧）。段落越长越卡。
+  2. **重画撞滚动帧**：每帧 `removeSelectedText + insertHtml` 整泡改写
+     让 `QTextDocument` 的行布局缓存作废，滚动帧要重建布局，与重画帧
+     冲突即掉帧。
+  3. **撤销栈内存**：消息文档默认开撤销栈，每帧整泡改写压入一份整段
+     快照，长对话纯浪费内存、拖慢改写。
+- **修法**：
+  ① `render_mixin._stream_safe_boundary` 重写为**逐行定稿状态机**
+     （`_stream_advance_state`）：只要行尾不落在列表/表格/引用/标题/
+     未闭合围栏/展示公式（含行内 `$$`/`\[` 定界符逐字符统计净开放数）
+     内部，就允许在该换行后定稿——长段落逐行定稿，尾部只剩当前生长行，
+     渲染量从「整段」降到「一行」。实证：连续纯文本分块渲染
+     (`<div>A</div><div>B</div>`) 与整段渲染 (`<div>A<br>B</div>`) 的
+     `toPlainText` 与 `blockBoundingRect` 版式逐字一致，故定稿安全。
+  ② `window_mixin._build_view` 给 viewport 装事件过滤器，滚轮事件 →
+     `_on_view_wheel` 置 `_user_scrolling=True` 并起 260ms 单发定时器；
+     `_rewrite_pending_bubble` 在 `_user_scrolling` 期间**直接跳过**
+     （脏标记保留），停滚到点由流式定时器保活轮询补画。重画体
+     `setUpdatesEnabled(False)` + `beginEditBlock/endEditBlock` 把
+     remove+insert 合并成一帧一次布局。
+  ③ `_build_view` 里 `document().setUndoRedoEnabled(False)`（聊天 UI 无
+     撤销语义），输入框不受影响。
+- **附带修出一个真死循环（重要）**：逐行定稿后 `render_mixin` 会把每个
+  中间前缀（含裸 `#`）喂给 `_md_html`。`markdown_render._md_html` 主循环的
+  「普通文本行」分支，遇到首行 `startswith("#")` 却**不匹配标题正则**
+  （标题要求 `#{1,6}\s+`）的行——裸 `#`、`#hashtag`、`#1`、`#######`——
+  收集 `while` 第一次迭代即 `break` 且**不推进 `i`**，外层 `while i<n`
+  永不前进 → **无限循环**。流式生成标题时首 token 必是裸 `#`，真机即整窗
+  卡死。修法：收集循环 `break` 条件加 `para and` 前置守卫，保证至少消费
+  一行。
+- **防复发**：
+  - `test_stream_scroll`（10 条：逐行定稿增量==全量、增量==整段 toPlainText、
+    边界不切围栏/公式、reset 清缓存、滚轮标记/暂停期间文档零改写+脏标记
+    保留、flush 保活、完成收尾不受暂停影响、消息文档关撤销栈、重画不累积
+    undoAvailable）。
+  - `test_markdown_render.test_hash_like_lines_do_not_hang`（alarm 兜底，
+    回退成死循环即快速失败）。
+  - `test_bubbles_tokens.test_safe_boundary_only_at_safe_line_ends` 更新为
+    新签名契约（含 `$$\nx\n$$\ntail` 瞬时 0 / 补一行后 13 的真实边界）。
+- **附带教训**：
+  1. 流式渲染的「增量」必须做到**只重渲染新增部分**，否则长回复下每帧
+     成本随长度线性增长，UI 必然卡。
+  2. 逐字符喂渲染器做增量时，渲染器**每个中间态都必须能自洽处理**——
+     裸 `#` 这种「半个标题」的瞬时态正是死循环温床。
+  3. 滚动掉帧的常见根因是「滚动期间仍在改写文档让布局缓存反复作废」，
+     优先让「用户主动操作」期间暂停后台改写。
+
+

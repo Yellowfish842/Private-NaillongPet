@@ -585,10 +585,10 @@ def _md_html(text, code_key=None, code_sink=None, images=None):
         para = []
         while i < n:
             l2 = lines[i].strip()
-            if (not l2 or l2.startswith(("```", "#", ">"))
-                    or _LIST_RE.match(lines[i])
-                    or ("|" in lines[i] and i + 1 < n
-                        and _is_table_sep(lines[i + 1]))):
+            if (para and (not l2 or l2.startswith(("```", "#", ">"))
+                          or _LIST_RE.match(lines[i])
+                          or ("|" in lines[i] and i + 1 < n
+                              and _is_table_sep(lines[i + 1])))):
                 break
             para.append(_md_inline(_esc_html(lines[i].strip())))
             i += 1

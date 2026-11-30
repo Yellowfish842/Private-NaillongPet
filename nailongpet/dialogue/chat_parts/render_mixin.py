@@ -514,81 +514,151 @@ class BubbleRenderMixin(object):
         return "".join(parts)
 
     # ---------------- 流式增量渲染：稳定前缀缓存 + 活跃尾部 ----------------
-    @staticmethod
-    def _stream_safe_boundary(text):
-        r"""流式增量渲染的安全切分点（字符下标，恒落在行边界）。
+    # 定稿只允许切在「空行 / 刚闭合的围栏·公式 / 纯文本行」之后，
+    # 绝不切进列表、表格、引用、标题、展示公式、代码围栏这些跨行
+    # 结构内部——列表/表格/引用/标题等成员行归入 special，行尾一律
+    # 不可切，故整块结构永不被拆到前缀与尾部两侧，「前缀 + 尾部」
+    # 分别渲染与整段一次性渲染逐字一致（toPlainText 与版式都一致）。
+    _HEAD_RE = None
+    _HR_RE = None
+    _LIST_RE_S = None
 
-        保证「前缀单独渲染」与「整段渲染」结果一致：
-        - 只在空行后切（Markdown 的块级结构天然在空行处断开），
-          其次是刚闭合的代码围栏行尾；
-        - 绝不切进未闭合的 ``` 围栏或独立行展示公式（$$ / \[）内部
-          ——这两类结构会跨行合并渲染，切开会产生不同结果。
-        找不到安全点（回复开头就在围栏/公式里）返回 0，即整段当
-        尾部逐帧重渲染，与旧行为一致。
+    @classmethod
+    def _stream_block_res(cls):
+        import re
+        cls._HEAD_RE = re.compile(r"^#{1,6}\s+")
+        cls._HR_RE = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
+        cls._LIST_RE_S = re.compile(r"^\s*([-*+]|\d+[.、)])\s+")
+
+    @classmethod
+    def _is_special_line(cls, stripped):
+        """跨行块级结构的成员行：围栏/引用/标题/列表/表格（含 |）/
+        展示公式起讫行。这些行尾不可定稿，避免把整块拆进前缀与尾部。
         """
-        boundary = 0
-        pos = 0
-        in_code = False
-        in_math = False
-        for line in text.splitlines(True):      # keepends
-            stripped = line.strip()
-            end = pos + len(line)
-            if in_code:
-                # 围栏闭合行之后是安全边界（整个代码块已完整）
-                if stripped.startswith("```"):
-                    in_code = False
-                    boundary = end
-            elif in_math:
-                if stripped in ("$$", r"\]"):
-                    in_math = False
-                    boundary = end
-                elif stripped.startswith("```"):
-                    # 展示公式中途出现围栏：公式合并中止、转入代码块
-                    in_math = False
-                    in_code = True
-            else:
-                if stripped.startswith("```"):
-                    in_code = True
-                elif stripped in ("$$", r"\["):
-                    in_math = True
-                elif not stripped:
-                    boundary = end              # 空行 = 段落边界
-            pos = end
+        if cls._HEAD_RE is None:
+            cls._stream_block_res()
+        return (stripped.startswith(("```", ">", "#"))
+                or "|" in stripped
+                or stripped.startswith(("$", "\\"))
+                or bool(cls._HEAD_RE.match(stripped))
+                or bool(cls._HR_RE.match(stripped))
+                or bool(cls._LIST_RE_S.match(stripped)))
+
+    def _stream_advance_state(self, line, in_code, math_mode):
+        """把一条完整行（含换行）并入定稿状态机，返回
+        (cuttable_after, in_code, math_mode)。
+
+        cuttable_after=True ⇔ 该行行尾（下一行行首）可放定稿边界。
+        未闭合围栏·展示公式内部、列表/表格/引用/标题/含公式定界符的
+        行尾一律 False——它们的整块结构因此不会被切进前缀与尾部。
+
+        展示公式定界符（$$ / \\[ / \\]）可在行内任意位置出现（模型常
+        写「文字 $$\\n…\\n$$ 收尾」），故逐行统计定界符净开放数，
+        只要行结束时仍在公式块内就不可切。
+        """
+        stripped = line.strip()
+        if in_code:
+            if stripped.startswith("```"):
+                return True, False, math_mode      # 刚闭合围栏：行尾可切
+            return False, True, math_mode
+        if stripped.startswith("```"):
+            return False, True, math_mode          # 开围栏：内部不可切
+        mode = math_mode
+        has_delim = False
+        i, n = 0, len(line)
+        while i < n:
+            if line.startswith("$$", i):
+                has_delim = True
+                mode = "" if mode == "$$" else ("$$" if mode == "" else mode)
+                i += 2
+                continue
+            if line.startswith(r"\[", i):
+                has_delim = True
+                if mode == "":
+                    mode = r"\["
+                i += 2
+                continue
+            if line.startswith(r"\]", i):
+                has_delim = True
+                if mode == r"\[":
+                    mode = ""
+                i += 2
+                continue
+            i += 1
+        # 行结束仍在公式块内 → 不可切；含定界符的行本身也不切（保守，
+        # 其后的纯文本行再切），避免把成行 $$x$$ 或跨行公式的起讫切断
+        if mode or has_delim:
+            return False, False, mode
+        if self._is_special_line(stripped):
+            return False, False, mode              # 列表/表格/引用…不切
+        return True, False, mode                   # 空行 / 纯文本行：可切
+
+    def _stream_safe_boundary(self, text, start=0, in_code=False,
+                              math_mode=""):
+        """扫描 text[start:]，返回可安全定稿的最靠后行首下标。
+
+        对每条完整行跑状态机，把「本行使状态机出所有跨行结构且行尾
+        判为可切」的位置记为候选边界（取最靠后者）。当前行不完整
+        （无换行结尾、正在生长）时停止推进——生长行永远留在尾部。
+        返回 boundary（== start 表示暂无新增可定稿内容）。
+
+        边界恒落在「状态机已出围栏/公式」处，故调用方定稿后可用
+        in_code=False/math_mode="" 从 boundary 增量续扫，逐帧结果与
+        一次性全量扫描一致（锁：test_stream_boundary_incremental_matches_full）。
+        """
+        if self._HEAD_RE is None:
+            self._stream_block_res()
+        pos = start
+        boundary = start
+        while pos < len(text):
+            nl = text.find("\n", pos)
+            if nl < 0:
+                break                       # 末行仍在生长：停止推进
+            line = text[pos:nl + 1]
+            cuttable, in_code, math_mode = self._stream_advance_state(
+                line, in_code, math_mode)
+            if cuttable and not in_code and not math_mode:
+                boundary = nl + 1
+            pos = nl + 1
         return boundary
 
     def _stream_body_html(self, text):
-        """流式正文增量渲染：稳定前缀缓存 + 每帧只渲染活跃尾部。
+        """流式正文增量渲染：逐行定稿的稳定前缀 + 每帧只渲染活跃尾部。
 
         旧实现每帧对全文跑 _md_html（_md_inline 逐字符扫描 + 多趟
         正则），长回复单帧成本 O(全文)、累计 O(n²)——UI 线程被周期性
-        卡住，滚轮事件排队合并，表现为滚动卡顿。切成前缀+尾部后，
-        前缀只在变长时（约每个段落一次）重渲染并缓存，每帧成本降为
-        O(增量)。
+        卡住，滚轮事件排队合并，表现为滚动卡顿。第一版修复只在
+        「空行/闭合围栏」处定稿前缀，长段落内部仍每帧整段重渲染，
+        实测单帧约 34ms 一样卡；现在把定稿粒度细化到「空行/纯文本行/
+        闭合结构」级：定稿前缀每帧只推进到最后一个安全行界，活跃尾部
+        恒为「最近一段未定稿内容（生长中的当前行 + 其所在列表/表格/
+        公式整块）」，单帧成本降为 O(尾部)。切分规则见 _stream_advance_state，
+        保证与整段一次性渲染逐字一致（锁：test_incremental_output_identical_to_full_render、
+        test_stream_boundary_incremental_matches_full、test_stream_boundary_never_splits_blocks）。
 
         前缀渲染前去掉末尾一个换行：split("\n") 会给「以 \n 结尾的
-        文本」多出一个幻影空行（渲染成多余 <br>），而该换行本身代表
-        边界处的空行/行尾，应由尾部首行衔接，去掉后才与整段渲染逐字
-        一致。
+        文本」多出一个幻影空行（渲染成多余 <br>），去掉后才与整段
+        渲染逐字一致。
         """
         text = text or ""
-        cut = self._stream_safe_boundary(text)
-        if cut:
-            prefix_src = text[:cut]
-            key = (cut, hash(prefix_src))
-            if key != self._stream_prefix_key or \
-                    self._stream_prefix_html is None:
-                render_src = prefix_src[:-1] \
-                    if prefix_src.endswith("\n") else prefix_src
-                self._stream_prefix_html = self._math_markdown_html(
-                    render_src, math_images=False)
-                self._stream_prefix_key = key
-        else:
-            self._stream_prefix_key = None
-            self._stream_prefix_html = ""
+        fin = self._stream_fin_text
+        if not text.startswith(fin):
+            # 文本整体替换（自检修正/续写种子/回退）：定稿区作废重扫
+            fin = ""
+            self._stream_fin_text = ""
+            self._stream_fin_html = ""
+        cut = self._stream_safe_boundary(text, start=len(fin))
+        if cut > len(fin):
+            prefix_src = text[len(fin):cut]
+            render_src = prefix_src[:-1] \
+                if prefix_src.endswith("\n") else prefix_src
+            self._stream_fin_html += self._math_markdown_html(
+                render_src, math_images=False)
+            self._stream_fin_text = text[:cut]
         tail = text[cut:]
         if not tail:
-            return self._stream_prefix_html
-        return self._stream_prefix_html + self._math_markdown_html(
+            return self._stream_fin_html
+        return self._stream_fin_html + self._math_markdown_html(
             tail, math_images=False)
 
     def _update_streaming_bubble(self):
@@ -606,29 +676,48 @@ class BubbleRenderMixin(object):
         改为「先渲染再输出」后统一走 _rewrite_pending_bubble——增量
         不再直接插入，_stream_pending_text 只作脏标记。30ms 合批 +
         自适应节流（120ms 起，慢帧退避）由 _rewrite_pending_bubble
-        内部保证。
+        内部保证；用户滚轮活跃期间整泡重画暂停（见 _user_scrolling），
+        定时器保活轮询，停手即恢复续流。
         """
+        if self._stream_start is None or not self._stream_pending_text:
+            if self._stream_timer.isActive():
+                self._stream_timer.stop()
+            return
+        if self._user_scrolling:
+            # 滚动暂停：不消费脏标记，300ms 后轮询重试（保活）
+            if not self._stream_timer.isActive():
+                self._stream_timer.start(300)
+            return
         if self._stream_timer.isActive():
             self._stream_timer.stop()
-        if self._stream_start is None or not self._stream_pending_text:
-            return
         self._rewrite_pending_bubble()
 
-    def _rewrite_pending_bubble(self):
+    def _on_view_wheel(self):
+        """消息区滚轮：标记「用户滚动中」并起暂停窗口。流式整泡重画
+        在滚动期间跳过——remove+insert 会让 QTextDocument 的行布局
+        缓存作废，滚动帧撞上重画帧就是肉眼可见的卡顿（2026-11-30
+        用户反馈「生成时上下滚动明显卡顿」）。停滚 260ms 自动恢复，
+        期间的增量由脏标记合并补画，不丢内容。"""
+        self._user_scrolling = True
+        self._scroll_pause_timer.start()
+
+    def _rewrite_pending_bubble(self, force=False):
         """整泡重画待回复气泡（渲染式流式的唯一上屏路径）。
 
         步骤块/思考区/正文增量变化时都走这里：增量先经 Markdown/公式
-        渲染再重画。直接调用（步骤切换等低频事件）立即重画；由定时器
-        驱动的正文重画带自适应节流（120ms 起，慢帧自动退避到 250/400ms），
-        避免长回答的重画帧连环挤占主线程——这是流式期间滚动卡顿的
-        另一来源。重画期间 setUpdatesEnabled(False) 把 remove+insert
-        的两次重绘合并为一帧；重画后重算流式游标标记，待落脏标记一并
-        清空。
+        渲染再重画。直接调用（步骤切换、完成收尾 force=True 等）立即
+        重画；由脏标记驱动的正文重画带两道闸门——①用户滚轮活跃时
+        跳过（_user_scrolling，停滚即由定时器恢复）②自适应节流
+        （120ms 起，慢帧自动退避到 250/400ms）。重画期间
+        setUpdatesEnabled(False) 把 remove+insert 的两次重绘合并为
+        一帧；重画后重算流式游标标记，待落脏标记一并清空。
         """
         if self._stream_start is None:
             return
         import time as _time
-        if self._stream_pending_text:
+        if self._stream_pending_text and not force:
+            if self._user_scrolling:
+                return
             now = _time.monotonic()
             if (self._stream_last_rewrite
                     and now - self._stream_last_rewrite
@@ -654,13 +743,18 @@ class BubbleRenderMixin(object):
         view = self._view
         view.setUpdatesEnabled(False)
         try:
-            cursor = QTextCursor(self._view.document())
-            cursor.setPosition(self._stream_bubble_start)
-            cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
-            cursor.removeSelectedText()
+            # remove+insert 合并成单个编辑块：一次文档变更信号、
+            # 一次布局重排（消息文档已关撤销栈，编辑块同时免去
+            # 逐命令合并开销）
+            edit = QTextCursor(self._view.document())
+            edit.beginEditBlock()
+            edit.setPosition(self._stream_bubble_start)
+            edit.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+            edit.removeSelectedText()
             start, end = self._append_html_region(self._bubble_html(
                 "assistant", text, pending=True, steps=self._stream_steps,
                 reasoning=reasoning, body_html=body_html))
+            edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
         self._stream_bubble_start = start
@@ -687,8 +781,9 @@ class BubbleRenderMixin(object):
         self._stream_pending_text = ""
         self._stream_last_rewrite = 0.0
         self._stream_rewrite_interval = 0.12   # 自适应节流复位
-        self._stream_prefix_key = None         # 增量渲染前缀缓存复位
-        self._stream_prefix_html = ""
+        # 增量渲染定稿区复位（逐行定稿状态机，见 _stream_body_html）
+        self._stream_fin_text = ""
+        self._stream_fin_html = ""
         self._stream_start = None
         self._stream_view_index = None
         self._stream_end = None
@@ -720,24 +815,33 @@ class BubbleRenderMixin(object):
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
-        cursor = QTextCursor(self._view.document())
-        cursor.setPosition(self._stream_bubble_start)
-        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
-        cursor.removeSelectedText()
-        self._reset_stream_pending()
-        m = self._history_view_messages[idx]
-        self._append_html_region(self._bubble_html(
-            "assistant", m["text"], error=bool(error),
-            terminated=bool(m.get("terminated")),
-            message_id=m["id"],
-            tokens=m.get("tokens"), sources=m.get("sources"),
-            reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
-            files=m.get("files") or []))
+        self._user_scrolling = False   # 完成收尾：滚动暂停窗口作废
+        view = self._view
+        view.setUpdatesEnabled(False)  # remove+insert 合并成一帧
+        try:
+            edit = QTextCursor(self._view.document())
+            edit.beginEditBlock()
+            edit.setPosition(self._stream_bubble_start)
+            edit.setPosition(self._stream_end, QTextCursor.KeepAnchor)
+            edit.removeSelectedText()
+            self._reset_stream_pending()
+            m = self._history_view_messages[idx]
+            self._append_html_region(self._bubble_html(
+                "assistant", m["text"], error=bool(error),
+                terminated=bool(m.get("terminated")),
+                message_id=m["id"],
+                tokens=m.get("tokens"), sources=m.get("sources"),
+                reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                files=m.get("files") or []))
+            edit.endEditBlock()
+        finally:
+            view.setUpdatesEnabled(True)
         sb.setValue(sb.maximum() if at_bottom else old_value)
 
     def _remove_pending_bubble(self):
         if self._stream_start is None:
             return
+        self._user_scrolling = False   # 滚动暂停窗口作废
         del self._history_view_messages[self._stream_view_index]
         sb = self._view.verticalScrollBar()
         old_value = sb.value()

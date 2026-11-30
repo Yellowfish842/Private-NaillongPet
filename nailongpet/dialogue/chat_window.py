@@ -151,10 +151,17 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._stream_timer.timeout.connect(self._flush_streaming_bubble)
         self._stream_pending_text = ""
         self._stream_last_rewrite = 0.0  # 上次整泡重画时刻（渲染式流式节流）
-        # 流式增量渲染（滚动卡顿修复）：稳定前缀缓存 + 自适应重画节流
-        self._stream_prefix_key = None       # 前缀缓存键 (切分点, hash)
-        self._stream_prefix_html = ""        # 前缀已渲染 HTML
+        # 流式增量渲染（滚动卡顿修复）：逐行定稿前缀 + 自适应重画节流
+        self._stream_fin_text = ""           # 已定稿原文前缀
+        self._stream_fin_html = ""           # 已定稿前缀的渲染 HTML
         self._stream_rewrite_interval = 0.12 # 重画最小间隔（秒，自适应）
+        # 滚动暂停重画：滚轮活跃期间不重画文档（停滚 260ms 恢复）
+        self._user_scrolling = False
+        self._scroll_pause_timer = QTimer(self)
+        self._scroll_pause_timer.setSingleShot(True)
+        self._scroll_pause_timer.setInterval(260)
+        self._scroll_pause_timer.timeout.connect(
+            lambda: setattr(self, "_user_scrolling", False))
         self._stream_start = None
         self._stream_end = None
         self._stream_bubble_start = None

@@ -64,6 +64,35 @@ class MdHtmlTests(unittest.TestCase):
         self.assertIn("font-weight:600", html)
         self.assertIn("标题", html)
 
+    def test_hash_like_lines_do_not_hang(self):
+        """以 # 开头却非标题的行不得让 _md_html 死循环（流式卡顿回归锁）。
+
+        「普通文本行」收集循环旧实现遇到首行 startswith("#")（但标题正则
+        要求 `#{1,6}\\s+` 不匹配，如裸 "#"/"#hashtag"/"#1"/"#######"）时
+        第一次迭代即 break 且不推进 i，外层 while 永不前进 → 无限循环。
+        流式生成标题时首个 token 必是裸 "#"，真机表现为整窗卡死。
+        用 alarm 兜底：若回退成死循环则快速失败，不拖挂整个测试套件。
+        """
+        import signal
+
+        def _on_alarm(signum, frame):
+            raise AssertionError("_md_html 死循环（标题式行首未推进）")
+
+        old = signal.signal(signal.SIGALRM, _on_alarm)
+        try:
+            for s in ("#", "#hashtag", "#1 is best", "####### x",
+                      "TODO #5 done", "a\n#\n", "# 标题\nx"):
+                signal.alarm(5)
+                try:
+                    html = _md_html(s)
+                finally:
+                    signal.alarm(0)
+                self.assertIsInstance(html, str)
+        finally:
+            signal.signal(signal.SIGALRM, old)
+        # 裸 # 当作普通文本渲染（不丢内容）
+        self.assertIn("#", _md_html("#hashtag"))
+
     def test_code_block_with_copy(self):
         sink = []
         html = _md_html("```python\nprint(1)\n```",

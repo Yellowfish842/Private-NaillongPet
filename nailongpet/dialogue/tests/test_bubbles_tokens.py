@@ -418,19 +418,58 @@ class StreamingIncrementalRenderTests(unittest.TestCase):
         win._cfg = dict(FAKE_CFG)
         return win
 
-    def test_safe_boundary_only_at_blank_lines_or_closed_fences(self):
-        f = ChatWindow._stream_safe_boundary
+    def test_safe_boundary_only_at_safe_line_ends(self):
+        # 定稿边界恒落在「空行/纯文本行/闭合围栏·公式」行尾（下标为
+        # 换行后的下一个行首）；绝不落进列表/表格/未闭合围栏/公式内部
+        f = ChatWindow()._stream_safe_boundary
         self.assertEqual(f(""), 0)
-        self.assertEqual(f("没有空行的一段话"), 0)          # 无空行不切
-        self.assertEqual(f("第一段\n\n第二段"), 5)          # 空行后切
-        self.assertEqual(f("```py\nx=1\n"), 0)              # 未闭合围栏不切
-        # 闭合围栏行尾可切（6+4+4=14）
+        # 纯文本行行尾可切（细化到行级，长段落不再整段重渲染）
+        self.assertEqual(f("第一段\n第二段"), 4)
+        self.assertEqual(f("第一段\n第二段\n"), 8)
+        # 未闭合围栏内部不可切
+        self.assertEqual(f("```py\nx=1\n"), 0)
+        # 闭合围栏行尾可切（``` 行换行后 = 14）
         self.assertEqual(f("```py\nx=1\n```\ntail"), 14)
-        self.assertEqual(f("$$\nx +\n"), 0)                 # 未闭合公式不切
-        # 闭合展示公式行尾可切（3+2+3=8）
-        self.assertEqual(f("$$\nx\n$$\ntail"), 8)
-        # 公式内出现围栏：公式合并中止、不得切进围栏
+        # 未闭合展示公式不可切
+        self.assertEqual(f("$$\nx +\n"), 0)
+        # 含展示公式定界符的行本身不切（保守）：闭合 $$ 行尾紧跟的 tail
+        # 还没换行 → 整块留在尾部（0，瞬时态）；tail 行一旦有换行，边界
+        # 立即跨过整个公式块定稿到该换行后（$$\nx\n$$\ntail\n = 13）。
+        # 即公式块在「其后第一行纯文本换行」时定稿，长公式不会每帧重渲。
+        self.assertEqual(f("$$\nx\n$$\ntail"), 0)
+        self.assertEqual(f("$$\nx\n$$\ntail\n"), 13)
+        # 公式内出现围栏：合并中止，不得切进围栏
         self.assertEqual(f("$$\na\n```\nb\n"), 0)
+        # 列表整块不切（生长中的列表留在尾部，只切到空行行尾）
+        self.assertEqual(f("前言\n\n- 甲\n- 乙"), 4)     # 空行后（列表前）
+        # 表格整块不切（表头/分隔/表体都在尾部）
+        self.assertEqual(f("说明\n| a | b |\n| - | - |\n| 1 | 2 |"), 3)
+
+    def test_boundary_never_splits_blocks(self):
+        """任意含表格/列表/公式的文本：边界左侧单独渲染 + 右侧渲染
+        == 整段渲染（按纯文本等价），证明定稿从不把跨行块拆坏。"""
+        win = ChatWindow()
+        from PyQt5.QtGui import QTextDocument
+        from nailongpet.dialogue.markdown_render import _md_html
+
+        def as_plain(html):
+            d = QTextDocument()
+            d.setHtml(html)
+            return d.toPlainText()
+
+        samples = [
+            "前言\n\n- 甲\n- 乙\n\n收尾",
+            "说明\n| a | b |\n| - | - |\n| 1 | 2 |\n后文",
+            "文字 $$\nx^2\n$$ 更多\n\n段落二",
+            "段落\n```py\nprint(1)\n```\n之后",
+        ]
+        for text in samples:
+            cut = win._stream_safe_boundary(text)
+            left = text[:cut][:-1] if text[:cut].endswith("\n") \
+                else text[:cut]
+            joined = as_plain(_md_html(left) + _md_html(text[cut:]))
+            self.assertEqual(joined, as_plain(_md_html(text)),
+                             "定稿把块拆坏了：%r cut=%d" % (text, cut))
 
     def test_prefix_rendered_once_and_tail_only_afterwards(self):
         """前缀稳定后不再重渲染：每帧只把「增量尾部」送进渲染器。"""
