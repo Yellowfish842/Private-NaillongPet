@@ -23,6 +23,7 @@ from nailongpet.dialogue.ai_parts.verify import (
     check_grounding, collect_problems, extract_salient_numbers,
     is_complex_question, is_self_check_ok, parse_review_reply,
     strip_out_of_range_citations,
+    PLAN_PROMPT, build_plan_instruction, parse_plan,
 )
 
 
@@ -314,7 +315,7 @@ class VerifyClientTests(unittest.TestCase):
     def test_complex_nonweb_question_triggers_review(self):
         """没有联网资料时：复杂问题 / 用过工具也触发自检（旧逻辑不触发）。"""
         cfg = {"api_key": "k", "serious_mode": True,
-               "web_search": False}
+               "web_search": False, "plan_workflow": False}
         draft = "第一，A 的优点是便宜；第二，B 的优点是快。"
         c, _, replaces, dones, state = self._run(
             cfg, [
@@ -393,7 +394,7 @@ class VerifyClientTests(unittest.TestCase):
 
     def test_complex_question_gets_decompose_prompt(self):
         cfg = {"api_key": "k", "serious_mode": True,
-               "serious_self_check": False}
+               "serious_self_check": False, "plan_workflow": False}
         _, _, _, _, state = self._run(cfg, [
             [{"text": "好"}, {"finish_reason": "stop", "tool_calls": []}],
         ], user_text="杭州明天天气怎么样？上海呢？")
@@ -418,6 +419,242 @@ class VerifyClientTests(unittest.TestCase):
         ], user_text="杭州明天天气怎么样？上海呢？")
         self.assertNotIn("复杂问题拆解",
                          state["last_payload"]["messages"][0]["content"])
+
+
+class PlanParseTests(unittest.TestCase):
+    """parse_plan：规划轮清单输出的容错解析（少于 2 项算解析失败）。"""
+
+    def test_numbered_list(self):
+        text = ("1. 查证杭州明天的气温与降水\n"
+                "2. 查证上海明天的气温与降水\n"
+                "3. 对比两地差异并给出结论")
+        self.assertEqual(parse_plan(text), [
+            "查证杭州明天的气温与降水", "查证上海明天的气温与降水",
+            "对比两地差异并给出结论"])
+
+    def test_step_style_and_surrounding_prose(self):
+        text = ("好的，计划如下：\n第1步：查杭州天气\n第2步：查上海天气\n"
+                "以上就是我的计划。")
+        self.assertEqual(parse_plan(text), ["查杭州天气", "查上海天气"])
+
+    def test_bullets_bold_and_code_fences(self):
+        text = "```\n- **查证杭州天气**\n- 查证上海天气\n```"
+        self.assertEqual(parse_plan(text), ["查证杭州天气", "查证上海天气"])
+
+    def test_single_item_is_failure(self):
+        self.assertEqual(parse_plan("1. 直接回答即可"), [])
+
+    def test_prose_only_is_failure(self):
+        self.assertEqual(parse_plan("这个问题先查杭州、再查上海就可以了。"), [])
+
+    def test_capped_at_max(self):
+        text = "\n".join("%d. 任务%d" % (i, i) for i in range(1, 8))
+        self.assertEqual(len(parse_plan(text)), 5)
+
+    def test_empty(self):
+        self.assertEqual(parse_plan(""), [])
+        self.assertEqual(parse_plan(None), [])
+
+    def test_plan_prompt_requests_numbered_list_only(self):
+        self.assertIn("编号清单", PLAN_PROMPT)
+        self.assertIn("只输出清单本身", PLAN_PROMPT)
+
+
+class PlanPromptTests(unittest.TestCase):
+    """执行计划注入指令与反思轮指令的构造。"""
+
+    def test_instruction_lists_all_steps(self):
+        s = build_plan_instruction(["查杭州天气", "查上海天气"])
+        self.assertIn("【执行计划】", s)
+        self.assertIn("1. 查杭州天气", s)
+        self.assertIn("2. 查上海天气", s)
+        self.assertIn("不许跳过", s)
+
+    def test_review_prompt_with_plan(self):
+        p = build_review_prompt([], plan=["查杭州天气", "查上海天气"])
+        self.assertIn("【执行计划】", p)
+        self.assertIn("1. 查杭州天气", p)
+        self.assertIn("自检通过", p)
+        # 不带 plan：与升级前完全一致（老调用方兼容）
+        self.assertNotIn("【执行计划】", build_review_prompt([]))
+
+
+class PlanWorkflowClientTests(unittest.TestCase):
+    """规划-执行-反思编排（ChatClient.run）：规划轮解析注入、失败与
+    解析不出静默降级、开关关闭不多花一轮、反思轮对照计划补全。"""
+
+    PLAN_TEXT = "1. 查证杭州明天的气温与降水\n2. 查证上海明天的气温与降水"
+    PLAN_ITEMS = ["查证杭州明天的气温与降水", "查证上海明天的气温与降水"]
+    TOOL_EV = VerifyClientTests.TOOL_EV
+    SEARCH = VerifyClientTests.SEARCH
+    COMPLEX_Q = "杭州明天天气怎么样？上海呢？"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    @staticmethod
+    def _round(text):
+        return [{"text": text},
+                {"finish_reason": "stop", "tool_calls": []}]
+
+    def _run(self, cfg, rounds, user_text=None):
+        """按轮次表跑 run()；轮次元素可以是异常实例（该轮直接抛）。
+
+        注意：主循环各轮 payload 的 messages 是同一个 list（工具轮会
+        原地 append），必须快照，否则断言时所有轮都显示最终状态。
+        """
+        state = {"n": 0, "payloads": []}
+
+        def fake_stream(payload, stop_event):
+            i = state["n"]
+            state["n"] += 1
+            state["payloads"].append({
+                "messages": [dict(m) for m in payload.get("messages") or []],
+                "has_tools": "tools" in payload,
+            })
+            r = rounds[i]
+            if isinstance(r, Exception):
+                raise r
+            yield from r
+
+        c = ChatClient(cfg, [], user_text or self.COMPLEX_Q)
+        dones, statuses, replaces = [], [], []
+        c.sig_done.connect(dones.append)
+        c.sig_status.connect(statuses.append)
+        c.sig_replace.connect(lambda: replaces.append(1))
+        with mock.patch.object(ai_client, "_stream_round",
+                               side_effect=fake_stream), \
+                mock.patch.object(ai_client, "web_search",
+                                  return_value=self.SEARCH):
+            c.run()
+        return c, dones, statuses, replaces, state
+
+    def test_plan_round_injects_instruction_and_reflects(self):
+        """完整链路：规划 → 注入执行计划 → 工具查证 → 反思复核。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "杭州多云 25 度 [1]；上海小雨 [1]。"
+        c, dones, statuses, replaces, state = self._run(cfg, [
+            self._round(self.PLAN_TEXT),        # 规划轮（无工具）
+            self.TOOL_EV,                       # 执行：工具查证
+            self._round(draft),                 # 汇总回答
+            self._round("自检通过"),             # 反思：通过
+        ])
+        self.assertEqual(c.plan, self.PLAN_ITEMS)
+        self.assertFalse(state["payloads"][0]["has_tools"])  # 规划轮不带工具
+        # 执行计划的注入方式：原问题 + 计划指令合并进同一条 user 消息
+        q = state["payloads"][1]["messages"][-1]["content"]
+        self.assertIn(self.COMPLEX_Q, q)
+        self.assertIn("【执行计划】", q)
+        self.assertIn("查证上海明天的气温与降水", q)
+        self.assertTrue(any("执行计划（2 步）" in s for s in statuses))
+        # 反思轮：复核指令里带上执行计划逐项核对
+        review = state["payloads"][-1]["messages"][-1]["content"]
+        self.assertIn("【执行计划】", review)
+        self.assertIn("逐项核对", review)
+        self.assertEqual(dones, [draft])        # 反思通过：草稿照常交付
+        self.assertEqual(replaces, [])
+        self.assertEqual(c.verification["plan"], self.PLAN_ITEMS)
+        self.assertFalse(c.verification["fixed"])
+        self.assertEqual(len(state["payloads"]), 4)
+
+    def test_plan_round_error_falls_back_to_plain_loop(self):
+        """规划轮网络失败：静默降级，用户消息保持原问题，回答照常。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "杭州多云 25 度 [1]；上海小雨 [1]。"
+        c, dones, _, _, state = self._run(cfg, [
+            ai_client.ChatError("规划轮网关抖动"),
+            self.TOOL_EV,
+            self._round(draft),
+            self._round("自检通过"),
+        ])
+        self.assertEqual(c.plan, [])
+        self.assertEqual(state["payloads"][1]["messages"][-1]["content"],
+                         self.COMPLEX_Q)        # 没有追加执行计划
+        self.assertEqual(dones, [draft])
+        self.assertNotIn("plan", c.verification)
+
+    def test_unparsable_plan_falls_back(self):
+        """规划轮输出解析不出清单：同样静默降级。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "杭州多云 25 度 [1]；上海小雨 [1]。"
+        c, dones, _, _, state = self._run(cfg, [
+            self._round("这个问题先查杭州、再查上海就可以了。"),
+            self.TOOL_EV,
+            self._round(draft),
+            self._round("自检通过"),
+        ])
+        self.assertEqual(c.plan, [])
+        self.assertNotIn("【执行计划】",
+                         state["payloads"][1]["messages"][-1]["content"])
+        self.assertEqual(dones, [draft])
+
+    def test_plan_workflow_off_no_extra_round(self):
+        """开关关闭：不多花一轮规划，与升级前逐请求一致。"""
+        cfg = {"api_key": "k", "serious_mode": True,
+               "plan_workflow": False}
+        draft = "杭州多云 25 度 [1]；上海小雨 [1]。"
+        c, dones, _, _, state = self._run(cfg, [
+            self.TOOL_EV,
+            self._round(draft),
+            self._round("自检通过"),
+        ])
+        self.assertEqual(c.plan, [])
+        self.assertEqual(len(state["payloads"]), 3)
+        self.assertEqual(state["payloads"][0]["messages"][-1]["content"],
+                         self.COMPLEX_Q)
+        self.assertEqual(dones, [draft])
+
+    def test_simple_question_never_planned(self):
+        """认真模式简单问题：不触发规划轮（闲聊与简单路径零开销）。"""
+        cfg = {"api_key": "k", "serious_mode": True,
+               "serious_self_check": False}
+        c, dones, _, _, state = self._run(
+            cfg, [self.TOOL_EV, self._round("今天多云。")],
+            user_text="杭州明天天气怎么样？")
+        self.assertEqual(c.plan, [])
+        self.assertEqual(len(state["payloads"]), 2)
+        self.assertEqual(dones, ["今天多云。"])
+
+    def test_chat_mode_complex_question_not_planned(self):
+        """闲聊模式即使问题复杂也不规划（人设与响应速度不受影响）。"""
+        cfg = {"api_key": "k", "serious_mode": False}
+        c, dones, _, _, state = self._run(cfg, [self._round("嗷，都知道啦～")])
+        self.assertEqual(c.plan, [])
+        self.assertEqual(len(state["payloads"]), 1)
+        self.assertEqual(dones, ["嗷，都知道啦～"])
+
+    def test_reflection_fires_on_plan_even_without_web(self):
+        """反思环节：计划在手时即便没动用联网工具也复核一轮，
+        发现漏项用修正稿替换草稿（sig_replace 重放）。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "杭州明天小雨。"
+        fixed = "【修正稿】杭州明天小雨；上海明天多云，降水概率 20%。"
+        c, dones, statuses, replaces, state = self._run(cfg, [
+            self._round(self.PLAN_TEXT),        # 规划
+            self._round(draft),                 # 回答只写了杭州（漏一项）
+            self._round(fixed),                 # 反思轮：补全上海
+        ])
+        self.assertEqual(c.plan, self.PLAN_ITEMS)
+        self.assertTrue(any("反思中" in s for s in statuses))
+        self.assertEqual(replaces, [1])
+        self.assertEqual(dones,
+                         ["杭州明天小雨；上海明天多云，降水概率 20%。"])
+        self.assertTrue(c.verification["fixed"])
+        self.assertEqual(len(state["payloads"]), 3)   # 无联网也仅 3 轮
+
+    def test_reflection_disabled_skips_round(self):
+        """serious_self_check=False：反思轮照常尊重总开关，不多请求。"""
+        cfg = {"api_key": "k", "serious_mode": True,
+               "serious_self_check": False}
+        c, dones, _, _, state = self._run(cfg, [
+            self._round(self.PLAN_TEXT),
+            self._round("杭州明天小雨。"),
+        ])
+        self.assertEqual(c.plan, self.PLAN_ITEMS)
+        self.assertEqual(len(state["payloads"]), 2)
+        self.assertEqual(dones, ["杭州明天小雨。"])
 
 
 if __name__ == "__main__":

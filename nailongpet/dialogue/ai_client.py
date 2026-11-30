@@ -72,6 +72,7 @@ try:
         DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
         collect_problems, is_complex_question, is_self_check_ok,
         parse_review_reply, strip_out_of_range_citations,
+        PLAN_PROMPT, parse_plan, build_plan_instruction,
     )
     from .ai_parts.local_tools import parse_generated_files
 except ImportError:  # 被当成普通脚本运行
@@ -101,6 +102,7 @@ except ImportError:  # 被当成普通脚本运行
         DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
         collect_problems, is_complex_question, is_self_check_ok,
         parse_review_reply, strip_out_of_range_citations,
+        PLAN_PROMPT, parse_plan, build_plan_instruction,
     )
     from ai_parts.local_tools import parse_generated_files
 
@@ -210,6 +212,7 @@ class ChatClient(QThread):
         self.web_material_text = ""     # 联网工具资料拼接（数据溯源校验用）
         self.verification = None        # 交付前校验报告 {"problems": [...]}
         self._complex_question = is_complex_question(_plain_text(user_text))
+        self.plan = []                  # 规划轮解析出的执行计划（空=未规划）
 
     def _exec_tool(self, tool_call):
         """执行模型发起的一次工具调用，返回给模型看的文本结果。
@@ -278,6 +281,35 @@ class ChatClient(QThread):
                     self.sources.append(s)
         return result
 
+    def _run_plan_round(self, cfg, messages):
+        """规划轮：复杂问题先让模型拆出子任务清单（不注入工具）。
+
+        规划文本不进气泡（过程不是交付物），只把解析出的清单交给调用方；
+        思考流的 reasoning 照常上抛（Pi 式过程展示）。任何失败（网络错误、
+        网关异常、清单解析不出、用户中途停止）都返回 [] ——调用方据此
+        静默退回普通工具循环，主回答永不因规划失败而丢失。
+        """
+        if self._stop.is_set():
+            return []
+        payload = {"config": cfg,
+                   "messages": list(messages) +
+                   [{"role": "user", "content": PLAN_PROMPT}]}
+        parts = []
+        try:
+            for ev in _stream_round(payload, self._stop):
+                if self._stop.is_set():
+                    return []
+                if ev.get("text"):
+                    parts.append(ev["text"])
+                elif "reasoning" in ev:
+                    self.reasoning_text += ev["reasoning"]
+                    self.sig_reasoning.emit(ev["reasoning"])
+                elif ev.get("usage") is not None:
+                    self.usage = _merge_usage(self.usage, ev.get("usage"))
+        except Exception:
+            return []                 # 规划失败不影响主流程，静默降级
+        return parse_plan("".join(parts))
+
     def run(self):
         cfg = self._payload["config"]
         serious = bool(cfg.get("serious_mode"))
@@ -306,6 +338,29 @@ class ChatClient(QThread):
         budget_notified = False  # 额度收尾指令只注入一次（质量修复二）
         chunks = []
         usage_total = None
+        # 规划-执行-反思（第二期，2026-11-30）：认真模式的复杂问题先跑
+        # 一轮「规划轮」产出显式子任务清单，注入用户消息后再进工具循环
+        # （执行），交付时自检轮对照计划核对完成度（反思，见
+        # _verify_and_fix）。规划失败/解析不出/开关关闭 → plan 为空，
+        # 全流程与升级前完全一致。闲聊模式与简单问题不经过这里。
+        plan = []
+        if serious and bool(cfg.get("plan_workflow", True)) and \
+                self._complex_question:
+            plan = self._run_plan_round(cfg, messages)
+        self.plan = plan
+        if plan:
+            block = build_plan_instruction(plan)
+            last = dict(messages[-1])
+            c = last.get("content")
+            if isinstance(c, list):      # vision 数组：追加文本段
+                last["content"] = list(c) + [{"type": "text", "text": block}]
+            else:
+                last["content"] = (c or "") + "\n\n" + block
+            messages[-1] = last
+            brief = "；".join(p if len(p) <= 24 else p[:24] + "…"
+                              for p in plan)
+            self.sig_status.emit("🗂 执行计划（%d 步）：%s"
+                                 % (len(plan), brief))
         try:
             while True:
                 payload = {"config": cfg, "messages": messages}
@@ -456,11 +511,15 @@ class ChatClient(QThread):
             if not self._stop.is_set():
                 self.sig_failed.emit("网络异常：%s" % e)
             return
-        self.usage = usage_total
+        # token 用量：规划轮在 _run_plan_round 里已计入 self.usage，
+        # 这里与主循环合计合并（非规划路径 self.usage 恒为 None，
+        # 行为与升级前一致）。
+        self.usage = _merge_usage(usage_total, self.usage)
         # 交付前校验（认真模式，Agent 化改造）：程序侧检查 + 模型自检
         # 轮 + 越界引用兜底。闲聊模式不经过这里（不影响语气与速度）。
+        # 规划路径传入 plan：自检轮升级为反思轮，逐项核对计划完成度。
         if serious and "".join(chunks).strip() and not self._stop.is_set():
-            chunks = self._verify_and_fix(cfg, messages, chunks)
+            chunks = self._verify_and_fix(cfg, messages, chunks, plan=plan)
             if self._stop.is_set():
                 return
         # 来源精选：只留回答真正用到的（[n] 引用 / read_webpage 读过 /
@@ -471,7 +530,7 @@ class ChatClient(QThread):
         if not self._stop.is_set():
             self.sig_done.emit("".join(chunks))
 
-    def _verify_and_fix(self, cfg, messages, chunks):
+    def _verify_and_fix(self, cfg, messages, chunks, plan=None):
         """认真模式交付前校验（Agent 化改造 + 方案十质量修复）。
 
         流程：
@@ -487,6 +546,9 @@ class ChatClient(QThread):
         3. 兜底：清掉最终文本里仍越界的引用编号（编号是全局续号，
            越界即幻觉引用）。
 
+        plan（规划-执行-反思第二期）：规划路径的执行计划非空时，
+        自检轮额外对照计划逐项核对完成度——即「反思」环节。
+
         自检轮失败（网络/网关不支持）一律静默保留草稿——校验只提升
         准确性，绝不把主回答弄丢。返回最终 chunks。
         """
@@ -494,18 +556,22 @@ class ChatClient(QThread):
         problems = collect_problems(draft, len(self.sources),
                                     self.web_material_text)
         self.verification = {"problems": list(problems), "fixed": False}
+        if plan:
+            self.verification["plan"] = list(plan)
         review_enabled = bool(cfg.get("serious_self_check", True))
         had_web = bool(self.sources or self.web_material_text.strip())
         had_tools = bool(self.tool_materials)
         if review_enabled and (problems or had_web or had_tools
-                               or self._complex_question):
+                               or self._complex_question or plan):
             try:
-                self.sig_status.emit("自检中：正在核对回答与检索资料…")
+                self.sig_status.emit(
+                    "反思中：对照执行计划逐项核对回答…"
+                    if plan else "自检中：正在核对回答与检索资料…")
                 review_msgs = list(messages) + [
                     {"role": "assistant", "content": draft},
                     {"role": "user",
                      "content": build_review_prompt(
-                         problems, general=not had_web)},
+                         problems, general=not had_web, plan=plan)},
                 ]
                 payload = {"config": cfg, "messages": review_msgs}
                 review_chunks = []

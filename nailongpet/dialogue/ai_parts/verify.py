@@ -1,4 +1,4 @@
-"""回答交付前校验（Agent 化改造 2026-11-29）：认真模式的「自检层」。
+"""回答交付前校验（Agent 化改造）：认真模式的「自检层 + 规划层」。
 
 借鉴 Agent 模式的「交付前验证」环节，分三层：
 1. 程序侧引用校验（零成本）：[n] 引用编号必须落在来源列表范围内
@@ -12,8 +12,17 @@
 另外提供复杂问题识别（is_complex_question）：多部分问题在认真模式
 的 system prompt 里追加拆解指令，让模型先列子问题清单再逐个查证。
 
-全部纯函数、不依赖 Qt 与网络；自检轮的编排由 ai_client.ChatClient
-完成。闲聊模式不经过本模块（不影响人设语气与响应速度）。
+规划-执行-反思（2026-11-30 第二期）：复杂问题在认真模式且
+plan_workflow 开启（默认）时，先跑一轮「规划轮」——只让模型输出
+编号子任务清单（PLAN_PROMPT，不带工具），程序解析成显式计划
+（parse_plan）后作为「执行计划」注回用户消息（build_plan_instruction）
+指导工具循环；交付时自检轮对照计划逐项核对完成度
+（build_review_prompt 的 plan 参数）——「反思」环节。规划轮失败、
+清单解析不出或开关关闭，一律退回上面的原路径，行为与升级前一致。
+
+全部纯函数、不依赖 Qt 与网络；自检轮/规划轮的编排由
+ai_client.ChatClient 完成。闲聊模式不经过本模块（不影响人设语气
+与响应速度）。
 """
 import re
 
@@ -53,6 +62,77 @@ def is_complex_question(text):
     if any(s in t for s in _COMPLEX_SEPARATORS) and len(t) >= 20:
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# 规划轮（规划-执行-反思 第二期，2026-11-30）
+# ---------------------------------------------------------------------------
+
+# 计划最多几步：再多就超出一次回答能查证的体量（白白多烧轮数）
+PLAN_MAX_STEPS = 5
+
+# 规划轮指令：只准输出清单，不准回答、不准调工具。程序解析清单后
+# 把它作为「执行计划」注回用户消息指导工具循环（规划文本本身不进
+# 气泡——它属于过程，不属于交付物）。
+PLAN_PROMPT = (
+    "【规划】这个问题包含多个部分。请先不要回答、不要调用工具，"
+    "只输出一个编号清单：把需要分别查证/回答的内容拆成不超过 %d 项"
+    "子任务，每行一项，用动词开头、写成具体可执行的动作"
+    "（例：1. 查证杭州明天的气温与降水）。确实简单时最少也拆 2 项。"
+    "只输出清单本身，不要任何解释、前言或结语。"
+) % PLAN_MAX_STEPS
+
+# 编号清单行：「1. xx」「1、xx」「1) xx」「第1步：xx」；圆点行单独匹配
+_PLAN_NUM_RE = re.compile(
+    r"^(?:第\s*\d{1,2}\s*步\s*[：:.、]?|\d{1,2}\s*[.、)）:：])\s*(.+)$")
+_PLAN_BULLET_RE = re.compile(r"^\s*[-*•]\s+(.+)$")
+
+
+def parse_plan(text, max_steps=PLAN_MAX_STEPS):
+    """解析规划轮的编号清单输出（纯函数）。
+
+    容忍：清单前的说明行（清单未开始时的非清单行跳过）、代码围栏、
+    Markdown 加粗、「第N步」句式；清单开始后的第一个非清单行视为
+    清单结束（模型补的「以上。」之类不回收）。少于 2 项返回 []
+    表示解析失败——调用方退回原「隐式拆解」路径：宁可不规划，
+    不可规划歪。
+    """
+    items = []
+    started = False
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("```"):
+            continue
+        m = _PLAN_NUM_RE.match(line)
+        if m:
+            item = m.group(1)
+        else:
+            b = _PLAN_BULLET_RE.match(line)
+            item = b.group(1) if b else None
+        if item is None:
+            if started:
+                break               # 清单后的收尾语：到此为止
+            continue                # 清单前的说明行：跳过
+        item = item.replace("**", "").strip("：:、。 　")
+        if len(item) < 2:
+            if started:
+                break
+            continue
+        items.append(item[:80])
+        started = True
+        if len(items) >= max_steps:
+            break
+    return items if len(items) >= 2 else []
+
+
+def build_plan_instruction(plan):
+    """解析后的计划 → 注入用户消息的执行指令（认真模式规划路径）。"""
+    lines = ["【执行计划】先逐项完成下面的子任务（需要查证的逐项调用"
+             "工具，一项都不许跳过），全部完成后再统一组织最终回答："]
+    lines.extend("%d. %s" % (i + 1, p) for i, p in enumerate(plan))
+    lines.append("最终回答要逐条覆盖全部子任务并保留 [n] 来源编号，"
+                 "不要把本计划清单原样重复进回答。")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -227,12 +307,15 @@ def parse_review_reply(text):
     return "fixed", t
 
 
-def build_review_prompt(problems, general=False):
+def build_review_prompt(problems, general=False, plan=None):
     """构造自检轮的用户指令（认真模式专用）。
 
     problems 为 collect_problems 的输出；有疑点时逐条列出，让模型
     重点核对。general=True 用于没用联网资料的自检（本地工具/复杂
     推理类问题）：核对完整性与逻辑自洽，而不是数据溯源。
+
+    plan 为规划轮解析出的执行计划（规划-执行-反思路径传入）：
+    自检轮升级为「反思轮」，额外逐项核对计划完成度。
 
     输出协议（严格）：要么仅回「自检通过」，要么第一行写
     【修正稿】、随后输出修正后的完整回答——不许解释修改过程，
@@ -252,6 +335,14 @@ def build_review_prompt(problems, general=False):
             "3. 数字与事实断言是否有依据（计算类是否经过工具验证），"
             "没有依据的改为明确说明或删除。",
         ]
+    if plan:
+        lines.append(
+            "4. 对照下面的【执行计划】逐项核对：回答必须每一项都有对应"
+            "内容，缺哪一项就基于已有资料补写哪一项；确实查不到的，"
+            "在回答里说明该部分未能查证。")
+        lines.append("【执行计划】")
+        lines.append("\n".join("%d. %s" % (i + 1, p)
+                               for i, p in enumerate(plan)))
     if problems:
         lines.append("程序预检发现以下疑点，请重点核对：")
         lines.extend("- " + p for p in problems)
