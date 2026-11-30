@@ -465,7 +465,11 @@ class RecognizeTests(ServerCase):
 
     def test_network_error_is_friendly(self):
         config = aiimport.AIConfig(base="http://127.0.0.1:9", key="k", model="m", timeout=2)
-        result = aiimport.recognize(DOCX, config=config)
+        # 清空代理环境：沙箱/公司机注入 http_proxy 时，requests 会把
+        # 127.0.0.1:9 交给代理，拿到的是代理编造的 502 而不是拒连，
+        # 「连不上」文案断言必挂（在无代理的普通终端里本可通过）。
+        with mock.patch.dict(os.environ, {}, clear=True):
+            result = aiimport.recognize(DOCX, config=config)
         self.assertFalse(result.ok)
         self.assertTrue("连不上" in result.message or "网络" in result.message, result.message)
 
