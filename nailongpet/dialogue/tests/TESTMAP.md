@@ -62,6 +62,9 @@
 | --- | --- |
 | 配置迁移链每个历史版本 → 当前 v7，幂等、坏数据兜底 | `config_migration` |
 | 自检轮：仅【修正稿】标记才替换草稿；自检稿被截断保留草稿 | `verify` |
+| 自检轮固定 `reasoning_effort="none"`（关思考），主回合仍透传用户配置 | `verify` `test_review_round_config_disables_thinking` |
+| 自检轮的思考流前插入「自检过程的思考」分隔，与主回合思考区分 | `verify` `test_review_reasoning_separator` |
+| 检查解说混进正文（≤300 字含解说措辞、无标记）→ 保留草稿不替换 | `verify` `test_narration_without_marker_keeps_draft` |
 | 认真模式来源精选：只留回答真正用到的链接 | `serious_mode` |
 | usage 统计跨轮累计、会话 token 累计 | `bubbles_tokens` `copy_retry_totals` |
 | compaction 纯函数：超阈值压缩、不丢最近消息 | `compaction` |

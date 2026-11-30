@@ -200,6 +200,23 @@ class ParseReviewReplyTests(unittest.TestCase):
         self.assertEqual(kind, "fixed")
         self.assertEqual(fixed, "今天多云，25 度。[1]")
 
+    def test_narration_without_marker_keeps_draft(self):
+        """思考模式兼容（2026-11-30）：检查解说混进正文不算修正稿。
+
+        思考与正文分不开的门关会把「我核对了…」这类过程解说漏到
+        正文里；此前按规则 4 会被当成修正稿整段顶掉正常回答。
+        """
+        reply = ("我核对了回答里的所有数据，气温和降水概率都与资料一致，"
+                 "引用编号也没有问题，可以直接给出。")
+        self.assertLessEqual(len(reply), 300)
+        self.assertEqual(parse_review_reply(reply), ("ok", None))
+
+    def test_long_text_with_narration_word_still_fixed(self):
+        """解说保护只限短段落：超长无标记回复仍视作修正稿（旧锁不动）。"""
+        reply = "经核实补充如下。\n" + "杭州明天多云，降水概率 20%。[1]" * 18
+        self.assertGreater(len(reply), 300)
+        self.assertEqual(parse_review_reply(reply)[0], "fixed")
+
 
 class VerifyClientTests(unittest.TestCase):
     """ChatClient 自检轮编排：触发、替换、失败兜底、引用清理。"""
@@ -368,6 +385,64 @@ class VerifyClientTests(unittest.TestCase):
             c.run()
         self.assertEqual(dones, [draft])        # 自检失败：草稿照常交付
         self.assertFalse(c.verification["fixed"])
+
+    def test_review_round_config_disables_thinking(self):
+        """思考模式兼容（2026-11-30）：自检轮固定关思考。
+
+        复核是弱推理任务不需要思考；且自检轮没有主循环的「思考吃
+        光额度」安全网，带思考配置可能让自检静默超时。主回合照常
+        透传用户的 reasoning_effort，只有自检轮强制 "none"。
+        """
+        cfg = {"api_key": "k", "serious_mode": True,
+               "reasoning_effort": "high"}
+        draft = "今天多云，25 度。[1]"
+        c, _, replaces, dones, state = self._run(cfg, [
+            self.TOOL_EV,
+            [{"text": draft}, {"finish_reason": "stop", "tool_calls": []}],
+            [{"text": "自检通过"}, {"finish_reason": "stop",
+                                   "tool_calls": []}],
+        ])
+        self.assertEqual(dones, [draft])
+        # 最后一个 payload 是自检轮：思考强制关闭
+        self.assertEqual(
+            state["last_payload"]["config"]["reasoning_effort"], "none")
+        # 主回合配置不被就地污染（cfg 副本机制回归）
+        self.assertEqual(c._payload["config"]["reasoning_effort"], "high")
+
+    def test_review_reasoning_separator(self):
+        """自检轮的思考流前插入分隔标记，与主回合思考区分展示。"""
+        cfg = {"api_key": "k", "serious_mode": True}
+        draft = "今天多云，25 度。[1]"
+        rounds = [
+            self.TOOL_EV,
+            [{"reasoning": "先想想天气"}, {"text": draft},
+             {"finish_reason": "stop", "tool_calls": []}],
+            [{"reasoning": "再核对一遍"}, {"text": "自检通过"},
+             {"finish_reason": "stop", "tool_calls": []}],
+        ]
+        state = {"n": 0}
+
+        def fake_stream(payload, stop_event):
+            r = rounds[state["n"]]
+            state["n"] += 1
+            yield from r
+
+        c = ChatClient(cfg, [], "杭州天气怎么样")
+        reasonings, dones = [], []
+        c.sig_reasoning.connect(reasonings.append)
+        c.sig_done.connect(dones.append)
+        with mock.patch.object(ai_client, "_stream_round",
+                               side_effect=fake_stream), \
+                mock.patch.object(ai_client, "web_search",
+                                  return_value=self.SEARCH):
+            c.run()
+        joined = "".join(reasonings)
+        self.assertLess(joined.index("先想想天气"),
+                        joined.index("自检过程的思考"))
+        self.assertLess(joined.index("自检过程的思考"),
+                        joined.index("再核对一遍"))
+        self.assertEqual(dones, [draft])
+        self.assertEqual(c.reasoning_text, joined)   # 落历史全文一致
 
     def test_out_of_range_citation_stripped(self):
         cfg = {"api_key": "k", "serious_mode": True,
