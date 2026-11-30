@@ -63,7 +63,12 @@ class WindowChromeMixin(object):
                         avatar_mod.load_user_avatar(56))
 
     def _on_user_avatar_changed(self):
-        """换头像后的联动：侧栏头像刷新 + 气泡头像立即重绘。"""
+        """换头像后的联动：侧栏头像刷新 + 气泡头像立即重绘。
+
+        流式生成中同样安全：`_render_history` 会快照并原地续接流式
+        区间——生成中的回答不消失、请求不中断（2026-11-30 用户反馈
+        「换头像把正在生成的回答弄没了」的修复）。
+        """
         try:
             self._sidebar.refresh_user()
         except RuntimeError:
@@ -79,7 +84,8 @@ class WindowChromeMixin(object):
 
     def _on_anchor_clicked(self, url):
         """轻量模式链接：copy: 复制代码块 / copymsg: 复制整条回复 /
-        delmsg: 删除回复及提问 / retry: 重试失败回复 / file: 打开文件。"""
+        delmsg: 删除回复及提问 / cont: 继续已终止回复 / retry: 重试失败
+        回复 / file: 打开文件。"""
         if url.scheme() == "attach":
             return          # 附件 chip：悬停即预览，点击不导航
         if url.scheme() == "copy":
@@ -110,6 +116,10 @@ class WindowChromeMixin(object):
             # 删除这条回复 + 它对应的提问（一对）
             self._delete_reply_pair(
                 url.toString()[len("delmsg:"):].split("#")[0])
+        elif url.scheme() == "cont":
+            # 已终止回复的「继续」：从半截回答处接着生成
+            self._continue_terminated(
+                url.toString()[len("cont:"):].split("#")[0])
         elif url.scheme() == "retry":
             self._retry_failed(
                 url.toString()[len("retry:"):].split("#")[0])
@@ -297,11 +307,9 @@ class WindowChromeMixin(object):
         if self._stream_start is not None:
             if self._client is not None:
                 self._client.cancel()
-            if self._full_reply:
-                self._finish_reply()
-            else:
-                self._remove_pending_bubble()
-                self._reset_send_button()
+            # 关窗同样按「已终止」收尾：半截回答保留 + 可继续，
+            # 不再伪装成完整回复（与点「■ 停止」一致，2026-11-30）
+            self._finish_terminated()
         self._reset_stream_pending()
         # 图片下载线程：窗口销毁前停干净（QThread 对象被销毁时还在跑会崩）
         for w in list(getattr(self, "_img_workers", []) or []):

@@ -22,6 +22,12 @@ except ImportError:
                                    _usage_to_tokens, _generated_files_meta)
 
 
+# 「继续」被中止回答时发给模型的续写指令（作为最后一条 user 消息）：
+# 半截回答以 assistant 上下文附上，指令要求紧接其后续写、不重复。
+CONTINUE_PROMPT = ("（上一条回复被中断了。请从中断处紧接着往下写，"
+                   "不要重复已经写出的内容，也不要重新开场。）")
+
+
 class SendStreamMixin(object):
     # ================= 发送 =================
     def send(self):
@@ -101,13 +107,27 @@ class SendStreamMixin(object):
         self._sync_reply_history_indices()
         self._launch_request(content)
 
-    def _launch_request(self, content):
+    def _launch_request(self, content, extra_history=None, seed_reply="",
+                        keep_user_tail=False):
         """对当前 _history（末尾应是一条 user 消息）发起新一轮请求。
 
-        send() 与错误气泡的「↻ 重试」共用：挂 pending 气泡、构建
-        模型历史、启动 ChatClient、把发送按钮切为「■ 停止」。
+        send()、错误气泡的「↻ 重试」与「已终止」气泡的「继续」共用：
+        挂 pending 气泡、构建模型历史、启动 ChatClient、把发送按钮
+        切为「■ 停止」。
+
+        extra_history：只进模型历史、不进界面与落盘历史的额外消息
+        （「继续」时把半截回答作为 assistant 上下文附上，压缩之后
+        追加——半截回答永远保留，不参与摘要截断）；
+        seed_reply：流式气泡的种子文本——「继续」时预填已生成的半截
+        回答，增量直接接在其后，完成时合并成一条完整回复落历史；
+        keep_user_tail：True 时保留历史末尾的 user 消息（默认剥掉，
+        因为常规请求的 content 就是它；「继续」的 content 是续写
+        指令，原提问必须留在模型历史里）。
         """
-        self._full_reply = ""
+        self._full_reply = seed_reply or ""
+        # 续写种子：done/replace 携带的都是「本轮新生成部分」，
+        # 有种子时不能拿它们覆盖半截回答（见 _on_done/_on_replace）
+        self._stream_seed = seed_reply or ""
         self._stream_generation += 1
         generation = self._stream_generation
         # Pi 式 agent 过程区：本轮的步骤行与思考流从头累计
@@ -118,7 +138,8 @@ class SendStreamMixin(object):
         import time as _time
         self._stream_started_at = _time.time()   # 完成后展示用时
         self._reset_stream_pending()
-        self._append_bubble("assistant", THINKING_TEXT, pending=True)
+        self._append_bubble("assistant", seed_reply or THINKING_TEXT,
+                            pending=True)
         self._set_status("")
 
         # 发给模型的历史：先压成纯文本（vision→text，省 token 防旧图反复
@@ -126,8 +147,15 @@ class SendStreamMixin(object):
         # （方案一 compaction），取代旧的固定 20 条硬截断；
         # 末条 user 消息由 content 单独传入，不重复进 history。
         flat = [_flatten_for_model(m) for m in self._history]
-        if flat and self._history and self._history[-1].get("role") == "user":
+        if (not keep_user_tail and flat and self._history
+                and self._history[-1].get("role") == "user"):
             flat = flat[:-1]
+        # 空内容的「已终止」占位（一个字没出就停止）不发给模型：
+        # 部分 OpenAI 兼容后端拒绝空 assistant content，且它对续写
+        # 语境毫无贡献。
+        flat = [m for m in flat
+                if not (m.get("role") == "assistant"
+                        and not str(m.get("content") or "").strip())]
         memo = self._session.get("memo") if self._session else None
         serious = bool(self._cfg.get("serious_mode"))
         if serious:
@@ -141,6 +169,9 @@ class SendStreamMixin(object):
             summarize = self._make_memo
         history, new_memo = build_model_history(
             flat, self._cfg, memo=memo, summarize=summarize)
+        if extra_history:
+            # 续写上下文压缩后再追加：半截回答不受摘要/截断影响
+            history = list(history) + list(extra_history)
         if self._session is not None and new_memo is not None:
             self._session["memo"] = new_memo
             try:
@@ -186,11 +217,95 @@ class SendStreamMixin(object):
         if self._client is not None and self._stream_start is not None:
             self._client.cancel()
             self._stream_generation += 1
-            if self._full_reply:
-                self._finish_reply()
-            else:
-                self._remove_pending_bubble()
-                self._reset_send_button()
+            self._finish_terminated()
+
+    def _finish_terminated(self):
+        """用户中止（点「■ 停止」/关窗）的收尾：已生成的部分保留在气泡
+        里，标记「已终止」，动作行以「继续」替代「复制」——点继续从
+        中断处接着生成（2026-11-30 用户要求，替代旧的"半截当完成"）。
+        """
+        partial = self._full_reply
+        reply_view_index = self._stream_view_index
+        self._replace_pending_bubble(partial, terminated=True)
+        entry = {"role": "assistant", "content": partial,
+                 "terminated": True}
+        self._history.append(entry)
+        self._trim_history()
+        self._sync_reply_history_indices()
+        self._register_reply_message(reply_view_index)
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except OSError:
+                pass
+        self._session_sync()
+        self._reset_send_button()
+        self._set_status("已终止：点这条回复下方的「继续」可以接着生成")
+
+    def _continue_terminated(self, mid):
+        """「已终止」气泡上的「▶ 继续」：把被中止的回答接着生成完。
+
+        撤掉终止条目后重画，以已生成的部分作流式种子；模型侧把半截
+        回答作为 assistant 上下文附上，再用一条隐藏续写指令请求（不
+        产生新的用户气泡），增量直接接在种子之后，完成时合并成一条
+        完整回复落历史。半截为空（一个字都没出）时退化为对原提问的
+        重新请求。
+        """
+        busy = self._stream_start is not None or (
+            self._client is not None and self._client.isRunning())
+        if busy:
+            self._set_status("奶龙还在回复中，稍后再试")
+            return
+        mapping = self._reply_history_indices.get(mid)
+        if not mapping:
+            return
+        a_idx = mapping.get("assistant")
+        if not isinstance(a_idx, int) or not (0 <= a_idx < len(self._history)):
+            return
+        entry = self._history[a_idx]
+        if not entry.get("terminated"):
+            return
+        view_idx = next(
+            (i for i, m in enumerate(self._history_view_messages)
+             if m.get("id") == mid), None)
+        if view_idx is None:
+            return
+        last = self._history[a_idx - 1] if a_idx > 0 else None
+        if not isinstance(last, dict) or last.get("role") != "user":
+            self._set_status("找不到这条回复对应的提问，无法继续")
+            return
+        if not ai_config.is_logged_in(self._cfg):
+            self.open_brain()
+            return
+        if not self._cleanup_client():
+            self._set_status("上一条请求仍在停止，请稍后再试")
+            return
+        partial = entry.get("content")
+        if not isinstance(partial, str):
+            partial = ""
+        # 原提问内容（半截为空时作为普通请求重发）
+        content = last.get("content")
+        if isinstance(content, list):
+            content = _flatten_for_model(last).get("content", content)
+        # 撤掉终止条目（历史 + 视图）再重开流式
+        del self._history[a_idx]
+        del self._history_view_messages[view_idx]
+        self._sync_reply_history_indices()
+        self._render_native_history()
+        if self._cfg.get("remember", True):
+            try:
+                _history_save(self._history)
+            except OSError as exc:
+                self._set_status("保存聊天记录失败：%s" % exc)
+        self._session_sync()
+        if partial.strip():
+            self._launch_request(
+                CONTINUE_PROMPT,
+                extra_history=[{"role": "assistant", "content": partial}],
+                seed_reply=partial, keep_user_tail=True)
+        else:
+            self._launch_request(content)
+        self._set_status("")
 
     def _on_client_status(self, msg):
         """工具轮过程状态：状态栏 + 待回复气泡顶部的 agent 步骤块。"""
@@ -209,7 +324,9 @@ class SendStreamMixin(object):
         """
         if self._stream_start is None:
             return
-        self._full_reply = ""
+        # 续写轮（有种子）：清到种子而不是空，随后的修正稿 delta 是
+        # 完整回答正文（模型已知半截，修正稿直接接着种子重建正文）
+        self._full_reply = self._stream_seed
         self._stream_pending_text = ""
         self._stream_mode = "content"
         if not self._stream_steps or self._stream_steps[-1] != "自检修正":
@@ -256,7 +373,15 @@ class SendStreamMixin(object):
     def _on_done(self, full):
         if self._stream_start is None:
             return
-        self._full_reply = full or self._full_reply or "（奶龙没吭声，再问一次试试？）"
+        if self._stream_seed:
+            # 续写轮：full 只是本轮新写出的续篇，_full_reply 已是
+            # 「种子 + 增量」，直接覆盖会把半截回答弄丢；模型一个字
+            # 都没续（full 空）时保留半截原样。
+            if full and not self._full_reply.endswith(full):
+                self._full_reply += full
+        else:
+            self._full_reply = (full or self._full_reply
+                                or "（奶龙没吭声，再问一次试试？）")
         self._finish_reply()
 
     def _on_failed(self, msg):

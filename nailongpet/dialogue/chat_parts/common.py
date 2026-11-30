@@ -132,6 +132,9 @@ def _plain_messages(messages):
         else:
             entry = {"role": m.get("role"), "content": c}
         if m.get("role") == "assistant":
+            # 用户中止标记：重开会话后仍渲染「已终止」+「继续」入口
+            if m.get("terminated"):
+                entry["terminated"] = True
             if isinstance(m.get("tokens"), dict):
                 entry["tokens"] = dict(m["tokens"])
             if isinstance(m.get("sources"), list) and m["sources"]:

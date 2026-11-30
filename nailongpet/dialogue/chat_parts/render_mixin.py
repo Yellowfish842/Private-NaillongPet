@@ -139,9 +139,10 @@ class BubbleRenderMixin(object):
             '</td></tr></table>') % title
 
     def _bubble_html(self, role, text, pending=False, error=False,
-                     image_paths=None, files=None, message_id=None,
-                     tokens=None, sources=None, steps=None, reasoning=None,
-                     elapsed=None, greeting=False, body_html=None):
+                     terminated=False, image_paths=None, files=None,
+                     message_id=None, tokens=None, sources=None, steps=None,
+                     reasoning=None, elapsed=None, greeting=False,
+                     body_html=None):
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
@@ -195,6 +196,12 @@ class BubbleRenderMixin(object):
             # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
             pre.append('<div style="color:#e8862e; font-size:11px;'
                        ' font-weight:600;">生成中…</div>')
+        elif (role == "assistant" and not error and not pending
+                and terminated):
+            # 用户点「■ 停止」中止：顶部标「已终止」（替代完成态），
+            # 动作行以「继续」替代「复制」（2026-11-30 用户要求）
+            pre.append('<div style="color:#b09a70; font-size:11px;'
+                       ' font-weight:600;">⏹ 已终止</div>')
         elif (role == "assistant" and not error and not pending
                 and elapsed):
             # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
@@ -297,10 +304,18 @@ class BubbleRenderMixin(object):
         if message_id:
             links = []
             if role == "assistant" and not error and not pending:
-                links.append('<a href="copymsg:%s" style="color:#8a5a12;'
-                             ' background:#fdf6e3; border:1px solid #ecd9a0;'
-                             ' font-size:11px; text-decoration:none;">'
-                             '⧉ 复制</a>' % message_id)
+                if terminated:
+                    # 已终止：不显示「复制」，改为「继续」——点了从
+                    # 半截回答处接着生成（见 _continue_terminated）
+                    links.append('<a href="cont:%s" style="color:#8a5a12;'
+                                 ' background:#fdf6e3; border:1px solid #ecd9a0;'
+                                 ' font-size:11px; text-decoration:none;">'
+                                 '▶ 继续</a>' % message_id)
+                else:
+                    links.append('<a href="copymsg:%s" style="color:#8a5a12;'
+                                 ' background:#fdf6e3; border:1px solid #ecd9a0;'
+                                 ' font-size:11px; text-decoration:none;">'
+                                 '⧉ 复制</a>' % message_id)
             if role == "assistant" and error:
                 links.append('<a href="retry:%s" style="color:#c0392b;'
                              ' background:#fdf0ee; border:1px solid #ecc8c2;'
@@ -352,7 +367,8 @@ class BubbleRenderMixin(object):
         # 写入 QTextDocument
         self._ensure_image_resources(paths)
         start, end = self._append_html_region(self._bubble_html(
-            role, text, pending, error, paths, files,
+            role, text, pending, error,
+            image_paths=paths, files=files,
             message_id=None if pending else message.get("id"),
             greeting=ghost))
         if pending:
@@ -680,15 +696,16 @@ class BubbleRenderMixin(object):
         self._stream_placeholder = False
         self._stream_trailing_cr = False
 
-    def _replace_pending_bubble(self, text, error=False, tokens=None,
-                                sources=None, reasoning=None, elapsed=None,
-                                files=None):
+    def _replace_pending_bubble(self, text, error=False, terminated=False,
+                                tokens=None, sources=None, reasoning=None,
+                                elapsed=None, files=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
         idx = self._stream_view_index
         self._history_view_messages[idx] = {
             "role": "assistant", "text": text or "", "error": bool(error),
+            "terminated": bool(terminated),
             "id": uuid.uuid4().hex}
         if tokens and not error:
             self._history_view_messages[idx]["tokens"] = dict(tokens)
@@ -711,6 +728,7 @@ class BubbleRenderMixin(object):
         m = self._history_view_messages[idx]
         self._append_html_region(self._bubble_html(
             "assistant", m["text"], error=bool(error),
+            terminated=bool(m.get("terminated")),
             message_id=m["id"],
             tokens=m.get("tokens"), sources=m.get("sources"),
             reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
@@ -731,6 +749,17 @@ class BubbleRenderMixin(object):
         sb.setValue(old_value)
 
     def _render_history(self):
+        # 流式进行中触发的整页重画（换头像等，2026-11-30 用户反馈：
+        # 换头像把生成中的回答抹掉还中断请求）：先快照流式状态，
+        # 重建视图时把半截回答作为流式气泡补回末尾，重画后原地续流。
+        snap = None
+        if self._stream_start is not None:
+            snap = {"reply": self._full_reply,
+                    "steps": list(self._stream_steps),
+                    "reasoning": self._stream_reasoning,
+                    "reasoning_shown": self._stream_reasoning_shown,
+                    "mode": self._stream_mode,
+                    "started_at": self._stream_started_at}
         self._reset_stream_pending()
         self._reply_history_indices.clear()
         if not self._history:
@@ -752,6 +781,9 @@ class BubbleRenderMixin(object):
                 if (role == "assistant" and isinstance(content, str)
                         and content.startswith("⚠️")):
                     message["error"] = True
+                # 用户中止的半截回答：重开后仍标「已终止」+「继续」
+                if role == "assistant" and history_message.get("terminated"):
+                    message["terminated"] = True
                 paths = history_message.get("images") or []
                 if paths:
                     message["images"] = [str(p) for p in paths]
@@ -780,7 +812,20 @@ class BubbleRenderMixin(object):
                     }
                     pending_users.clear()
                 self._history_view_messages.append(message)
+        if snap is not None:
+            # 生成中的回答还没落历史（历史里没有它）：作为流式视图
+            # 消息补回末尾，文本用已生成的部分，重画后立刻可见
+            stream_msg = {"role": "assistant",
+                          "text": snap["reply"] or THINKING_TEXT,
+                          "streaming": True,
+                          "stream_steps": list(snap["steps"])}
+            if snap["reasoning_shown"]:
+                stream_msg["stream_reasoning"] = snap["reasoning"]
+            self._history_view_messages.append(stream_msg)
+            snap["index"] = len(self._history_view_messages) - 1
         self._render_native_history()
+        if snap is not None:
+            self._resume_streaming(snap)
 
     def _render_native_history(self):
         """按逻辑消息列表重画 QTextDocument。"""
@@ -788,22 +833,59 @@ class BubbleRenderMixin(object):
         self._ensure_avatar_resource()   # clear() 会顺带清掉文档资源缓存
         self._code_blocks.clear()        # 重画后各消息重新登记自己的代码块
         self._attach_hrefs.clear()       # 重画后各 chip 重新登记悬停预览路径
+        self._stream_resume_region = None   # 流式续接区域（见 _resume_streaming）
         for m in self._history_view_messages:
             paths = [str(p) for p in (m.get("images") or [])]
             self._ensure_image_resources(paths)
             mid = m.get("id")
+            streaming = bool(m.get("streaming"))   # 生成中的气泡（重画续流）
             deletable = (m.get("role") == "assistant"
                          and not m.get("ghost") and mid)
-            self._append_html_region(self._bubble_html(
+            start, end = self._append_html_region(self._bubble_html(
                 m.get("role"), m.get("text", ""),
+                pending=streaming,
                 error=bool(m.get("error")),
+                terminated=bool(m.get("terminated")),
                 image_paths=paths, files=m.get("files") or [],
-                message_id=mid if deletable else None,
+                message_id=mid if deletable and not streaming else None,
                 tokens=m.get("tokens"), sources=m.get("sources"),
-                reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                reasoning=(m.get("stream_reasoning") if streaming
+                           else m.get("reasoning")),
+                elapsed=m.get("elapsed"),
+                steps=m.get("stream_steps") if streaming else None,
                 greeting=bool(m.get("ghost"))))
+            if streaming:
+                # 记下气泡在新文档中的精确区间，重画后据此恢复流式游标
+                self._stream_resume_region = (start, end)
         self._update_token_total()
         self._scroll_bottom()
+
+    def _resume_streaming(self, snap):
+        """整页重画后恢复流式区间（换头像等触发 `_render_history` 时，
+        生成中的回答不再消失、请求也不再被打断，2026-11-30 用户反馈）。
+
+        区域缺失属异常兜底（流式气泡理论上必然随视图消息一并补回）：
+        放弃续接，本轮信号被 `_stream_start is None` 守卫静默丢弃。
+        """
+        region = getattr(self, "_stream_resume_region", None)
+        self._stream_resume_region = None
+        if not region:
+            self._reset_send_button()
+            return
+        start, end = region
+        text = snap.get("reply") or ""
+        self._stream_bubble_start = start
+        self._stream_end = end
+        self._stream_start = end - len(
+            (text + "▍").encode("utf-16-le")) // 2
+        self._stream_placeholder = not text
+        self._stream_view_index = snap.get("index")
+        self._stream_steps = list(snap.get("steps") or [])
+        self._stream_reasoning = snap.get("reasoning") or ""
+        self._stream_reasoning_shown = bool(snap.get("reasoning_shown"))
+        self._stream_mode = snap.get("mode") or "content"
+        self._stream_started_at = snap.get("started_at")
+        self._stream_pending_text = ""
 
     def _sync_reply_history_indices(self):
         """Rebuild stable reply mappings after history trimming or appending."""

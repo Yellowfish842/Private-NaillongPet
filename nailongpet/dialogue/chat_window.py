@@ -163,6 +163,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._stream_generation = 0
         self._stream_view_index = None   # 流式占位在 _history_view_messages 的下标
         self._stream_started_at = None   # 本轮生成开始时刻（算用时）
+        self._stream_seed = ""           # 「继续」续写的种子（半截回答）
         # Pi 式 agent 过程透明：步骤块 + 思考流（认真模式/思考模型）
         self._stream_steps = []          # 🔍搜索/📖读网页/💭思考 步骤行
         self._stream_reasoning = ""      # 思考过程累计全文（随完成落历史）
