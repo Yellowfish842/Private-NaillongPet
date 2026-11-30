@@ -336,10 +336,20 @@ class ChatClient(QThread):
                             finish_reason = ev.get("finish_reason")
                             usage_total = _merge_usage(
                                 usage_total, ev.get("usage"))
-                except ChatError:
-                    # 个别网关不支持 tools 参数：第一轮就失败时，
-                    # 降级为不带工具重试一次（鉴权/网络错误会再次失败并上报）
-                    if use_tools and total_rounds == 0 and not chunks:
+                except ChatError as e:
+                    # 个别网关不支持 tools 参数：第一轮就失败、还没吐出
+                    # 正文、且错误文本确实指向工具/函数调用时，降级为
+                    # 不带工具重试一次。
+                    # 2026-11-30 收紧：此前对所有首轮失败无条件重发，
+                    # 把 5xx / 400 未知键 / HTML 错误页全都变成双发请求
+                    # （test_failure_matrix 三条请求次数/失败语义的锁定
+                    # 被击穿，用户白等双倍超时）。协议层已负责「400 点名
+                    # tools/reasoning_effort → 剔键重发」，这里只兜错误
+                    # 措辞不同的网关；鉴权/网络/断流错误立即上报。
+                    msg = str(e).lower()
+                    if (use_tools and total_rounds == 0 and not chunks
+                            and any(w in msg for w in
+                                    ("tool", "function", "工具", "函数"))):
                         use_tools = False
                         continue
                     raise
