@@ -573,15 +573,33 @@ class ChatClient(QThread):
                      "content": build_review_prompt(
                          problems, general=not had_web, plan=plan)},
                 ]
-                payload = {"config": cfg, "messages": review_msgs}
+                # 自检轮强制关思考：复核是「对照资料核对完整性」的
+                # 弱推理任务，开思考只会多烧一倍思考 token；且自检轮
+                # 没有主循环的「思考吃光额度」安全网，思考吃掉
+                # max_tokens 会让自检静默失效（11-30）。必思考模型
+                # （R1 类）仍会流思考，但走 reasoning 展示通道、
+                # 且下面加分隔标记，不影响解析。
+                review_cfg = dict(cfg, reasoning_effort="none")
+                payload = {"config": review_cfg, "messages": review_msgs}
                 review_chunks = []
                 review_finish = None
+                review_think_sep = False
                 for ev in _stream_round(payload, self._stop):
                     if self._stop.is_set():
                         return chunks        # 用户停止：保留已有草稿
                     if ev.get("text"):
                         review_chunks.append(ev["text"])
                     elif "reasoning" in ev:
+                        if ev.get("reasoning") and not review_think_sep:
+                            # 自检轮思考前先发分隔标记：否则主回合思考
+                            # 与复核思考在「思考区」连成一片，用户会
+                            # 误以为模型把同一个问题想了两遍（11-30）。
+                            review_think_sep = True
+                            sep = ("\n\n——以下为自检过程的思考——\n"
+                                   if self.reasoning_text.strip()
+                                   else "以下为自检过程的思考：\n")
+                            self.reasoning_text += sep
+                            self.sig_reasoning.emit(sep)
                         self.reasoning_text += ev["reasoning"]
                         self.sig_reasoning.emit(ev["reasoning"])
                     elif "tool_calls" in ev:

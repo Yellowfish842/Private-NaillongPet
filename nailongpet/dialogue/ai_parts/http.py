@@ -149,6 +149,66 @@ def list_models(cfg):
     return models
 
 
+# 部分网关不提供独立思考通道，而是把思考以 <think>...</think> 内联在
+# 正文里发过来。协议层统一剥掉，避免污染对话气泡、也避免自检解析
+# （parse_review_reply）把整段思考误判成修正稿。剥出的思考文本走
+# reasoning 通道，仍可在「思考过程」面板看到。
+_THINK_OPEN = "\x3cthink\x3e"       # 即 "<"+"think"+">"，8 字符
+_THINK_CLOSE = "\x3c/think\x3e"     # 即 "<"+"/think"+">"，8 字符
+
+
+def _partial_suffix_len(buf, tag):
+    """buf 末尾最长的、恰好是 tag 前缀的后缀长度（0 表示没有）。"""
+    top = min(len(buf), len(tag) - 1)
+    for n in range(top, 0, -1):
+        if tag.startswith(buf[-n:]):
+            return n
+    return 0
+
+
+def _strip_think(chunk, in_think):
+    """状态机剥离内联 <think> 标签。
+
+    返回 (可见正文, 剥出的思考, 是否仍在思考内, 挂起缓存)。
+    挂起缓存保存可能是半个标签的尾巴，跨 chunk 也能正确识别。
+    关闭标签后吞掉紧随的一个换行，避免气泡顶部空行。
+    """
+    buf = chunk
+    out_text = []
+    out_think = []
+    just_closed = False
+    while buf:
+        if in_think:
+            end = buf.find(_THINK_CLOSE)
+            if end >= 0:
+                out_think.append(buf[:end])
+                buf = buf[end + len(_THINK_CLOSE):]
+                in_think = False
+                just_closed = True
+                if buf.startswith("\n"):     # 吞掉闭合标签后的一个换行
+                    buf = buf[1:]
+                    just_closed = False
+                continue
+            # 尾巴可能是半个 "</think>"，先扣下不发
+            hold = _partial_suffix_len(buf, _THINK_CLOSE)
+            out_think.append(buf[:len(buf) - hold])
+            buf = buf[len(buf) - hold:]
+            break
+        else:
+            start = buf.find(_THINK_OPEN)
+            if start >= 0:
+                out_text.append(buf[:start])
+                buf = buf[start + len(_THINK_OPEN):]
+                in_think = True
+                continue
+            # 尾巴可能是半个 "<think>"，扣下等下一个 chunk
+            hold = _partial_suffix_len(buf, _THINK_OPEN)
+            out_text.append(buf[:len(buf) - hold])
+            buf = buf[len(buf) - hold:]
+            break
+    return "".join(out_text), "".join(out_think), in_think, buf, just_closed
+
+
 class _RoundState:
     """累积一轮流式响应：正文/思考增量 + 工具调用碎片 + finish_reason。
 
@@ -164,6 +224,9 @@ class _RoundState:
         self.finish_reason = None
         self.usage = None       # 流末尾服务端的 token 统计（部分网关没有）
         self._tool_calls = {}   # index → {"id","type","function":{"name","arguments"}}
+        self._think_open = False    # 正文流是否正处在内联 think 段内
+        self._think_pending = ""    # 跨 chunk 挂起的半标签尾巴
+        self._think_just_closed = False   # 上个 chunk 恰好结束于闭合标签
 
     def feed_payload(self, payload):
         """喂一条 SSE data JSON，返回 (正文增量, 思考增量)，没有则 ''。"""
@@ -218,6 +281,19 @@ class _RoundState:
             text = choice.get("text")       # 兼容老式补全接口
         if not isinstance(text, str):
             text = ""
+        if text:
+            # 内联 think 标签剥离：正文增量先拼上上轮挂起的半标签尾巴，
+            # 再过状态机；剥出的思考并入 reasoning 通道。
+            text = self._think_pending + text
+            self._think_pending = ""
+            if self._think_just_closed and text.startswith("\n"):
+                text = text[1:]          # 闭合标签与换行被拆到两个 chunk
+            visible, think, self._think_open, self._think_pending, \
+                just_closed = _strip_think(text, self._think_open)
+            self._think_just_closed = just_closed
+            if think:
+                reasoning += think
+            text = visible
         return text, reasoning
 
     def finish_event(self):
@@ -228,6 +304,32 @@ class _RoundState:
                 tc["id"] = "call_%d" % n
         return {"finish_reason": self.finish_reason, "tool_calls": calls,
                 "usage": self.usage}
+
+    def drain_think_pending(self):
+        """流结束时冲掉挂起的半标签缓存，返回 (正文尾巴, 思考尾巴)。
+
+        若流在思考段中途被截断（没有闭合标签），挂起内容按思考算；
+        否则它是正文里被扣住的普通字符（如 "a < b" 的尾巴）。
+        """
+        pending, self._think_pending = self._think_pending, ""
+        if self._think_open:
+            self._think_open = False
+            return "", pending
+        return pending, ""
+
+
+def _finish_events(acc):
+    """流收尾事件：先冲掉挂起的 think 缓存，再产出 finish 事件。
+
+    _stream_round 的三个收尾点统一走这里，保证无论哪条路径退出，
+    被扣住的半标签字符都不会丢。
+    """
+    text, reasoning = acc.drain_think_pending()
+    if reasoning:
+        yield {"reasoning": reasoning}
+    if text:
+        yield {"text": text}
+    yield acc.finish_event()
 
 
 def _merge_usage(acc, usage):
@@ -392,7 +494,7 @@ def _stream_round(payload, stop_event):
                         piece, reasoning = _handle_line(line_b, acc)
                         if piece is _STOP:
                             if not stop_event.is_set():
-                                yield acc.finish_event()
+                                yield from _finish_events(acc)
                             return
                         if reasoning:
                             yield {"reasoning": reasoning}
@@ -407,14 +509,14 @@ def _stream_round(payload, stop_event):
             if buf.strip() and not stop_event.is_set():
                 piece, reasoning = _handle_line(buf, acc)
                 if piece is _STOP:
-                    yield acc.finish_event()
+                    yield from _finish_events(acc)
                     return
                 if reasoning:
                     yield {"reasoning": reasoning}
                 if piece:
                     yield {"text": piece}
             if not stop_event.is_set():
-                yield acc.finish_event()
+                yield from _finish_events(acc)
             # 关键：这里必须 return——yield 位于 while True 重试循环内，
             # 若流结束（EOF）但服务端没发 [DONE]，生成器会回到循环开头
             # 无限重新发起请求（表现为回答生成到一半突然卡住不动）。

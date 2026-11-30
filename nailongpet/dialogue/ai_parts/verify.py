@@ -283,6 +283,20 @@ def is_self_check_ok(text):
 # 一段过程描述而不是答案。
 FIXED_MARKER = "【修正稿】"
 
+# 检查过程解说特征词：协议要求修正稿「直接输出完整回答、不解释修改
+# 过程」，真修正稿不该带过程性措辞。自检回复若是在「解说自己检查了
+# 什么」（思考与正文分不开的门关、内联思考漏进正文的模型），又没写
+# 【修正稿】→ 保留草稿，不让过程描述顶掉答案（2026-11-30 思考模式
+# 兼容）。方向与全链路一致：宁可漏一次修正，不许把主回答弄丢。
+_NARRATE_MARKERS = ("我核对", "经过核对", "经核对", "经过检查", "经检查",
+                    "经核实", "经比对", "检查结果", "核对过程", "检查过程",
+                    "逐项检查", "已确认", "i checked", "i verified",
+                    "i reviewed")
+
+# 解说保护只作用于短段落：超长无标记回复仍按旧行为视作修正稿
+# （真修正稿应与草稿一样是完整回答，通常远长于一段解说）。
+_NARRATE_MAX_CHARS = 300
+
 
 def parse_review_reply(text):
     """把自检轮回复解析成 ("ok", None) 或 ("fixed", 修正稿全文)。
@@ -294,7 +308,9 @@ def parse_review_reply(text):
     3. 含通过标记词（自检通过/核对无误…）且 ≤100 字 → ok——覆盖
        「自检通过，数据都核对过了」这类带说明的通过，此前会被当成
        修正稿把草稿顶掉；
-    4. 其余 → fixed(原文)——与旧行为一致（长回复视作修正内容）。
+    4. ≤300 字且含检查过程解说措辞 → ok——网关把「我核对了…」这类
+       解说混进正文时不再被误当修正稿顶掉草稿（2026-11-30 新增）；
+    5. 其余 → fixed(原文)——与旧行为一致（长回复视作修正内容）。
     """
     t = (text or "").strip()
     if not t:
@@ -304,6 +320,10 @@ def parse_review_reply(text):
         return ("fixed", fixed) if fixed else ("ok", None)
     if any(k in t for k in _OK_MARKERS) and len(t) <= 100:
         return "ok", None
+    if len(t) <= _NARRATE_MAX_CHARS:
+        low = t.lower()
+        if any(k in low for k in _NARRATE_MARKERS):
+            return "ok", None
     return "fixed", t
 
 
