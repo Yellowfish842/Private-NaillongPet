@@ -23,7 +23,32 @@ git push origin main
 5. **只读操作**（阅读代码、运行测试且未改动文件、回答问题）不需要提交。
 6. 仅当用户明确说"先不要提交/先不要推送"时才可跳过本规则。
 
+## ⭐ 强制要求：提交前跑回归闸门
+
+**任何对 `nailongpet/` 代码的修改，commit/push 之前必须跑仓库根目录的
+`./run_tests.sh` 并做到全绿（约 1 分钟）。红灯不许提交、不许推送。**
+
+1. 会话中快速迭代可先跑相关子集（如 `./run_tests.sh failure`），
+   但**最终提交前必须跑不带参数的全量**。
+2. 动手改共享文件（`ai_parts/http.py`、`ai_client.py`、`ai_config.py` 等）
+   前，先读 `nailongpet/dialogue/tests/TESTMAP.md`——请求次数、重试次数、
+   降级条件都是被断言锁死的契约，表里写明「动哪个文件必跑哪些测试」。
+3. 会话开始先读根目录 `KNOWN_ISSUES.md`（历次修复的坑），别把修过的
+   问题再修一遍。
+4. **改行为 = 同一提交里更新锁**：新增/改变一个行为（请求次数、重试、
+   降级、UI 状态……），必须在同一个提交里更新对应测试断言并写明原因；
+   不许让旧测试红着合进去（2026-11 曾因此让红灯潜伏两周，见
+   KNOWN_ISSUES.md #1/#2）。
+5. **每修好一个 bug**：先在相应 `tests/` 写一个能复现它的 unittest 用例
+   （红 → 修 → 绿）永久保留，并在 `KNOWN_ISSUES.md` 追加一条
+   （症状/根因/修法/哪个测试锁着），然后才算修完。
+6. 受环境限制确实跑不了测试时，不许静默推送未验证改动——如实告知用户
+   哪些没验证、为什么。
+
 ## 其他约定
 
 - 远程仓库：`https://github.com/Yellowfish842/Private-NaillongPet.git`（私有仓库，默认分支 `main`）。
+- 测试统一入口：`./run_tests.sh`（标准库 unittest，无需 pytest；`RUN_WEB=1` 连同网页版自检）。
+- 文档索引：`KNOWN_ISSUES.md`（已知坑，会话前必读）；
+  `nailongpet/dialogue/tests/TESTMAP.md`（行为锁地图，改共享层前必读）。
 - `.workbuddy/` 目录是 AI 本地记忆，不进版本库（已在 .gitignore 中）。

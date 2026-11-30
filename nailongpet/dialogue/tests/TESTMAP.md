@@ -1,0 +1,79 @@
+# TESTMAP · 对话模块行为锁地图
+
+> 干什么用的：改代码之前先查这张表——**你要动的文件，哪些行为被哪个测试锁着**。
+> AI 助手改 `ai_parts/http.py`、`ai_client.py` 这类共享协议层时**必读**：
+> 请求次数、重试次数、降级条件都是被断言锁死的契约，改行为必须同一提交
+> 更新锁并注明原因（见根目录 AGENTS.md「回归闸门」）。
+>
+> 运行方式（不需要 pytest）：
+>
+> ```bash
+> # 单模块
+> QT_QPA_PLATFORM=offscreen python3 -m unittest \
+>     nailongpet.dialogue.tests.test_failure_matrix -v
+> # 全量（推荐，任何提交前必跑）
+> ./run_tests.sh            # 仓库根目录
+> ./run_tests.sh failure    # 只跑名字含关键字的模块
+> ```
+
+## 一、高危文件 → 必跑测试
+
+| 改动涉及 | 必跑测试 | 原因 |
+| --- | --- | --- |
+| `ai_parts/http.py`（SSE 协议/重试/代理） | `failure_matrix` `quality_continuation` `copy_retry_totals` `multiround_e2e` | 请求次数与失败语义是全链路的根 |
+| `ai_client.py`（主循环/工具循环/自检） | 上行 4 个 + `verify` `tool_registry` `serious_mode` | 任何 continue/retry 分支都会改变请求数 |
+| `ai_config.py`（配置/迁移/人设） | `config_migration` `bubbles_tokens` `persona_cards` | 迁移链 v1→v7 逐版本有特征样例 |
+| `ai_parts/websearch.py` | `bing_degraded` `read_webpage` `imgfetch` | |
+| `ai_parts/local_tools.py` | `local_tools` `run_files` | |
+| `ai_parts/tools.py` | `tool_registry` `multiround_e2e` | |
+| `ai_parts/verify.py` | `verify` `quality_continuation` | |
+| `chat_window.py` / `chat_parts/*` | `sessions` `attachments_sessions` `serious_mode` `image_preview` `bubbles_tokens` | |
+| `compaction.py` | `compaction` | |
+| `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口 |
+
+改完**任意**对话文件，最省事的正确姿势：`./run_tests.sh dialogue`（全量对话模块）。
+
+## 二、核心不变量清单（谁锁了什么）
+
+### 协议层（test_failure_matrix，18 条）
+| 不变量 | 断言位置 |
+| --- | --- |
+| HTTP 5xx：静默重试恰好一次（共 2 次请求），仍失败报错 | `test_http_500_retries_then_fails` |
+| HTTP 400 且错误文本点名 `reasoning_effort` → 剔键重发成功 | `test_http_400_named_optional_key_dropped_and_retried` |
+| HTTP 400 未知原因 → **只发 1 次**、立即报错不瞎重试 | `test_http_400_unknown_body_fails` |
+| HTML 错误页（网关挂了/门户劫持）→ 判失败，报「流式」 | `test_raw_html_body_rejected` |
+| 「不带 tools 降级重发」只在错误文本指向工具/函数时触发 | `test_http_400_unknown_body_fails`（反例锁；见 KNOWN_ISSUES #1） |
+| SSE 注释行 `: ping`/`event:`/`id:` 必须跳过而不是报错 | `test_sse_comments_tolerated` |
+| 半途断流（无 [DONE]）：拿到多少算多少，不挂死不重发 | `test_drop_midstream_yields_partial` |
+| 401 报人话并含 "401" | `test_http_401_humanized` |
+| 工具碎片缺 index → 按 0 拼接 | `test_tool_fragment_without_index` |
+| 同参重复工具调用 → tool 结果加【提醒】前缀 | `test_repeat_same_args_tool_gets_reminder` |
+| 端到端：气泡/状态行/用时/历史/按钮复位 | `WindowE2ETests` 全部 |
+
+### 质量修复（test_quality_continuation）
+| 不变量 | |
+| --- | --- |
+| `finish_reason=length` → 自动续写，最多 `MAX_CONTINUATIONS=3` 段 | |
+| 只思考没正文被截断 → max_tokens 加倍重试 ≤2 次 | |
+| 工具额度用尽 → 注入一次性收尾指令（BUDGET_WRAPUP_*） | |
+
+### 其他关键锁
+| 不变量 | 测试 |
+| --- | --- |
+| 配置迁移链每个历史版本 → 当前 v7，幂等、坏数据兜底 | `config_migration` |
+| 自检轮：仅【修正稿】标记才替换草稿；自检稿被截断保留草稿 | `verify` |
+| 认真模式来源精选：只留回答真正用到的链接 | `serious_mode` |
+| usage 统计跨轮累计、会话 token 累计 | `bubbles_tokens` `copy_retry_totals` |
+| compaction 纯函数：超阈值压缩、不丢最近消息 | `compaction` |
+
+## 三、MockLLM 使用陷阱（写新测试必读）
+
+`tests/mock_llm.py` 按**请求顺序**消费 `rounds` 脚本，**耗尽后返回空 200**——
+客户端多打一次请求不会报错，而是"悄悄成功"。这正是 2026-11 三个红灯被
+掩盖两周的原因之一。所以：
+
+1. 锁请求次数必须显式 `assertEqual(len(srv.requests), N)`；
+2. 失败路径用例，`rounds` 尾部故意放一个「不应该到达」的回答，
+   被消费了就会在 `text` 断言上现形；
+3. 需要精确控制第 N 次请求的行为时，给每个回合单独放 `{"status": ...}`
+   而不是依赖全局 `status=`（全局值会对**所有**请求生效，会掩盖重试逻辑变化）。

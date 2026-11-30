@@ -1,0 +1,81 @@
+# KNOWN_ISSUES · 已知坑清单
+
+> **每次 AI 会话开始动手前必读；每修好一个 bug 在此追加一条。**
+> 目的：把「修过一次的坑」固化成所有后续会话的记忆，避免同一类问题在
+> 不同迭代被反复踩。每条格式：症状 → 根因 → 修法 → 防复发（谁锁着）。
+> 行为契约的完整清单见 `nailongpet/dialogue/tests/TESTMAP.md`。
+
+## 1. 首轮 ChatError 无脑降级重发，把一切失败变成双发请求（2026-11-30 已修）
+
+- **症状**：5xx 预期共 2 次请求实际 3 次；400 未知原因预期 1 次实际 2 次；
+  HTML 错误页被判成功（done=True）。`test_failure_matrix` 三条红灯亮了约两周。
+- **根因**：`ai_client.run()` 的 `except ChatError` 降级分支（本意：个别网关
+  不支持 tools 参数时去掉 tools 重发）无条件对所有首轮失败生效；`38d804c`
+  把本地工具改为恒注入后 `use_tools` 恒为 True，任何 5xx/400/HTML 失败都会
+  额外重发一次。叠加 MockLLM「rounds 耗尽返回空 200」的掩盖，多打的请求
+  悄悄"成功"。
+- **修法**：降级重发只在错误文本指向工具/函数调用（tool/function/工具/函数）
+  时触发；其余错误立即上报。协议层本就负责「400 点名 tools/reasoning_effort
+  → 剔键重发」（`http.py _OPTIONAL_BODY_KEYS`）。
+- **防复发**：`test_failure_matrix` 的 500/400/HTML 三条锁请求次数与失败语义；
+  改 `ai_client.run()` 任何 continue/retry 分支前先看 TESTMAP。
+
+## 2. 教训：新行为落地时，旧锁测试必须同一提交跑一遍（2026-11-28 流程坑）
+
+`38d804c`（联网开关只摘 web 三件套）改变请求次数行为时没跑
+`test_failure_matrix`，红灯一直潜伏到 11-30 才被发现。之后所有 AI 会话
+都只跑了自己改动相关的局部测试。**这就是 AGENTS.md 增加「回归闸门」的直接
+原因**：全量跑一遍才 3 分钟，比修一次潜伏 bug 便宜得多。
+
+## 3. MockLLM rounds 耗尽返回空 200（测试基建特性，容易掩盖多请求）
+
+`tests/mock_llm.py` 按请求顺序消费 `rounds`，耗尽后返回**空 200 SSE**。
+客户端多打请求不会炸，而是"悄悄成功"。写失败路径用例：尾部放一个
+「不应该到达」的回答 + 显式 `assertEqual(len(srv.requests), N)`。
+
+## 4. SSE 注释/元字段行必须跳过，不能当非流式数据报错（已修）
+
+`: ping`、`event:`、`id:` 是 SSE 合法行（OpenRouter 等会发）。曾把它们当
+「非流式数据」报错，表现为**回答生成到一半突然卡住/失败**。锁：
+`test_sse_comments_tolerated`。解析新字段时保持 `_handle_line` 的跳过清单。
+
+## 5. `_stream_round` 流结束必须 `return`，否则无限重发（已修）
+
+`while True` 重试循环内若流 EOF 但服务端没发 `[DONE]`，生成器回到循环头
+**无限重新发起请求**（表现为「生成到一半卡住不动」+ token 狂烧）。三个
+收尾点现在统一走 `_finish_events(acc)` 后 `return`。动收尾逻辑必跑
+`test_drop_midstream_yields_partial`。
+
+## 6. macOS 系统代理会掐断校园网 API（已修，改动别倒退）
+
+requests 会自动吃 macOS 系统代理（Clash 等），校园网/境内 API 的 TLS 被
+代理节点掐断 → 「连不上服务器」而浏览器直连正常。修法：**仅连接类异常**
+（ConnectionError 族，含 ConnectTimeout/SSLError/ProxyError）降级
+`NO_PROXY` 直连重试；读超时/5xx 不换代理（无意义）。注意 ConnectTimeout
+同时是 Timeout 与 ConnectionError 的子类——**except 顺序不能调换**，否则
+直连降级失效。
+
+## 7. temperature ≥ 1.9 长回复中段出多语言乱码（已缓解）
+
+实测 deepseek-flash 网关：高随机度下长回复采样漂移，输出日/韩/俄/阿混杂
+乱码。`_safe_temperature` 已夹到 [0, 1.0]，UI 上限 1.3。换网关/改采样参数
+后需重验。
+
+## 8. 新增配置键必须进 DEFAULT_CONFIG（已修案例：头像每次启动重弹）
+
+`user_avatar`/`user_profile_ready` 曾只写不落 DEFAULT_CONFIG → 保存不下来，
+每次启动重弹选头像（dc7b7c9）。**加配置键三件套**：DEFAULT_CONFIG 默认值 +
+迁移链兼容 + `test_config_migration` 补样例。
+
+## 9. 全量测试统一入口是 run_tests.sh，不要直接 `unittest discover` 顶层目录
+
+对话测试逐个 import 时需要 QApplication，某些模块 import 期即建 QWidget，
+顶层目录 discover 全量导入会报 `QWidget: Cannot create a QWidget without
+QApplication`。`run_tests.sh` 按模块循环跑，天然规避；新写测试请保持
+「import 期不建 widget，setUpClass 里建」的现有约定。
+
+## 10. CapsLock 兜底：一次按键多个事件要去重（已修案例）
+
+macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去重 + 400ms 延迟
+判定（3fc465d、30b8c73），且 macOS 26 移除了 SetFlagsState 要判空。
+动 `capslock_fallback.py` 注意这两个历史约束。
