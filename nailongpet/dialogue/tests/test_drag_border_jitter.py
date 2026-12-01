@@ -8,11 +8,11 @@
    「Qt 摆位 ↔ 系统回灌几何」两套账本互相纠偏就是抖动的来源；
 2. **退回自算偏移时必须每帧重新基线**：窗口被屏幕边界钳住时，旧写法
    偏移量越积越多，表现为回弹/来回抖；
-3. **连续几何事件（拖边缘缩放 Resize / 按住标题栏拖动 Move）期间暂停
-   整窗重绘**，松手后恢复：半透明自绘背景板的窗口每 1px 重排文档 +
-   重绘整窗是缩放抖动的直接来源；2026-11-30 追加——缩放修好后用户
-   反馈「拖动很卡」，同一闸门推广到移动手势，拖动期间冻结整窗重绘
-   （流式刷新/光标闪烁不再和拖动手势抢主线程），静默后一次收尾重绘。
+3. **连续 Resize（拖边缘缩放）期间暂停整窗重绘**，松手后恢复：半透明
+   自绘背景板的窗口每 1px 重排文档 + 重绘整窗是缩放抖动的直接来源。
+4. **移动手势（连续 Move）不得冻结重绘**：把缩放闸门推广到移动曾让
+   真机「拖动剧烈抖动」（2026-11-30 回滚），半透明窗口被搬动时依赖
+   持续内容呈现，冻结↔收尾重绘循环就是抖动。
 
 运行：
     QT_QPA_PLATFORM=offscreen python3 -m unittest \
@@ -190,24 +190,26 @@ class ResizeRepaintGateTests(unittest.TestCase):
         self._wait(600)                       # 超过 RESIZE_IDLE_MS
         self.assertTrue(win.updatesEnabled(), "松手后必须恢复重绘")
 
-    def test_move_burst_gates_repaint_and_recovers(self):
-        """按住标题栏连续移动（连续 Move）同样冻结整窗重绘。
+    def test_move_burst_does_not_gate_repaint(self):
+        """连续 Move（拖标题栏）**不得**冻结整窗重绘——2026-11-30 反面教材。
 
-        2026-11-30 用户反馈「缩放很流畅，但拖动很卡」——移动手势期间
-        流式刷新/光标闪烁仍会整窗重绘，和拖动手势抢主线程就是卡顿源。
+        曾把缩放重绘闸门推广到移动手势（拖动期间 setUpdatesEnabled
+        (False)，松手收尾 update()），真机立刻反馈「拖动剧烈抖动」：
+        半透明层窗口被窗口服务器搬动时依赖持续内容呈现，冻结 + 周期性
+        收尾重绘在断续拖动下形成冻结↔重绘循环，观感即抖动。缩放闸门
+        保留（live resize 由系统按快照缩放过渡，冻结有效且被用户验证
+        「顺滑」），移动闸门必须保持关闭。
         """
         win = self._make_styled()
         self._wait(400)
         for i in range(6):                    # 模拟拖标题栏的连续 Move
             win.move(120 + i * 10, 90 + i * 4)
             QApplication.processEvents()
-        self.assertFalse(win.updatesEnabled(),
-                         "连续 move（拖标题栏）期间应暂停整窗重绘")
-        self._wait(600)                       # 超过 GESTURE_IDLE_MS
-        self.assertTrue(win.updatesEnabled(), "停手后必须恢复重绘")
+        self.assertTrue(win.updatesEnabled(),
+                        "连续 move（拖标题栏）期间不得冻结整窗重绘")
 
     def test_single_move_keeps_repaint_on(self):
-        """单次 move（程序摆位/贴边吸附）不是拖动手势，不得冻结重绘。"""
+        """单次 move（程序摆位/贴边吸附）同样不冻结重绘。"""
         win = self._make_styled()
         self._wait(400)
         win.move(150, 110)
