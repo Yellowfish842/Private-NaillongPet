@@ -133,7 +133,7 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **防复发**：`test_verify` 新增 4 条锁（narration 两条、自检轮关思考
   一条、思考分隔一条），TESTMAP「其他关键锁」已登记。
 
-## 14. 无边框窗口拖边框/标题栏大量抖动（2026-11-30 已修）
+## 14. 无边框窗口拖边框/标题栏大量抖动（2026-11-30 起，12-01 终修）
 
 - **症状**：AI 对话窗口拖动边框改大小、拖动标题栏移动窗口都出现高频
   抖动，空闲和生成中都抖（用户 2026-11-30 反馈，两种拖动、两种时机
@@ -157,11 +157,9 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
      `setUpdatesEnabled(False)`，最后一次 Resize 160ms 后恢复并整体
      `update()` 一次；背景板几何照常每帧跟随，恢复重绘后首帧即正确。
      单次 Resize（show/布局）不触发闸门，避免误伤首帧绘制。
-- **防复发**：`test_drag_border_jitter`（6 条锁：系统接管、接管后 Qt
-  不得再搬窗、不支持时退回自算、钳制下位置单调无反转且回拖立即生效、
-  单次 resize 不关重绘、连续 resize 关重绘并在松手后恢复）。动
+- **防复发**：`test_drag_border_jitter`（11 条锁，见下文各节）。动
   `ui_kit.py` 的 `TitleBar` / `_WindowPolisher` / `apply_macos_native_titled`
-  必跑该模块（TESTMAP 已登记）。
+  / `apply_*_style` 必跑该模块（TESTMAP 已登记）。
 - **附带教训**：给无边框窗口做拖动/缩放，先问「谁拥有这扇窗的几何」——
   Qt 自算和系统原生只能留一个，混用必然抖。
 - **跟进实验（失败，已回滚）**：缩放闸门生效后用户反馈「拖动很卡」。
@@ -176,6 +174,33 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   期间不得 setUpdatesEnabled(False)**。「拖动卡」仍是未结案的低优先级
   观感问题（跟随数据客观正常），后续实验候选：拖动会话期间暂停桌宠
   30fps 帧循环/光标闪烁等旁路重绘（不动聊天窗自身重绘，不会致抖）。
+- **终局结论（2026-12-01，透明×Titled 改造「组合致抖」）**：回滚移动
+  闸门后用户仍反馈「还是会抖」→ 说明 startSystemMove 本身在真机就抖，
+  前两轮全部改动都在错误的层面（拖动方式）打转。改用受控对比实验
+  （同进程多个测试窗，用户实机逐个拖）：
+  - 拖动方式实验：A=系统接管 startSystemMove / B=Qt 逐事件增量 move /
+    C=Qt 8ms 限速合并 move —— **全抖，窗口位置本身来回跳/回弹**，
+    排除「拖动方式」因素。
+  - 渲染栈二分实验：P=半透明+原生Titled改造 / Q=半透明+纯无边框 /
+    R=不透明+原生Titled改造 / S=不透明+纯无边框 —— **只有 P（=现状）
+    抖**，Q/R/S 全顺滑 ⇒ 元凶是 `WA_TranslucentBackground` 与
+    `apply_macos_native_titled` 的**组合**（单独任一都顺）。推测机制：
+    macOS 26 非整数 HiDPI 缩放（2560×1664→逻辑 1470）下，半透明
+    Titled 窗口被拖动时每帧阴影/主题框布局重算与 Qt 几何互相纠偏。
+  - **终修**：macOS 真机 GUI 会话（`_macos_native_gui()` 判定，排除
+    offscreen/minimal）上，`apply_nailong_style`/`apply_chat_style` 的
+    顶层窗口改为 `WA_TranslucentBackground=False` + `_RootBackdrop
+    (radius=0)`（直角全幅铺满，圆角与阴影交给 macOS 11+ Titled 窗口
+    的系统绘制），即实验里顺滑的 R 组；Titled 改造保留（CapsLock 中英
+    切换不能丢）。非 macOS/离屏仍是半透明+自绘 12px 圆角旧路径。
+  - 新锁 `OpaqueMacOSWindowTests`（3 条）：monkeypatch
+    `_macos_native_gui` 为 True 时两个 apply 入口都必须「不透明 +
+    radius 0」；为 False 时保持「透明 + radius 12」；offscreen 默认
+    判 False（防测试环境串扰）。**日后若有人为「更好看的圆角」把顶层
+    窗口的透明属性加回来，必须先重跑本实验矩阵。**
+  - 教训：**主观抖动类反馈，合成事件测不出来（live_jitter 零反转 vs
+    用户人手剧烈抖），用户就是唯一有效的测量仪**——与其猜机制，不如
+    搭 A/B 对比窗让用户逐个拖，一轮实验顶十轮盲改。
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 

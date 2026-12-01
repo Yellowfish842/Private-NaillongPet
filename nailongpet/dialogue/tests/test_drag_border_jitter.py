@@ -13,6 +13,11 @@
 4. **移动手势（连续 Move）不得冻结重绘**：把缩放闸门推广到移动曾让
    真机「拖动剧烈抖动」（2026-11-30 回滚），半透明窗口被搬动时依赖
    持续内容呈现，冻结↔收尾重绘循环就是抖动。
+5. **macOS 真机顶层窗口必须走「不透明 + 系统圆角」**：用户四宫格二分
+   实验（2026-12-01）实锤 WA_TranslucentBackground × 原生 Titled 改造
+   **组合**时拖动窗口位置来回弹（三种拖动方式全中招），单独任一都顺。
+   锁 apply_chat_style / apply_nailong_style 在 macOS 真机会话下不设
+   WA_TranslucentBackground 且背景板无自绘圆角；非 macOS 保持旧路径。
 
 运行：
     QT_QPA_PLATFORM=offscreen python3 -m unittest \
@@ -29,7 +34,9 @@ from PyQt5.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PyQt5.QtGui import QWindow
 from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
 
-from nailongpet.dialogue.ui_kit import TitleBar, apply_chat_style
+from nailongpet.dialogue import ui_kit
+from nailongpet.dialogue.ui_kit import (
+    TitleBar, apply_chat_style, apply_nailong_style)
 
 
 class _FakeMouse(object):
@@ -216,6 +223,64 @@ class ResizeRepaintGateTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertTrue(win.updatesEnabled(),
                         "单次 move 不得关掉整窗重绘")
+
+
+class OpaqueMacOSWindowTests(unittest.TestCase):
+    """macOS 真机顶层窗口 = 不透明 + 背景板去圆角（圆角交给系统）。
+
+    2026-12-01 四宫格二分实验（P=透明+改造 Q=透明+无边框 R=不透明+改造
+    S=都不）：只有 P 抖——WA_TranslucentBackground 与 Titled 改造**组合**
+    时拖动窗口位置来回跳。修法 = macOS 真机 GUI 上所有 apply_*_style
+    顶层窗口改走 R 组配置。此处用 monkeypatch 模拟真机会话锁住该配置，
+    防止日后“美化圆角”时误把透明属性加回来（flip-flop）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make(self, apply_fn):
+        win = QWidget()
+        win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        apply_fn(win)
+        win.resize(380, 400)
+        win.show()
+        QApplication.processEvents()
+        return win
+
+    def test_macos_native_session_windows_are_opaque(self):
+        for apply_fn in (apply_chat_style, apply_nailong_style):
+            with self.subTest(apply_fn=apply_fn.__name__):
+                with mock.patch.object(ui_kit, "_macos_native_gui",
+                                       return_value=True):
+                    win = self._make(apply_fn)
+                self.assertFalse(
+                    win.testAttribute(Qt.WA_TranslucentBackground),
+                    "macOS 真机顶层窗口不得设 WA_TranslucentBackground"
+                    "（透明×Titled 组合 = 拖动位置回弹）")
+                self.assertEqual(
+                    win._ui_kit_backdrop._radius, 0,
+                    "macOS 上背景板应直角全幅铺满，圆角由系统绘制")
+
+    def test_other_platforms_keep_translucent_round_corners(self):
+        for apply_fn in (apply_chat_style, apply_nailong_style):
+            with self.subTest(apply_fn=apply_fn.__name__):
+                with mock.patch.object(ui_kit, "_macos_native_gui",
+                                       return_value=False):
+                    win = self._make(apply_fn)
+                self.assertTrue(
+                    win.testAttribute(Qt.WA_TranslucentBackground),
+                    "非 macOS 仍需半透明透出四角")
+                self.assertEqual(
+                    win._ui_kit_backdrop._radius, 12,
+                    "非 macOS 保持自绘 12px 圆角")
+
+    def test_offscreen_default_is_translucent(self):
+        """测试环境（offscreen）不加 mock 时默认走透明路径——
+        _macos_native_gui 必须把 offscreen/minimal 判为 False，
+        否则上面所有依赖真实几何的测试都会串扰。"""
+        self.assertFalse(ui_kit._macos_native_gui(),
+                         "offscreen 平台不得被判成 macOS 真机会话")
 
 
 if __name__ == "__main__":

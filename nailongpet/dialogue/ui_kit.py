@@ -380,20 +380,38 @@ class _WindowPolisher(QObject):
         self._anim.start(QPropertyAnimation.DeleteWhenStopped)
 
 
+def _macos_native_gui():
+    """真实 macOS 图形会话（非 offscreen/minimal 离屏）。"""
+    import os
+    return (_sys.platform == "darwin" and
+            os.environ.get("QT_QPA_PLATFORM", "").lower()
+            not in ("offscreen", "minimal"))
+
+
 def apply_nailong_style(widget):
     """应用奶龙设计系统。
 
     顶层窗口会额外获得：
-      - _RootBackdrop 背景板（渐变纸面 + 金描边 + 12px 圆角，随窗口 resize）
-      - WA_TranslucentBackground（让圆角外的四角真正透明）
+      - _RootBackdrop 背景板（渐变纸面 + 金描边；macOS 上直角全幅铺满，
+        圆角/阴影交给系统；其他平台自绘 12px 圆角）
       - show 时 120ms 淡入
+      - 非 macOS：WA_TranslucentBackground（让自绘圆角外四角透明）
     非顶层控件只应用样式表，行为不变。
+
+    macOS 顶层窗口**不再半透明**（2026-12-01 修复「拖动窗口位置来回弹」）：
+    用户四宫格二分实验实锤——WA_TranslucentBackground 与
+    apply_macos_native_titled（CapsLock 中英切换必需的 Titled 掩码）**组合**
+    时，拖动任何方式（系统接管/Qt 增量/限速）窗口位置都来回跳；单独去掉
+    任一个都顺滑。macOS 11+ 的 Titled 窗口自带系统圆角 + 原生阴影，
+    半透明自绘圆角已无必要，改走「不透明 + 系统圆角」路径（= 实验中
+    顺滑的 R 组）。
     """
     backdrop = None
     if widget.isWindow():
         widget.setObjectName("nailongRoot")
-        widget.setAttribute(Qt.WA_TranslucentBackground, True)
-        backdrop = _RootBackdrop(widget)
+        mac = _macos_native_gui()
+        widget.setAttribute(Qt.WA_TranslucentBackground, not mac)
+        backdrop = _RootBackdrop(widget, radius=0 if mac else 12)
         backdrop.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         backdrop.lower()
         widget._ui_kit_backdrop = backdrop
@@ -576,15 +594,18 @@ def apply_chat_style(widget):
     """聊天窗口专属主题（奶龙黄设计）。
 
     与 apply_nailong_style 同一套机制：顶层窗口获得 _RootBackdrop
-    背景板（奶白→奶油黄渐变 + 金描边 + 12px 圆角）、透明背景四角、
-    show 时 120ms 淡入；样式表换成 QSS_CHAT。
+    背景板（奶白→奶油黄渐变 + 金描边）、show 时 120ms 淡入；样式表换
+    成 QSS_CHAT。顶层窗口背景透明度策略同 apply_nailong_style：
+    macOS 真机走「不透明 + 系统圆角」（拖动防抖，见 2026-12-01 记录），
+    其他平台保持半透明 + 自绘 12px 圆角。
     """
     backdrop = None
     if widget.isWindow():
         widget.setObjectName("chatRoot")
-        widget.setAttribute(Qt.WA_TranslucentBackground, True)
+        mac = _macos_native_gui()
+        widget.setAttribute(Qt.WA_TranslucentBackground, not mac)
         backdrop = _RootBackdrop(widget, top=PAPER_BLUE, bottom=PAPER_BLUE_2,
-                                 border=EDGE_BLUE, radius=12)
+                                 border=EDGE_BLUE, radius=0 if mac else 12)
         backdrop.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         backdrop.lower()
         widget._ui_kit_backdrop = backdrop
