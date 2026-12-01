@@ -220,6 +220,32 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   新增锁 3 条（tabbing 开关两向 + 平角覆盖样式两向 + 子控件防
   NameError），共 14 条。教训：**A/B 实验的 harness 也是实验装置
   的一部分——搬结论回生产时，harness 里每一行全局设置都要对账。**
+- **终局根因（2026-12-01 下午，双侧取证实锤，e23f478）**：补齐以上
+  后用户反馈「刚开始还好，之后越来越抖」——累积性症状指向主线程
+  拥塞。进程内探针（`NP_TL_DIAG=1`，TitleBar press/move 全记录 →
+  /tmp/np_titlebar.log）+ 外部观察者（3ms 采样窗口边界与光标）对账，
+  抓到真凶：
+  - **Qt 5.15 cocoa 的 `QWindow::startSystemMove()` 真机恒返回 False**
+    （QCocoaWindow 要求 `[NSApp currentEvent]` 恰为按下/拖拽事件，Qt5
+    分发到 QWidget 时常已不满足，Qt 6 才用缓存事件修复）。此前所有
+    「系统接管」设计从未生效，拖动一直走 fallback：**主线程逐事件
+    `self.move()`**。
+  - 聊天窗每次 move 触发整文档布局：拖动中光标-窗口滞后恒定 ~265px、
+    窗口路径超出光标路径 ~25%（过冲来回纠偏），积压随拖动时长增长
+    →「越来越抖」。
+  - **为什么历次实验没暴露**：harness 测试窗内容只有一个 QLabel，
+    move() 同步即时返回，fallback 也顺滑——P/Q/R/S 的「透明×Titled
+    组合」结论很可能只是同一根因在不同内容重量下的表象。**对照实验
+    必须带上真实内容的负载维度**。
+  - **修法**：`TitleBar._start_system_move` 两级接管——Qt
+    `startSystemMove` 失败后用 pyobjc 调
+    `NSWindow.performWindowDragWithEvent_(NSApp.currentEvent)`（阻塞至
+    松手；Qt6 cocoa 官方实现的同一原生机制，Electron/VS Code 自定义
+    标题栏标准做法）。离屏平台必须守卫跳过（winId 非真 NSView，objc
+    调用段错误）。不透明+平角样式+关 tabbing 保留。
+  - 新增锁 2 条（Qt 不支持→必须尝试原生接管；离屏守卫），共 16 条。
+  - 诊断工具沉淀：外部采样注意 ctypes 取 CGPoint 恒返回 (0,0)，
+    要用 `Quartz.CGEventCreate(None)` + `CGEventGetLocation`。
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 
