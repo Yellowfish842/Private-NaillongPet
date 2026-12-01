@@ -150,8 +150,31 @@ class TitleBarSystemMoveTests(unittest.TestCase):
 
     def test_no_window_handle_is_safe(self):
         win, bar = _make_window()
-        with mock.patch.object(QWidget, "windowHandle", return_value=None):
+        with mock.patch.object(QWidget, "windowHandle", return_value=None), \
+             mock.patch.object(ui_kit, "_native_perform_window_drag",
+                               return_value=False):
             self.assertFalse(TitleBar._start_system_move(win))
+
+    def test_press_falls_back_to_native_drag_when_qt_unsupported(self):
+        """Qt startSystemMove 返回 False（macOS Qt5 真机的实际情形，
+        2026-12-01 np_titlebar.log 实锤）→ 必须再尝试 pyobjc 原生接管；
+        原生接管成功时同样不得留下自算偏移量。"""
+        win, bar = _make_window()
+        with mock.patch.object(QWindow, "startSystemMove",
+                               return_value=False), \
+             mock.patch.object(ui_kit, "_native_perform_window_drag",
+                               return_value=True) as native:
+            bar.mousePressEvent(_FakeMouse((500, 300)))
+            self.assertTrue(native.called,
+                            "Qt 不支持时必须尝试原生窗口拖动接管")
+        self.assertIsNone(bar._drag_offset,
+                          "原生接管后不得留下自算偏移量")
+
+    def test_native_drag_guarded_offscreen(self):
+        """离屏平台 _native_perform_window_drag 必须直接 False——
+        winId 不是真 NSView，objc 调用会段错误（dnd_bridge 教训）。"""
+        win, _bar = _make_window()
+        self.assertFalse(ui_kit._native_perform_window_drag(win))
 
 
 class ResizeRepaintGateTests(unittest.TestCase):

@@ -410,6 +410,69 @@ def _macos_native_gui():
             not in ("offscreen", "minimal"))
 
 
+def _tl_diag(msg):
+    """TitleBar 拖动探针日志（NP_TL_DIAG=1 时启用，平时零开销）。
+
+    2026-12-01 排查「越拖越抖」：外部采样已实锤拖动中窗口以 ~1.5s
+    周期 ±300px 摆动（np_watch_drag.py），需要进程内证据判断走的
+    哪条拖动路径、move 目标与实际落点的滞后。日志：/tmp/np_titlebar.log
+    """
+    import os
+    import time
+    if os.environ.get("NP_TL_DIAG") != "1":
+        return
+    try:
+        with open("/tmp/np_titlebar.log", "a") as f:
+            f.write("%.3f %s\n" % (time.time(), msg))
+    except OSError:
+        pass
+
+
+def _native_perform_window_drag(win):
+    """Qt5 cocoa 不支持 startSystemMove 时，用 pyobjc 请 AppKit 接管拖动。
+
+    2026-12-01 真机诊断实锤（np_titlebar.log）：Qt 5.15 的
+    `QWindow::startSystemMove()` 在 macOS 真机**一直返回 False**
+    （QCocoaWindow 要求 `[NSApp currentEvent]` 恰为按下/拖拽事件，
+    Qt 分发到 QWidget 时常已不满足；Qt 6 才改用缓存事件修复）。于是
+    拖动全程走 Qt 侧逐帧 `move()`：聊天窗每次 move 触发整文档布局，
+    主线程跟不上 → 光标-窗口滞后实测 265px、路径过冲 25%，且积压
+    随拖动时间增长——即用户反馈的「刚开始还好，之后越来越抖」。
+    harness 轻内容下该路径勉强顺滑，掩盖了问题。
+
+    `performWindowDragWithEvent:` 是 Qt6 cocoa startSystemMove 的同一
+    原生机制（Electron/VS Code 自定义标题栏标准做法）：AppKit 跑拖动
+    跟踪循环，窗口按显示刷新率跟手，与主线程忙闲无关。**调用会阻塞
+    到用户松手**，返回即代表本次拖动结束。
+    """
+    import os
+    if _sys.platform != "darwin":
+        return False
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
+        return False    # winId 不是真 NSView，objc 调用会段错误
+    try:
+        import objc
+        from AppKit import NSApplication
+        ev = NSApplication.sharedApplication().currentEvent()
+        # 1 = NSEventTypeLeftMouseDown, 6 = NSEventTypeLeftMouseDragged
+        if ev is None or int(ev.type()) not in (1, 6):
+            _tl_diag("native-drag skip ev=%s" %
+                     (None if ev is None else int(ev.type())))
+            return False
+        view = objc.objc_object(c_void_p=int(win.winId()))
+        nswin = view.window()
+        if nswin is None:
+            return False
+        _disable_window_tabbing()
+        _tl_diag("native-drag go")
+        nswin.performWindowDragWithEvent_(ev)   # 阻塞至松手
+        _tl_diag("native-drag done pos=%s" % win.pos())
+        return True
+    except Exception as exc:                    # pragma: no cover
+        _tl_diag("native-drag err %r" % exc)
+        return False
+
+
 def apply_nailong_style(widget):
     """应用奶龙设计系统。
 
@@ -708,14 +771,19 @@ class TitleBar(QWidget):
         if e.button() != Qt.LeftButton:
             return
         win = self.window()
-        # 优先把拖动交给窗口系统（macOS 走 performWindowDragWithEvent:、
-        # Windows 走系统移动循环）：由窗口服务器/合成器直接搬窗口，Qt 不再
+        # 优先把拖动交给窗口系统：Windows/X11 走 Qt 的 startSystemMove；
+        # macOS 真机走 pyobjc 原生 performWindowDragWithEvent_（Qt5 cocoa
+        # 不支持 startSystemMove，2026-12-01 诊断，见
+        # `_native_perform_window_drag`）。由窗口系统搬窗，Qt 不再
         # 每个鼠标事件 move() 一次，也就不存在「Qt 摆位 ↔ 系统回灌几何」
         # 互相纠偏的高频抖动（2026-11-30 用户反馈「AI 对话拖边框/标题栏
         # 大量抖动」的主因之一——无边框窗口的 NSWindow 掩码被原生改回
         # Titled 后，自算 move 与系统 KVO 通知是两套几何账本）。
-        # 返回 False（X11 等不支持的后端）时才退回下面的自算拖动。
-        if self._start_system_move(win):
+        # 两级都不支持时才退回下面的自算拖动。
+        ok = self._start_system_move(win)
+        _tl_diag("press sys=%s gpos=%s winpos=%s" % (
+            ok, e.globalPos(), win.pos()))
+        if ok:
             self._drag_offset = None
             e.accept()
             return
@@ -724,29 +792,44 @@ class TitleBar(QWidget):
 
     @staticmethod
     def _start_system_move(win):
-        """请求窗口系统接管本次拖动；成功返回 True。"""
+        """请求窗口系统接管本次拖动；成功返回 True。
+
+        两级：先问 Qt（Windows/X11 直接支持；macOS 在 Qt5 恒为 False）；
+        不行再走 pyobjc 原生接管（真机 macOS 的实际生效路径，见
+        `_native_perform_window_drag` 注释的 2026-12-01 诊断）。
+        两级都失败（Linux 老后端 / 无 pyobjc）才由调用方退回自算拖动。
+        """
         try:
             wh = win.windowHandle()
-            return bool(wh is not None and wh.startSystemMove())
+            if wh is not None and wh.startSystemMove():
+                return True
         except Exception:
-            return False
+            pass
+        return _native_perform_window_drag(win)
 
     def mouseMoveEvent(self, e):
-        if self._drag_offset is not None and e.buttons() & Qt.LeftButton:
-            win = self.window()
-            target = e.globalPos() - self._drag_offset
-            drag_to = getattr(win, "_drag_chat_window", None)
-            if drag_to is not None:
-                drag_to(target.x(), target.y())
-            else:
-                # 仅保留给其他无边框窗口；ChatWindow 必须走边界控制。
-                win.move(target)
-            # 每帧按窗口「实际落点」重新基线：被屏幕边界钳制时偏移量不会
-            # 越积越多（旧写法积累到一定量就出现回弹/抖动）。
-            self._drag_offset = e.globalPos() - win.frameGeometry().topLeft()
-            e.accept()
+        if self._drag_offset is None:
+            _tl_diag("move-sys gpos=%s winpos=%s" % (
+                e.globalPos(), self.window().pos()))
+            return
+        win = self.window()
+        target = e.globalPos() - self._drag_offset
+        drag_to = getattr(win, "_drag_chat_window", None)
+        if drag_to is not None:
+            drag_to(target.x(), target.y())
+        else:
+            # 仅保留给其他无边框窗口；ChatWindow 必须走边界控制。
+            win.move(target)
+        # 每帧按窗口「实际落点」重新基线：被屏幕边界钳制时偏移量不会
+        # 越积越多（旧写法积累到一定量就出现回弹/抖动）。
+        self._drag_offset = e.globalPos() - win.frameGeometry().topLeft()
+        _tl_diag("move-fb gpos=%s tgt=%s after=%s" % (
+            e.globalPos(), target, win.pos()))
+        e.accept()
 
     def mouseReleaseEvent(self, e):
+        _tl_diag("release winpos=%s offset_was=%s" % (
+            self.window().pos(), self._drag_offset))
         self._drag_offset = None
         e.accept()
 
