@@ -201,6 +201,25 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   - 教训：**主观抖动类反馈，合成事件测不出来（live_jitter 零反转 vs
     用户人手剧烈抖），用户就是唯一有效的测量仪**——与其猜机制，不如
     搭 A/B 对比窗让用户逐个拖，一轮实验顶十轮盲改。
+- **跟进（2026-12-01 上午，「不透明后反而更抖」）**：终修上线后用户
+  反馈抖动**更剧烈**。合成拖动探针（probe_move_resize.py）证伪了
+  「移动回灌 Resize → 缩放闸门误冻结」假说（纯移动零 Resize、闸门
+  零触发）。对照实验 harness 找出生产代码漏掉的两个 R 组隐含条件：
+  ① 实验脚本全局 `NSWindow.setAllowsAutomaticWindowTabbing_(False)`
+     ——半透明窗口没有可画 tab 栏的标题栏区域，从未触发 AppKit 的
+     **自动窗口分组（tabbing）**评估；窗口一旦不透明+Titled，拖动
+     会话中系统持续做 tab 停靠评估/弹簧装载，位置被来回拽，且只有
+     真实人手拖动（有悬停/变速）才触发，合成事件测不出；
+  ② 实验 R 窗把 `#chatRoot` 样式覆盖成**纯色平角**，生产根控件还
+     留着 `border-radius: 12px`——不透明窗口的 stylesheet 圆角会让
+     Qt 按非矩形窗口维护遮罩/不透明区，变相回到逐帧纠偏。
+  **补齐**：`apply_macos_native_titled` 进入时全局
+  `_disable_window_tabbing()` + 逐窗 `setTabbingMode_(Disallowed)`；
+  `apply_nailong_style`/`apply_chat_style` macOS 分支追加
+  `QWidget#chatRoot/#nailongRoot { border-radius: 0px; }` 覆盖。
+  新增锁 3 条（tabbing 开关两向 + 平角覆盖样式两向 + 子控件防
+  NameError），共 14 条。教训：**A/B 实验的 harness 也是实验装置
+  的一部分——搬结论回生产时，harness 里每一行全局设置都要对账。**
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 

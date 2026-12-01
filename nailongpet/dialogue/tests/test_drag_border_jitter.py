@@ -24,6 +24,8 @@
         nailongpet.dialogue.tests.test_drag_border_jitter -v
 """
 import os
+import sys
+import types
 import unittest
 import unittest.mock as mock
 
@@ -249,7 +251,8 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
         return win
 
     def test_macos_native_session_windows_are_opaque(self):
-        for apply_fn in (apply_chat_style, apply_nailong_style):
+        for apply_fn, root in ((apply_chat_style, "chatRoot"),
+                               (apply_nailong_style, "nailongRoot")):
             with self.subTest(apply_fn=apply_fn.__name__):
                 with mock.patch.object(ui_kit, "_macos_native_gui",
                                        return_value=True):
@@ -261,9 +264,16 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
                 self.assertEqual(
                     win._ui_kit_backdrop._radius, 0,
                     "macOS 上背景板应直角全幅铺满，圆角由系统绘制")
+                self.assertIn(
+                    "QWidget#%s { border-radius: 0px; }" % root,
+                    win.styleSheet(),
+                    "不透明根控件必须用平角覆盖样式清掉 stylesheet 圆角"
+                    "（留 border-radius = 非矩形窗口逐帧纠偏，2026-12-01 "
+                    "「更抖」的直接嫌疑之一）")
 
     def test_other_platforms_keep_translucent_round_corners(self):
-        for apply_fn in (apply_chat_style, apply_nailong_style):
+        for apply_fn, root in ((apply_chat_style, "chatRoot"),
+                               (apply_nailong_style, "nailongRoot")):
             with self.subTest(apply_fn=apply_fn.__name__):
                 with mock.patch.object(ui_kit, "_macos_native_gui",
                                        return_value=False):
@@ -274,6 +284,22 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
                 self.assertEqual(
                     win._ui_kit_backdrop._radius, 12,
                     "非 macOS 保持自绘 12px 圆角")
+                self.assertNotIn(
+                    "QWidget#%s { border-radius: 0px; }" % root,
+                    win.styleSheet(),
+                    "非 macOS 不得追加平角覆盖（stylesheet 圆角照常生效）")
+
+    def test_apply_style_on_child_widget_is_safe(self):
+        """非顶层控件走 apply_*_style 不得碰 mac 分支（mac 只在顶层分支
+        赋值，2026-12-01 曾在尾部误引用炸过 NameError）。"""
+        host = QWidget()
+        child = QWidget(host)          # 有父 → 非顶层
+        self.assertFalse(child.isWindow())
+        with mock.patch.object(ui_kit, "_macos_native_gui",
+                               return_value=True):
+            for apply_fn in (apply_chat_style, apply_nailong_style):
+                apply_fn(child)        # 不得抛异常
+                self.assertFalse(child.isWindow())
 
     def test_offscreen_default_is_translucent(self):
         """测试环境（offscreen）不加 mock 时默认走透明路径——
@@ -281,6 +307,30 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
         否则上面所有依赖真实几何的测试都会串扰。"""
         self.assertFalse(ui_kit._macos_native_gui(),
                          "offscreen 平台不得被判成 macOS 真机会话")
+
+    def test_disable_window_tabbing_switches_appkit_off(self):
+        """不透明 Titled 窗口必须关掉 AppKit 自动分组，否则拖动时系统
+        会对窗口做 tab 停靠评估/弹簧装载，位置被来回拽（2026-12-01
+        「不透明后更抖」根因链的一环）。"""
+        seen = {}
+
+        class _FakeNSWindow(object):
+            @staticmethod
+            def setAllowsAutomaticWindowTabbing_(v):
+                seen["v"] = v
+
+        fake = types.ModuleType("AppKit")
+        fake.NSWindow = _FakeNSWindow
+        with mock.patch.dict(sys.modules, {"AppKit": fake}):
+            self.assertTrue(ui_kit._disable_window_tabbing())
+        self.assertIs(seen.get("v"), False,
+                      "必须把 allowsAutomaticWindowTabbing 置 False")
+
+    def test_disable_window_tabbing_no_appkit_is_safe(self):
+        """非 macOS / 无 pyobjc：静默返回 False，不抛异常。"""
+        # 让 `from AppKit import NSWindow` 失败
+        with mock.patch.dict(sys.modules, {"AppKit": None}):
+            self.assertFalse(ui_kit._disable_window_tabbing())
 
 
 if __name__ == "__main__":

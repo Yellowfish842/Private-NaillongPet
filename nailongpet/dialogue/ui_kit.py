@@ -239,6 +239,23 @@ class _RootBackdrop(QWidget):
 _MACOS_TITLED_MASK = 1 | 2 | 4 | 8 | (1 << 15)
 
 
+def _disable_window_tabbing():
+    """全局关掉 AppKit 自动窗口分组（macOS 10.12+ automatic window tabbing）。
+
+    2026-12-01「不透明+改造」上线后用户反馈抖动**更剧烈**：窗口一旦变成
+    不透明 Titled，AppKit 就把它当「可以分组的普通窗口」——拖动会话中
+    持续做 tab 停靠评估/弹簧装载，位置被系统来回拽。半透明窗口没有
+    可画 tab 栏的标题栏区域，此前从未触发这条路径；P/Q/R/S 对比实验
+    的 harness 进程全局关过本开关，所以实验里的 R 组顺滑。
+    """
+    try:
+        from AppKit import NSWindow
+        NSWindow.setAllowsAutomaticWindowTabbing_(False)
+        return True
+    except Exception:
+        return False
+
+
 def apply_macos_native_titled(widget):
     """把 Qt 无边框窗口原生改造成「标题栏被藏起来的普通 NSWindow」（幂等）。
 
@@ -263,6 +280,7 @@ def apply_macos_native_titled(widget):
         return False
     if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
         return False
+    _disable_window_tabbing()      # 不透明 Titled 窗拖动防拽（见函数注释）
     try:
         import objc
         view = objc.objc_object(c_void_p=int(widget.winId()))
@@ -273,6 +291,10 @@ def apply_macos_native_titled(widget):
         if (mask & 1) and (mask & (1 << 15)):
             return True    # 已改造过（Titled + FullSizeContentView 均在位）
         win.setStyleMask_(_MACOS_TITLED_MASK)
+        try:
+            win.setTabbingMode_(2)   # NSWindowTabbingModeDisallowed（双保险）
+        except Exception:
+            pass
         win.setTitlebarAppearsTransparent_(True)
         try:
             win.setTitleVisibility_(1)   # NSWindowTitleHidden
@@ -407,6 +429,7 @@ def apply_nailong_style(widget):
     顺滑的 R 组）。
     """
     backdrop = None
+    mac = False
     if widget.isWindow():
         widget.setObjectName("nailongRoot")
         mac = _macos_native_gui()
@@ -420,7 +443,14 @@ def apply_nailong_style(widget):
         # 保住 Python 引用：eventFilter 挂在 widget 上但 polisher 的父对象也是
         # widget，C++ 侧生命周期已绑定；这里再存一个属性防 PyQt 侧提前回收。
         widget._ui_kit_polisher = polisher
-    widget.setStyleSheet(QSS)
+    if mac:
+        # 不透明窗口的根样式必须去 stylesheet 圆角：留着 border-radius
+        # 会让 Qt 按非矩形窗口算遮罩/不透明区，等于变相回到半透明的
+        # 逐帧纠偏（实验 R 组就是用平角覆盖样式才顺滑的）。
+        widget.setStyleSheet(QSS + "\nQWidget#nailongRoot {"
+                             " border-radius: 0px; }")
+    else:
+        widget.setStyleSheet(QSS)
 
 
 # ============================================================================
@@ -600,6 +630,7 @@ def apply_chat_style(widget):
     其他平台保持半透明 + 自绘 12px 圆角。
     """
     backdrop = None
+    mac = False
     if widget.isWindow():
         widget.setObjectName("chatRoot")
         mac = _macos_native_gui()
@@ -612,7 +643,13 @@ def apply_chat_style(widget):
         polisher = _WindowPolisher(widget, backdrop)
         widget.installEventFilter(polisher)
         widget._ui_kit_polisher = polisher
-    widget.setStyleSheet(QSS_CHAT)
+    if mac:
+        # 去 stylesheet 圆角，理由同 apply_nailong_style（防非矩形窗口
+        # 逐帧纠偏；实验 R 组即平角覆盖样式）。
+        widget.setStyleSheet(QSS_CHAT + "\nQWidget#chatRoot {"
+                             " border-radius: 0px; }")
+    else:
+        widget.setStyleSheet(QSS_CHAT)
 
 
 class NailongTooltipStyle(QProxyStyle):
