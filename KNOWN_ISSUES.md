@@ -246,6 +246,16 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   - 新增锁 2 条（Qt 不支持→必须尝试原生接管；离屏守卫），共 16 条。
   - 诊断工具沉淀：外部采样注意 ctypes 取 CGPoint 恒返回 (0,0)，
     要用 `Quartz.CGEventCreate(None)` + `CGEventGetLocation`。
+- **收尾（2026-12-01 晚）**：首版原生接管上线后用户仍反馈「还是抖」，
+  日志显示 `native-drag skip ev=34`——**`[NSApp currentEvent]` 在 Qt
+  分发到 QWidget 时同样已不是本次按下事件**（Qt 内部转发也慢半拍，
+  这与 startSystemMove 失败同源）。修法：`NSEvent
+  addLocalMonitorForEventsMatchingMask_handler_` 装 AppKit 分发层的
+  本地监视器，缓存最近的左键按下/拖拽 NSEvent；`_native_perform_
+  window_drag` 在 currentEvent 类型不符时改用 1s 内的缓存事件。真机
+  验证：`native-drag go (use-cached)` 出现、fallback `move-fb` 零次、
+  用户确认「不抖了」。监视器随 apply_macos_native_titled（每次 Show）
+  幂等安装；不拦截事件，对 Qt 分发零影响。
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 

@@ -281,6 +281,7 @@ def apply_macos_native_titled(widget):
     if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
         return False
     _disable_window_tabbing()      # 不透明 Titled 窗拖动防拽（见函数注释）
+    _install_press_monitor()       # 缓存左键 NSEvent 供原生拖动接管
     try:
         import objc
         view = objc.objc_object(c_void_p=int(widget.winId()))
@@ -444,8 +445,14 @@ def _native_perform_window_drag(win):
     原生机制（Electron/VS Code 自定义标题栏标准做法）：AppKit 跑拖动
     跟踪循环，窗口按显示刷新率跟手，与主线程忙闲无关。**调用会阻塞
     到用户松手**，返回即代表本次拖动结束。
+
+    事件来源两级：`NSApp.currentEvent`（理想情况）→ 失败用**本地事件
+    监视器缓存**的最近左键按下（`_install_press_monitor`）。第二级是
+    必需的：真机实测 Qt 分发到 QWidget 时 currentEvent 常已变成无关
+    类型（np_titlebar.log：`native-drag skip ev=34`）。
     """
     import os
+    import time as _time
     if _sys.platform != "darwin":
         return False
     if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
@@ -456,9 +463,15 @@ def _native_perform_window_drag(win):
         ev = NSApplication.sharedApplication().currentEvent()
         # 1 = NSEventTypeLeftMouseDown, 6 = NSEventTypeLeftMouseDragged
         if ev is None or int(ev.type()) not in (1, 6):
-            _tl_diag("native-drag skip ev=%s" %
-                     (None if ev is None else int(ev.type())))
-            return False
+            cache = _NP_LAST_DOWN
+            if (cache["ev"] is not None
+                    and _time.time() - cache["t"] < 1.0):
+                ev = cache["ev"]      # 监视器缓存的本次左键按下
+                _tl_diag("native-drag use-cached ev=%d" % int(ev.type()))
+            else:
+                _tl_diag("native-drag skip ev=%s" %
+                         (None if ev is None else int(ev.type())))
+                return False
         view = objc.objc_object(c_void_p=int(win.winId()))
         nswin = view.window()
         if nswin is None:
@@ -470,6 +483,40 @@ def _native_perform_window_drag(win):
         return True
     except Exception as exc:                    # pragma: no cover
         _tl_diag("native-drag err %r" % exc)
+        return False
+
+
+# 本地事件监视器缓存：{(最近左键按下/拖拽 NSEvent), 记录时间}
+_NP_LAST_DOWN = {"ev": None, "t": 0.0}
+_NP_MONITOR_TOKEN = [None]
+
+
+def _install_press_monitor():
+    """装一次 AppKit 本地事件监视器，缓存最近的左键按下/拖拽事件。
+
+    监视器在 AppKit 分发层同步触发——早于（且不晚于）Qt 把事件分发到
+    QWidget，所以 TitleBar.mousePressEvent 里拿到的缓存就是本次手势的
+    真 NSEvent。不拦截事件（原样返回），对 Qt 行为零影响。
+    """
+    if _NP_MONITOR_TOKEN[0] is not None:
+        return True
+    try:
+        from AppKit import NSEvent
+        import time as _time
+
+        def _handler(nsevent):
+            try:
+                _NP_LAST_DOWN["ev"] = nsevent
+                _NP_LAST_DOWN["t"] = _time.time()
+            except Exception:
+                pass
+            return nsevent
+        mask = (1 << 1) | (1 << 6)   # leftMouseDown | leftMouseDragged
+        _NP_MONITOR_TOKEN[0] = (
+            NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
+                mask, _handler))
+        return _NP_MONITOR_TOKEN[0] is not None
+    except Exception:
         return False
 
 
