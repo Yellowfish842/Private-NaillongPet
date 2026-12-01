@@ -28,6 +28,43 @@ CONTINUE_PROMPT = ("（上一条回复被中断了。请从中断处紧接着往
                    "不要重复已经写出的内容，也不要重新开场。）")
 
 
+# 步骤行注释（2026-12-01 用户要求）：工具状态文案 → 加「用了什么工具、
+# 做了什么」的前缀，思考过程展开后每一步都能一眼看懂。状态文案由
+# ai_parts/tools.py / local_tools.py 注册表给出（如「正在搜索: {query}」），
+# 这里只做展示层加工，匹配不到的原文照上（新工具不注释也不会出错）。
+_STEP_LABELS = (
+    ("正在搜索", "🔍 联网搜索 — 检索网页资料，获取问题的最新信息"),
+    ("正在读取网页正文", "📖 打开网页 — 读取搜索结果全文，找具体数据"),
+    ("继续读取网页全文", "📖 续读网页 — 上页没读完，接着读剩余部分"),
+    ("正在检索资料库", "🗂 检索资料库 — 在你保存的资料里查找相关内容"),
+    ("正在查看课表", "📅 查看课表 — 读取课程表安排"),
+    ("正在看时间", "🕐 查看时间 — 获取当前日期与时间"),
+    ("正在查天气", "🌤 查询天气 — 获取天气实况信息"),
+    ("正在计算", "🧮 使用计算器 — 计算给出的算式"),
+    ("正在运行 Python", "🐍 运行 Python — 执行代码做计算/画图处理数据"),
+    ("正在查词典", "📔 查词典 — 查询词语的解释"),
+    ("正在查百科", "📚 查百科 — 查询词条的背景知识"),
+    ("正在记下", "🧠 记住信息 — 把这条信息写进长期记忆"),
+    ("正在翻记忆", "🧠 翻找记忆 — 回看之前记住过的信息"),
+)
+
+
+def _annotate_step(msg):
+    """给工具状态文案加「工具 + 做了什么」注释；已带注释则原样返回。"""
+    s = str(msg or "")
+    for key, label in _STEP_LABELS:
+        if key in s:
+            return "%s — %s" % (label, s)
+    return s
+
+
+# 内置步骤行（不经工具注册表，由 UI 侧在流切换时自加），同样带注释。
+# 「思考中/组织回答/自检修正」原词保留在行内——测试与历史数据按关键词匹配。
+STEP_THINKING = "💭 思考中 — 模型正在梳理思路、规划回答内容"
+STEP_ORGANIZE = "📝 组织回答 — 把思考与查到的资料整理成回答，逐字输出"
+STEP_SELF_CHECK = "✅ 自检修正 — 复核回答内容，发现问题就用修正稿替换"
+
+
 class SendStreamMixin(object):
     # ================= 发送 =================
     def send(self):
@@ -134,6 +171,7 @@ class SendStreamMixin(object):
         self._stream_steps = []
         self._stream_reasoning = ""
         self._stream_reasoning_shown = False
+        self._stream_thinking_expanded = True   # 生成中默认展开思考区
         self._stream_mode = "content"
         import time as _time
         self._stream_started_at = _time.time()   # 完成后展示用时
@@ -226,7 +264,8 @@ class SendStreamMixin(object):
         """
         partial = self._full_reply
         reply_view_index = self._stream_view_index
-        self._replace_pending_bubble(partial, terminated=True)
+        self._replace_pending_bubble(partial, terminated=True,
+                                     steps=self._stream_steps)
         entry = {"role": "assistant", "content": partial,
                  "terminated": True}
         self._history.append(entry)
@@ -308,10 +347,15 @@ class SendStreamMixin(object):
         self._set_status("")
 
     def _on_client_status(self, msg):
-        """工具轮过程状态：状态栏 + 待回复气泡顶部的 agent 步骤块。"""
+        """工具轮过程状态：状态栏 + 待回复气泡的思考过程区块步骤行。
+
+        步骤行统一过一遍 _annotate_step，补上「用了什么工具、做了
+        什么」的注释（2026-12-01 用户要求）。
+        """
         if msg and self._stream_start is not None:
-            if not self._stream_steps or self._stream_steps[-1] != msg:
-                self._stream_steps.append(msg)
+            line = _annotate_step(msg)
+            if not self._stream_steps or self._stream_steps[-1] != line:
+                self._stream_steps.append(line)
                 self._rewrite_pending_bubble()
         self._set_status(msg)
 
@@ -329,8 +373,9 @@ class SendStreamMixin(object):
         self._full_reply = self._stream_seed
         self._stream_pending_text = ""
         self._stream_mode = "content"
-        if not self._stream_steps or self._stream_steps[-1] != "自检修正":
-            self._stream_steps.append("自检修正")
+        if (not self._stream_steps
+                or self._stream_steps[-1] != STEP_SELF_CHECK):
+            self._stream_steps.append(STEP_SELF_CHECK)
         self._rewrite_pending_bubble()
 
     def _on_reasoning(self, piece):
@@ -345,8 +390,9 @@ class SendStreamMixin(object):
         if not self._stream_reasoning_shown:
             self._stream_reasoning_shown = True
             self._stream_mode = "reasoning"
-        if not self._stream_steps or self._stream_steps[-1] != "思考中":
-            self._stream_steps.append("思考中")
+        if (not self._stream_steps
+                or self._stream_steps[-1] != STEP_THINKING):
+            self._stream_steps.append(STEP_THINKING)
             self._rewrite_pending_bubble()
         self._stream_reasoning += piece
         self._stream_pending_text += piece   # 脏标记：驱动定时器重画
@@ -362,8 +408,9 @@ class SendStreamMixin(object):
             # 思考流 → 正文：思考文本由气泡前置区块（reasoning）承载，
             # 正文走渲染路径，不再需要往正文流里插分隔线
             self._stream_mode = "content"
-            if not self._stream_steps or self._stream_steps[-1] != "组织回答":
-                self._stream_steps.append("组织回答")
+            if (not self._stream_steps
+                    or self._stream_steps[-1] != STEP_ORGANIZE):
+                self._stream_steps.append(STEP_ORGANIZE)
                 self._rewrite_pending_bubble()
         self._full_reply += piece
         self._stream_pending_text += piece   # 脏标记：驱动定时器重画
@@ -439,7 +486,8 @@ class SendStreamMixin(object):
             elapsed = max(0.0, _time.time() - self._stream_started_at)
         self._replace_pending_bubble(self._full_reply, tokens=tokens,
                                      sources=sources, reasoning=reasoning,
-                                     elapsed=elapsed, files=files_meta)
+                                     elapsed=elapsed, files=files_meta,
+                                     steps=self._stream_steps)
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
         if elapsed is not None:
@@ -450,6 +498,9 @@ class SendStreamMixin(object):
             entry["sources"] = sources
         if reasoning:
             entry["reasoning"] = reasoning   # 重开会话仍可见思考过程
+        if self._stream_steps:
+            # agent 步骤（每步做了什么）随回复落历史，重开会话仍可展开回看
+            entry["steps"] = list(self._stream_steps)
         if files_meta:
             entry["files"] = files_meta      # 重开会话附件卡片仍在（可打开）
         self._history.append(entry)

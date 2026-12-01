@@ -91,10 +91,14 @@ class WindowChromeMixin(object):
     def _on_anchor_clicked(self, url):
         """轻量模式链接：copy: 复制代码块 / copymsg: 复制整条回复 /
         delmsg: 删除回复及提问 / cont: 继续已终止回复 / retry: 重试失败
-        回复 / file: 打开文件。"""
+        回复 / think: 展开或收起思考过程 / file: 打开文件。"""
         if url.scheme() == "attach":
             return          # 附件 chip：悬停即预览，点击不导航
-        if url.scheme() == "copy":
+        if url.scheme() == "think":
+            # 思考过程标题行：think:stream（生成中）/ think:<消息id>
+            self._toggle_thinking(
+                url.toString()[len("think:"):].split("#")[0])
+        elif url.scheme() == "copy":
             # 复制代码块（copy:<消息id>:<块下标>）
             key, _, idx_s = url.toString()[len("copy:"):].partition(":")
             blocks = self._code_blocks.get(key) or []

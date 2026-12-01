@@ -67,6 +67,7 @@
 | 自检轮的思考流前插入「自检过程的思考」分隔，与主回合思考区分 | `verify` `test_review_reasoning_separator` |
 | 检查解说混进正文（≤300 字含解说措辞、无标记）→ 保留草稿不替换 | `verify` `test_narration_without_marker_keeps_draft` |
 | 认真模式来源精选：只留回答真正用到的链接 | `serious_mode` |
+| 思考过程区块：工具步骤行带「工具+做了什么」注释；生成中默认展开、完成后默认收起；`think:` 锚点点击展开/收起；步骤随历史落盘、重开仍可展开（2026-12-01） | `serious_mode` `StepsBubbleTests`（`test_bubble_html_renders_steps_and_reasoning` `test_status_and_reasoning_flow_into_pending_bubble` `test_completed_steps_persist_and_toggle`） |
 | usage 统计跨轮累计、会话 token 累计 | `bubbles_tokens` `copy_retry_totals` |
 | compaction 纯函数：超阈值压缩、不丢最近消息 | `compaction` |
 

@@ -121,7 +121,8 @@ def _generated_files_meta(paths):
 
 def _plain_messages(messages):
     """压平成落盘/存档用列表：role/content 必留，assistant 消息保留
-    tokens/sources/reasoning（重开会话引用仍可点、思考过程仍可见）。"""
+    tokens/sources/reasoning/steps（重开会话引用仍可点、思考过程
+    仍可展开回看每一步做了什么）。"""
     plain = []
     for m in messages[-HISTORY_LIMIT:]:
         c = m.get("content")
@@ -141,6 +142,9 @@ def _plain_messages(messages):
                 entry["sources"] = list(m["sources"])
             if m.get("reasoning"):
                 entry["reasoning"] = str(m["reasoning"])
+            if isinstance(m.get("steps"), list) and m["steps"]:
+                # agent 步骤行（每步做了什么）：短字符串列表，体积可控
+                entry["steps"] = [str(s) for s in m["steps"]][:40]
             if isinstance(m.get("elapsed"), (int, float)):
                 entry["elapsed"] = float(m["elapsed"])
             # run_python 产物文件（只存路径元信息，体积小；重开会话

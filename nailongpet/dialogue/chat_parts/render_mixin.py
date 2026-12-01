@@ -142,7 +142,9 @@ class BubbleRenderMixin(object):
                      terminated=False, image_paths=None, files=None,
                      message_id=None, tokens=None, sources=None, steps=None,
                      reasoning=None, elapsed=None, greeting=False,
-                     body_html=None):
+                     body_html=None, thinking_expanded=False):
+        # thinking_expanded：思考过程区块展开态。完成态调用方按视图状
+        # 态传入（默认收起）；流式三处调用显式传 True（生成中展开）。
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
@@ -189,8 +191,7 @@ class BubbleRenderMixin(object):
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
             shown += '<span style="color:#e8a020;">▍</span>'
-        # Pi 式 agent 过程区（流式中）：步骤行（🔍搜索/📖读网页/💭思考）
-        # + 分隔线，置于正文之前——多轮工具调用过程对用户透明。
+        # 气泡顶部状态区（生成中/已终止/已完成），思考过程区块随后追加
         pre = []
         if pending and role == "assistant":
             # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
@@ -211,19 +212,35 @@ class BubbleRenderMixin(object):
                 secs = 0.0
             pre.append('<div style="color:#b09a70; font-size:11px;">'
                        '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
-        if pending and steps:
-            for s in steps:
-                pre.append('<div style="color:#a8946a; font-size:11px;">%s'
-                           '</div>' % _esc_html(s))
-            pre.append('<div style="color:#ecd9a0; font-size:10px;">'
-                       '────────────</div>')
-        # 思考过程：流式中是前置区块（正文随后流式插入）；完成后沉淀
-        # 为回答上方的灰色小字块（展示截断 600 字，全文存历史）。
-        if reasoning is not None and role == "assistant":
-            r = reasoning if len(reasoning) <= 600 else reasoning[:600] + "……"
-            block = ('<div style="color:#a8946a; font-size:11px;">'
-                     '思考过程：%s</div>'
-                     % _esc_html(r).replace("\n", "<br>"))
+        # 思考过程区块（流式与完成后同款）：标题行「▸/▾ 思考过程（共 N 步）」
+        # 是 think: 锚点，点一下整块展开/收起；展开后逐行展示 agent 每一步
+        # 做了什么（🔍搜索/📖读网页/💭思考…）+ 思考流全文。流式中默认展开
+        # （过程透明，随增量实时刷新），完成后默认收起成一行（回答不再被
+        # 大段灰字顶着，点开随时回看，2026-12-01 用户要求）。
+        steps = list(steps or [])
+        has_reasoning = bool(reasoning) and role == "assistant"
+        if (steps or has_reasoning) and role == "assistant" \
+                and not error and not terminated:
+            anchor = ("think:stream" if pending
+                      else "think:%s" % (message_id or "-"))
+            n = len(steps) + (1 if has_reasoning else 0)
+            arrow = "▾" if thinking_expanded else "▸"
+            out = ['<div style="color:#a8946a; font-size:11px;">'
+                   '<a href="%s" style="color:#8a7a55; '
+                   'text-decoration:none;">%s 思考过程（共 %d 步·%s）</a></div>'
+                   % (anchor, arrow, n,
+                      "点击收起" if thinking_expanded else "点击展开")]
+            if thinking_expanded:
+                for s in steps:
+                    out.append('<div style="color:#a8946a; font-size:11px;">'
+                               '%s</div>' % _esc_html(s))
+                if has_reasoning:
+                    r = (reasoning if len(reasoning) <= 600
+                         else reasoning[:600] + "……")
+                    out.append('<div style="color:#a8946a; font-size:11px;">'
+                               '💭 思考过程：%s</div>'
+                               % _esc_html(r).replace("\n", "<br>"))
+            block = "".join(out)
             if pending:
                 pre.append(block)
             else:
@@ -370,7 +387,9 @@ class BubbleRenderMixin(object):
             role, text, pending, error,
             image_paths=paths, files=files,
             message_id=None if pending else message.get("id"),
-            greeting=ghost))
+            greeting=ghost,
+            thinking_expanded=bool(getattr(self, "_stream_thinking_expanded",
+                                          True)) if pending else False))
         if pending:
             self._stream_bubble_start = start
             self._stream_end = end
@@ -753,7 +772,8 @@ class BubbleRenderMixin(object):
             edit.removeSelectedText()
             start, end = self._append_html_region(self._bubble_html(
                 "assistant", text, pending=True, steps=self._stream_steps,
-                reasoning=reasoning, body_html=body_html))
+                reasoning=reasoning, body_html=body_html,
+                thinking_expanded=self._stream_thinking_expanded))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
@@ -793,7 +813,7 @@ class BubbleRenderMixin(object):
 
     def _replace_pending_bubble(self, text, error=False, terminated=False,
                                 tokens=None, sources=None, reasoning=None,
-                                elapsed=None, files=None):
+                                elapsed=None, files=None, steps=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
@@ -808,6 +828,12 @@ class BubbleRenderMixin(object):
             self._history_view_messages[idx]["sources"] = list(sources)
         if reasoning:
             self._history_view_messages[idx]["reasoning"] = str(reasoning)
+        if steps and not error:
+            # agent 步骤沉淀进气泡（思考过程区块展开时逐行可见）
+            self._history_view_messages[idx]["steps"] = list(steps)
+        if not error:
+            # 完成态：思考过程默认收起成一行（用户点标题再展开）
+            self._history_view_messages[idx]["thinking_expanded"] = False
         if elapsed is not None and not error:
             self._history_view_messages[idx]["elapsed"] = elapsed
         if files and not error:
@@ -832,7 +858,8 @@ class BubbleRenderMixin(object):
                 message_id=m["id"],
                 tokens=m.get("tokens"), sources=m.get("sources"),
                 reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
-                files=m.get("files") or []))
+                files=m.get("files") or [], steps=m.get("steps"),
+                thinking_expanded=bool(m.get("thinking_expanded"))))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
@@ -852,6 +879,41 @@ class BubbleRenderMixin(object):
         self._reset_stream_pending()
         sb.setValue(old_value)
 
+    # ---------------- 思考过程展开/收起（think: 锚点） ----------------
+    def _toggle_thinking(self, key):
+        """点思考过程标题行：展开/收起这一块。
+
+        key="stream"：生成中的气泡（下一帧整泡重画沿用该状态，完成后
+        以点击后的状态沉淀）；key=消息 id：已完成气泡（状态记在视图
+        消息上，仅本轮查看展开，不写回落盘历史——重开会话回到默认
+        收起态，回答区保持干净）。
+        """
+        if key == "stream":
+            if self._stream_start is None:
+                return
+            self._stream_thinking_expanded = not self._stream_thinking_expanded
+            self._rewrite_pending_bubble(force=True)
+            return
+        idx = next((i for i, m in enumerate(self._history_view_messages)
+                    if m.get("id") == key), None)
+        if idx is None:
+            return
+        if self._stream_view_index == idx:
+            # 视图 id 撞上流式占位（理论不该发生）：按流式泡处理
+            self._stream_thinking_expanded = not self._stream_thinking_expanded
+            self._rewrite_pending_bubble(force=True)
+            return
+        m = self._history_view_messages[idx]
+        m["thinking_expanded"] = not bool(m.get("thinking_expanded"))
+        # 整页重画（点击级低频操作，成本可忽略）；保持滚动位置——
+        # _render_native_history 末尾会滚到底，展开后内容变长时
+        # at_bottom 跟随、往上翻阅思考时停在原处不被拽走。
+        sb = self._view.verticalScrollBar()
+        old_value = sb.value()
+        at_bottom = old_value >= sb.maximum() - 12
+        self._render_native_history()
+        sb.setValue(sb.maximum() if at_bottom else old_value)
+
     def _render_history(self):
         # 流式进行中触发的整页重画（换头像等，2026-11-30 用户反馈：
         # 换头像把生成中的回答抹掉还中断请求）：先快照流式状态，
@@ -862,6 +924,7 @@ class BubbleRenderMixin(object):
                     "steps": list(self._stream_steps),
                     "reasoning": self._stream_reasoning,
                     "reasoning_shown": self._stream_reasoning_shown,
+                    "thinking_expanded": self._stream_thinking_expanded,
                     "mode": self._stream_mode,
                     "started_at": self._stream_started_at}
         self._reset_stream_pending()
@@ -906,6 +969,10 @@ class BubbleRenderMixin(object):
                     if history_message.get("reasoning"):
                         message["reasoning"] = str(
                             history_message["reasoning"])
+                    if isinstance(history_message.get("steps"), list):
+                        # agent 步骤行：重开会话后思考过程仍可展开回看
+                        message["steps"] = [str(s) for s
+                                            in history_message["steps"]]
                     if isinstance(history_message.get("elapsed"),
                                   (int, float)):
                         message["elapsed"] = float(
@@ -922,7 +989,9 @@ class BubbleRenderMixin(object):
             stream_msg = {"role": "assistant",
                           "text": snap["reply"] or THINKING_TEXT,
                           "streaming": True,
-                          "stream_steps": list(snap["steps"])}
+                          "stream_steps": list(snap["steps"]),
+                          "stream_thinking_expanded": bool(
+                              snap.get("thinking_expanded", True))}
             if snap["reasoning_shown"]:
                 stream_msg["stream_reasoning"] = snap["reasoning"]
             self._history_view_messages.append(stream_msg)
@@ -956,7 +1025,12 @@ class BubbleRenderMixin(object):
                 reasoning=(m.get("stream_reasoning") if streaming
                            else m.get("reasoning")),
                 elapsed=m.get("elapsed"),
-                steps=m.get("stream_steps") if streaming else None,
+                steps=(m.get("stream_steps") if streaming
+                       else m.get("steps")),
+                thinking_expanded=(
+                    bool(m.get("stream_thinking_expanded", True))
+                    if streaming
+                    else bool(m.get("thinking_expanded"))),
                 greeting=bool(m.get("ghost"))))
             if streaming:
                 # 记下气泡在新文档中的精确区间，重画后据此恢复流式游标
@@ -987,6 +1061,8 @@ class BubbleRenderMixin(object):
         self._stream_steps = list(snap.get("steps") or [])
         self._stream_reasoning = snap.get("reasoning") or ""
         self._stream_reasoning_shown = bool(snap.get("reasoning_shown"))
+        self._stream_thinking_expanded = bool(
+            snap.get("thinking_expanded", True))
         self._stream_mode = snap.get("mode") or "content"
         self._stream_started_at = snap.get("started_at")
         self._stream_pending_text = ""

@@ -305,6 +305,8 @@ class AvatarDuringStreamTests(WindowCase):
         win._on_client_status("🔍 正在搜索")   # 步骤行
         win._on_user_avatar_changed()
         plain = win._view.document().toPlainText()
+        # 生成中思考区默认展开：思考流与步骤行都在文档里
+        # （2026-12-01：步骤行带「工具+做了什么」注释，按关键词匹配）
         self.assertIn("思考过程：先想想", plain)
         self.assertIn("🔍 正在搜索", plain)
         self.assertIsNotNone(win._stream_start)

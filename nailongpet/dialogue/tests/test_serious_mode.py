@@ -12,7 +12,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import QThread, pyqtSignal, QUrl
 from PyQt5.QtWidgets import QApplication
 
 from nailongpet.dialogue import ai_client
@@ -707,17 +707,26 @@ class StepsBubbleTests(unittest.TestCase):
     def test_bubble_html_renders_steps_and_reasoning(self):
         html = self.win._bubble_html(
             "assistant", "回答正文", pending=True,
-            steps=["🔍 正在搜索: 杭州天气", "💭 思考中"],
-            reasoning="")
-        self.assertIn("🔍 正在搜索: 杭州天气", html)
+            steps=["🔍 联网搜索 — 正在搜索: 杭州天气", "💭 思考中"],
+            reasoning="", thinking_expanded=True)
+        self.assertIn("🔍 联网搜索 — 正在搜索: 杭州天气", html)
         self.assertIn("💭 思考中", html)
-        self.assertIn("思考过程：", html)
-        # 完成后的气泡：思考沉淀为灰色块（截断 600 字）
+        self.assertIn("思考过程", html)
+        self.assertIn("think:stream", html)   # 标题行 = 展开/收起锚点
+        # 完成后的气泡：思考沉淀为灰色块（截断 600 字），默认收起
         html2 = self.win._bubble_html(
-            "assistant", "回答正文",
+            "assistant", "回答正文", message_id="m1",
             reasoning="想" * 700)
-        self.assertIn("思考过程：", html2)
-        self.assertIn("……", html2)
+        self.assertIn("思考过程", html2)
+        self.assertIn("think:m1", html2)
+        self.assertIn("点击展开", html2)          # 收起态：正文不展示
+        self.assertNotIn("想" * 10, html2)
+        # 手动展开：截断正文回来
+        html3 = self.win._bubble_html(
+            "assistant", "回答正文", message_id="m1",
+            reasoning="想" * 700, thinking_expanded=True)
+        self.assertIn("点击收起", html3)
+        self.assertIn("……", html3)
 
     class _FakeReasonClient(QThread):
         """替身 ChatClient：不发网络，信号手发，reasoning_text 自持。"""
@@ -747,28 +756,74 @@ class StepsBubbleTests(unittest.TestCase):
             self.sig_reasoning.emit(piece)
 
     def test_status_and_reasoning_flow_into_pending_bubble(self):
+        from nailongpet.dialogue.chat_parts.send_mixin import (
+            _annotate_step, STEP_THINKING, STEP_ORGANIZE)
         with mock.patch.object(cw, "ChatClient",
                                self._FakeReasonClient):
             self.win._launch_request("问题")
             client = self.win._client
             self.win._on_client_status("🔍 正在搜索: 杭州天气")
+            # 步骤行带「工具+做了什么」注释（2026-12-01 用户要求）
             self.assertEqual(self.win._stream_steps,
-                             ["🔍 正在搜索: 杭州天气"])
+                             [_annotate_step("🔍 正在搜索: 杭州天气")])
             client.emit_reasoning("想一想")     # 信号 → _on_reasoning
             self.assertEqual(self.win._stream_reasoning, "想一想")
             self.assertTrue(self.win._stream_reasoning_shown)
-            self.assertIn("思考中", self.win._stream_steps)
+            self.assertIn(STEP_THINKING, self.win._stream_steps)
             client.sig_delta.emit("正文")       # 思考 → 正文切换
             self.assertEqual(self.win._stream_mode, "content")
-            self.assertIn("组织回答", self.win._stream_steps)
+            self.assertIn(STEP_ORGANIZE, self.win._stream_steps)
+            # 生成中：思考区默认展开，步骤与思考流实时可见
+            plain = self.win._view.document().toPlainText()
+            self.assertIn("思考过程：想一想", plain)
+            self.assertIn("点击收起", plain)
             self.win._on_done("正文")
-        # 完成后：思考过程落历史，气泡重画为完成态
+        # 完成后：思考过程与步骤落历史，气泡重画为完成态（默认收起）
         entry = self.win._history[-1]
         self.assertEqual(entry["role"], "assistant")
         self.assertEqual(entry["content"], "正文")
         self.assertEqual(entry["reasoning"], "想一想")
+        self.assertTrue(entry["steps"])
         doc = self.win._view.document().toPlainText()
-        self.assertIn("思考过程：想一想", doc)
+        self.assertIn("思考过程", doc)
+        self.assertIn("点击展开", doc)         # 收起态标题
+        self.assertNotIn("思考过程：想一想", doc)  # 收起后正文不占地方
+        # 点标题展开 → 思考全文回来；再点收起
+        vm = self.win._history_view_messages[-1]
+        self.win._toggle_thinking(vm["id"])
+        self.assertIn("思考过程：想一想",
+                      self.win._view.document().toPlainText())
+        self.win._toggle_thinking(vm["id"])
+        self.assertNotIn("思考过程：想一想",
+                         self.win._view.document().toPlainText())
+
+    def test_completed_steps_persist_and_toggle(self):
+        """步骤落历史 → 重开会话仍可展开回看每一步做了什么。"""
+        from nailongpet.dialogue.chat_parts.send_mixin import _annotate_step
+        self.win._history = [
+            {"role": "user", "content": "查下天气"},
+            {"role": "assistant", "content": "晴。", "reasoning": "先想一下",
+             "steps": [_annotate_step("正在搜索: 杭州天气")],
+             "tokens": {"total": 5}},
+        ]
+        plain = cw._plain_messages(self.win._history)
+        self.assertEqual(plain[1]["steps"],
+                         [_annotate_step("正在搜索: 杭州天气")])
+        self.win._render_history()
+        doc = self.win._view.document().toPlainText()
+        # 默认收起：只显示标题行
+        self.assertIn("思考过程", doc)
+        self.assertNotIn("先想一下", doc)
+        # 点 think: 锚点（等价于点击标题行）→ 步骤与思考全文展开
+        mid = self.win._history_view_messages[-1]["id"]
+        self.win._on_anchor_clicked(QUrl("think:%s" % mid))
+        doc = self.win._view.document().toPlainText()
+        self.assertIn("先想一下", doc)
+        self.assertIn("联网搜索", doc)
+        # 再点收起
+        self.win._on_anchor_clicked(QUrl("think:%s" % mid))
+        self.assertNotIn("先想一下",
+                         self.win._view.document().toPlainText())
 
     def test_plain_messages_keep_sources_and_reasoning(self):
         msgs = [{"role": "assistant", "content": "答",

@@ -175,6 +175,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._stream_steps = []          # 🔍搜索/📖读网页/💭思考 步骤行
         self._stream_reasoning = ""      # 思考过程累计全文（随完成落历史）
         self._stream_reasoning_shown = False  # 思考区是否已出现在气泡里
+        self._stream_thinking_expanded = True  # 思考过程区块展开态（生成中展开）
         self._stream_mode = "content"    # 当前增量流的段落：reasoning/content
         self._fmt_plain = QTextCharFormat()   # 空格式=文档默认外观（阻断继承）
         self._fmt_muted = QTextCharFormat()   # 思考过程=灰色小字

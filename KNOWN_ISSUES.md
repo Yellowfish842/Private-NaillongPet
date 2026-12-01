@@ -312,3 +312,22 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
      优先让「用户主动操作」期间暂停后台改写。
 
 
+## 16. 思考过程展示升级：步骤注释 + 可折叠区块（2026-12-01 需求变更）
+
+- **背景**（用户要求，非 bug）：旧展示中步骤行只是生硬状态文案
+  （「正在搜索: xx」），思考全文完成后永久沉淀成回答上方的灰色大段，
+  既看不懂每步在干什么，也没法收起。
+- **新行为**：① 每条工具步骤行经 `send_mixin._annotate_step` 加
+  「工具 + 做了什么」前缀（🔍 联网搜索 / 📖 打开网页 / 🐍 运行 Python…，
+  内置步骤行用 STEP_THINKING/STEP_ORGANIZE/STEP_SELF_CHECK 常量）；
+  ② 步骤+思考全文合并为一个「思考过程（共 N 步）」区块，标题行是
+  `think:stream` / `think:<消息id>` 锚点，点击展开/收起
+  （`window_mixin._on_anchor_clicked` → `render_mixin._toggle_thinking`）；
+  ③ 流式中默认展开（过程透明），完成后默认收起成一行；④ 步骤列表随
+  assistant 消息落历史（`_plain_messages` 保留 `steps`，上限 40 条），
+  重开会话仍可展开回看。展开态只记在视图消息上，不写回落盘历史。
+- **防复发**：`test_serious_mode.StepsBubbleTests` 3 条锁（HTML 渲染与
+  锚点、流式全过程+完成收起+点击展开收起、步骤落盘与重开展开）；
+  `test_stop_continue_avatar`「换头像保思考」锁改为按关键词匹配新行格式。
+  改动 `_bubble_html` 的 steps/reasoning 渲染或 `_annotate_step` 前缀
+  格式时，这几条锁会同声。
