@@ -548,7 +548,14 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
             temp = 0.8
         self._sl_temp.setValue(int(round(temp * 10)))
         self._lbl_temp_val.setText("%.1f" % temp)
-        self._sp_tokens.setValue(int(cfg.get("max_tokens", 1024)))
+        # max_tokens 与 temperature 同口径容错：坏值回退默认——这个函数
+        # 在对话框构造里跑，坏值抛 ValueError 会让设置页打不开
+        # （KNOWN_ISSUES #33，与 #28 同族）
+        try:
+            tokens = int(cfg.get("max_tokens", 1024))
+        except (TypeError, ValueError):
+            tokens = 1024
+        self._sp_tokens.setValue(tokens)
         self._ck_remember.setChecked(bool(cfg.get("remember", True)))
         if brain is not None:
             try:
@@ -558,8 +565,12 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
                 temp = 0.8
             self._sl_temp.setValue(int(round(temp * 10)))
             self._lbl_temp_val.setText("%.1f" % temp)
-            self._sp_tokens.setValue(int(brain.get(
-                "max_tokens", cfg.get("max_tokens", 1024))))
+            try:
+                tokens = int(brain.get(
+                    "max_tokens", cfg.get("max_tokens", 1024)))
+            except (TypeError, ValueError):
+                tokens = 1024
+            self._sp_tokens.setValue(tokens)
         self._lbl_account.setText(self._mask_key(key))
         # 认真模式实时状态：打开设置即反映最新配置（横幅 + 蓝色锁定）
         self._sync_serious_state()

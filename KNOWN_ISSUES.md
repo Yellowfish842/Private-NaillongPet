@@ -580,3 +580,19 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **防复发**：`test_persona_models_dnd.AvatarResourceTests
   .test_set_user_avatar_falls_back_to_jpg_ext` 用无后缀源文件断言落盘
   后缀 == ".jpg"。「拼接 or 兜底」一律加括号。
+
+## 33. max_tokens 坏值让设置页（BrainDialog）构造即崩，#28 的显示侧同款（2026-12-03 已修）
+
+- **症状**：配置里 `max_tokens` 被改坏（字符串/空/None）后，点「我的
+  智能大脑」设置页直接打不开；从会话入口打开「这个奶龙的大脑」时
+  （Qt 槽内构造对话框）异常逃逸可 qFatal abort 整个进程。
+- **根因**：`login_dialog._load_values` 里 `int(cfg.get("max_tokens",
+  1024))` 与 brain 分支 `int(brain.get("max_tokens", ...))` 无容错——
+  同函数对 temperature 特意包了 try（注释「配置里可能残留旧值」），
+  max_tokens 漏了；该函数在 `BrainDialog.__init__` 里执行，崩在构造期。
+- **修法**：两处 `int()` 都包 `(TypeError, ValueError)` 回退 1024，与
+  temperature 及协议层 `_int_cfg`（#28）同口径。
+- **防复发**：`test_persona_models_dnd.PersonaSwitchTests
+  .test_bad_max_tokens_config_does_not_break_dialog` 用 "Lots"/None/""
+  三种坏值 + 会话 brain 坏值断言对话框可构造、控件落默认 1024。
+  在 `_load_values` 新增数值型配置回填时必须带 try 回退。

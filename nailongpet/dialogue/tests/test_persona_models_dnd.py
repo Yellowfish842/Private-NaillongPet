@@ -816,6 +816,30 @@ class PersonaSwitchTests(unittest.TestCase):
                 (ai_config._plain_path, ai_config._keyring_load,
                  ai_config._keyring_save) = orig
 
+    def test_bad_max_tokens_config_does_not_break_dialog(self):
+        """KNOWN_ISSUES #33：_load_values 在 BrainDialog 构造里跑，
+        max_tokens 坏值不得抛 ValueError 让设置页打不开；回退默认 1024。
+        会话 brain 分支同样容错（点「大脑」按钮是 Qt 槽，异常会 abort）。"""
+        for bad in ("Lots", None, ""):
+            cfg = dict(ai_config.DEFAULT_CONFIG, max_tokens=bad)
+            with mock.patch.object(ai_config, "load_config",
+                                   side_effect=lambda c=cfg: dict(c)), \
+                 mock.patch.object(ai_config, "save_config",
+                                   side_effect=lambda c: None):
+                dlg = BrainDialog()
+            self.assertEqual(dlg._sp_tokens.value(), 1024)
+            dlg.close()
+        brain = {"persona_enabled": False, "persona_prompt": "",
+                 "max_tokens": "很多"}
+        with mock.patch.object(ai_config, "load_config",
+                               side_effect=lambda: dict(
+                                   ai_config.DEFAULT_CONFIG)), \
+             mock.patch.object(ai_config, "save_config",
+                               side_effect=lambda c: None):
+            dlg = BrainDialog(session_brain=brain)
+        self.assertEqual(dlg._sp_tokens.value(), 1024)
+        dlg.close()
+
 
 class AvatarResourceTests(unittest.TestCase):
     """奶龙 / 我 的气泡头像：56px 高清资源 + 用户头像可绘制。"""
