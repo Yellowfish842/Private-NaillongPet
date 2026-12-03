@@ -15,10 +15,10 @@
 import logging
 import threading
 
-from PyQt5.QtCore import QObject, QPoint, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QCursor
-from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QPushButton,
-                             QTextBrowser, QVBoxLayout, QWidget)
+from PyQt5.QtCore import QObject, QSize, Qt, pyqtSignal
+from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel,
+                             QPushButton, QTextBrowser, QVBoxLayout,
+                             QWidget)
 
 try:
     from .. import selection_reader
@@ -242,15 +242,24 @@ class ExplainMixin:
             text = text[:MAX_SELECTION_CHARS] + "…（选区过长已截断）"
         self._explain_start(text)
 
+    def _explain_place(self, card):
+        """屏幕居中弹出——和课表/资料库面板同款定位，用户原话「像
+        对话页面一样出现」。跟鼠标弹会被否掉：点按钮时鼠标在窗口
+        下沿，卡片常挂出屏幕外，且位置不可预测。"""
+        screen = (QApplication.screenAt(self.frameGeometry().center())
+                  or QApplication.primaryScreen())
+        area = screen.availableGeometry()
+        card.move(area.center().x() - card.width() // 2,
+                  area.center().y() - card.height() // 2)
+
     def _explain_hint(self, title, body_html):
         """弹说明卡（复用讲解卡，不启动任何请求）。"""
         if self._explain_card is not None:
             self._explain_card.close()
-        pos = QCursor.pos()
         card = ExplanationCard("", parent=self,
                                title="🔍 讲解划词 · " + title)
-        card.move(QPoint(pos.x() + 16, pos.y() + 20))
         card.set_html(body_html)
+        self._explain_place(card)
         card.show()
         self._explain_card = card
 
@@ -266,8 +275,7 @@ class ExplainMixin:
             self._explain_card.close()
             self._explain_card = None
         card = ExplanationCard(text, parent=self)
-        pos = QCursor.pos()
-        card.move(QPoint(pos.x() + 16, pos.y() + 20))
+        self._explain_place(card)
         card.show()
         self._explain_card = card
         client = ChatClient(self._cfg, [], EXPLAIN_PROMPT + text,

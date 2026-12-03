@@ -193,6 +193,22 @@ class ExplainTests(unittest.TestCase):
         self.assertTrue(first.cancelled)
         self.assertIsNot(FakeClient.last, first)
 
+    def test_card_centers_on_screen_not_mouse(self):
+        """讲解卡出现在屏幕居中（和对话页面同款固定位置），不跟鼠标
+        ——跟鼠标会随机位跳，且在屏幕边缘会溢出半个卡出屏外。"""
+        from PyQt5.QtWidgets import QApplication
+        self.win._on_sampled_selection("中心定位测试选区")
+        with patch.object(explain_mixin, "ChatClient", FakeClient):
+            self.win._explain_clicked()
+        card = self.win._explain_card
+        self.assertIsNotNone(card)
+        screen = (QApplication.screenAt(self.win.frameGeometry().center())
+                  or QApplication.primaryScreen())
+        want = screen.availableGeometry().center()
+        got = card.frameGeometry().center()
+        self.assertLessEqual(max(abs(got.x() - want.x()),
+                                 abs(got.y() - want.y())), 30)
+
     def test_close_window_shuts_down_explain_thread(self):
         """关窗时讲解线程与 ChatClient 都被收干净（closeEvent 链）。"""
         self.win._on_sampled_selection("要被讲解的话")

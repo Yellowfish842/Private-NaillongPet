@@ -92,7 +92,7 @@
 | 头像落盘文件名「拼接 or 兜底」必须加括号：无后缀原图存成 `user_avatar.jpg`（KNOWN_ISSUES #32） | `persona_models_dnd` `AvatarResourceTests.test_set_user_avatar_falls_back_to_jpg_ext` |
 | BrainDialog 构造期数值配置回填全部容错：`max_tokens` 坏值不得让设置页打不开/构造崩（KNOWN_ISSUES #33，与 #28 同族显示侧） | `persona_models_dnd` `PersonaSwitchTests.test_bad_max_tokens_config_does_not_break_dialog` |
 | PDF 扫描页走系统 Vision OCR 补正文（稀疏文本页+内嵌大图），OCR 助手任何失败返回 None 不抛；pypdf 逐页独立 try 坏页不连坐；兜底正则线性匹配+BT 门（旧写法灾难性回溯卡死 Qt 槽）；CID hex 无 pypdf 时如实提示（KNOWN_ISSUES #34） | `attachments_sessions` `FileExtractTests.test_pdf_one_bad_page_keeps_other_pages` `test_pdf_scanned_page_ocr_merged` `test_fallback_skips_image_streams_fast` 等 5 锁 |
-| 划词讲解：selection_reader 探针失败/后端炸/全空白一律 None 不抛（采样线程每 0.6s 调）；选区缓存空白不覆盖、单字符不覆盖；点「讲解划词」→ 浮动卡片 + ChatClient 以独立 history=[] 和讲解 prompt 启动；无选区不弹卡片只写状态栏；连点先 cancel 前一个 client；采样器是 **daemon threading.Thread 不是 QThread**（测试不关窗是常态，QThread 退出时未停会崩在解释器收尾）且随 closeEvent 收干净 | `selection_explain`（全文件 10 锁） |
+| 划词讲解：selection_reader 探针失败/后端炸/全空白一律 None 不抛（采样线程每 0.6s 调）；选区缓存空白不覆盖、单字符不覆盖；点「讲解划词」→ 浮动卡片 + ChatClient 以独立 history=[] 和讲解 prompt 启动；无选区不弹卡片只写状态栏；连点先 cancel 前一个 client；采样器是 **daemon threading.Thread 不是 QThread**（测试不关窗是常态，QThread 退出时未停会崩在解释器收尾）且随 closeEvent 收干净；卡片**屏幕居中**弹出而非跟鼠标（用户指定「像对话页面一样」，跟鼠标会挂出屏外） | `selection_explain`（全文件 12 锁，含 `test_card_centers_on_screen_not_mouse`） |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 
