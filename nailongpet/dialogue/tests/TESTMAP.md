@@ -91,6 +91,7 @@
 | 原生拖放桥 `_make_deliver` 逐批转发 promise 路径（多文件拖放不得只投第一个）、跨批按路径去重（KNOWN_ISSUES #31） | `persona_models_dnd` `DndBridgeTests.test_make_deliver_forwards_every_promise_batch` |
 | 头像落盘文件名「拼接 or 兜底」必须加括号：无后缀原图存成 `user_avatar.jpg`（KNOWN_ISSUES #32） | `persona_models_dnd` `AvatarResourceTests.test_set_user_avatar_falls_back_to_jpg_ext` |
 | BrainDialog 构造期数值配置回填全部容错：`max_tokens` 坏值不得让设置页打不开/构造崩（KNOWN_ISSUES #33，与 #28 同族显示侧） | `persona_models_dnd` `PersonaSwitchTests.test_bad_max_tokens_config_does_not_break_dialog` |
+| PDF 扫描页走系统 Vision OCR 补正文（稀疏文本页+内嵌大图），OCR 助手任何失败返回 None 不抛；pypdf 逐页独立 try 坏页不连坐；兜底正则线性匹配+BT 门（旧写法灾难性回溯卡死 Qt 槽）；CID hex 无 pypdf 时如实提示（KNOWN_ISSUES #34） | `attachments_sessions` `FileExtractTests.test_pdf_one_bad_page_keeps_other_pages` `test_pdf_scanned_page_ocr_merged` `test_fallback_skips_image_streams_fast` 等 5 锁 |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

@@ -5,7 +5,8 @@
             .py .js .ts .jsx .tsx .java .c .h .cpp .hpp .cs .go .rs
             .rb .php .sh .sql .html .css .ipynb(抽取代码与输出)
     文档类  .docx .pptx .xlsx   （zip+XML 解析，零依赖）
-            .pdf                （解压内容流抽取文本，尽力而为）
+            .pdf                （pypdf 逐页抽取；无 pypdf 时流解析兜底；
+                                 扫描页用 macOS 系统 Vision 识别图片文字）
             .rtf .doc .odt .pages 等  （macOS textutil 兜底）
 
 对外：
@@ -15,6 +16,7 @@
 """
 import html as _html
 import re
+import sys
 import zipfile
 from pathlib import Path
 
@@ -23,6 +25,11 @@ MAX_FILE_CHARS = 24000
 # xlsx 最多解析的行数 / pdf 最多尝试解压的流大小
 MAX_SHEET_ROWS = 300
 MAX_STREAM_BYTES = 8 * 1024 * 1024
+# pdf 扫描页 OCR：页文本少于此字数且含内嵌大图 → 走图片文字识别；
+# 小于此字节数的内嵌图视为图标/线条不 OCR；单次提取最多 OCR 页数
+MIN_PAGE_TEXT_FOR_OCR = 200
+MIN_OCR_IMAGE_BYTES = 8 * 1024
+MAX_OCR_PAGES = 12
 
 TEXT_EXTS = {
     ".md", ".markdown", ".txt", ".log", ".csv", ".json", ".xml",
@@ -217,52 +224,229 @@ def _pdf_unescape(s):
     return _PDF_STR_ESC.sub(repl, s)
 
 
+_VISION_STATE = {"probed": False, "ok": False, "classes": None}
+
+
+def _vision_available():
+    """探测 macOS 系统 Vision（Live Text）能否用，只探测一次。
+
+    不需要额外装 pyobjc-framework-Vision：用 objc.loadBundle 动态加载
+    系统自带的 Vision.framework。任何缺环（非 macOS、无 pyobjc、无框架）
+    都只是判定不可用，绝不抛异常。
+    """
+    st = _VISION_STATE
+    if st["probed"]:
+        return st["ok"]
+    st["probed"] = True
+    if sys.platform != "darwin":
+        return False
+    try:
+        import objc
+        import Quartz      # noqa: F401  解码图片用（CGImageSource）
+        import Foundation  # noqa: F401
+        ns = {}
+        try:
+            # scan_classes=True 才会把 VN* 类注入命名空间（False 只加载
+            # 不导出）；默认值变动的 DeprecationWarning 无害
+            objc.loadBundle("Vision", ns, scan_classes=True,
+                            bundle_path="/System/Library/Frameworks/"
+                                        "Vision.framework")
+        except TypeError:      # 老 pyobjc 没有 scan_classes 参数
+            objc.loadBundle("Vision", ns,
+                            bundle_path="/System/Library/Frameworks/"
+                                        "Vision.framework")
+        req_cls = ns.get("VNRecognizeTextRequest")
+        handler_cls = ns.get("VNImageRequestHandler")
+        if req_cls is None or handler_cls is None:
+            # 类没注入时退而求其次：框架已 dlopen，直接从运行时取类
+            import Foundation
+            req_cls = Foundation.NSClassFromString_("VNRecognizeTextRequest")
+            handler_cls = Foundation.NSClassFromString_(
+                "VNImageRequestHandler")
+        if req_cls is None or handler_cls is None:
+            raise ImportError("Vision 类不可用")
+        st["classes"] = (req_cls, handler_cls)
+        st["ok"] = True
+    except Exception:
+        st["ok"] = False
+    return st["ok"]
+
+
+def _vision_ocr(img_bytes):
+    """JPEG/PNG 字节 → 系统 Vision 认字结果。任何失败返回 None。"""
+    try:
+        import Foundation
+        import Quartz
+        req_cls, handler_cls = _VISION_STATE["classes"]
+        nsdata = Foundation.NSData.dataWithBytes_length_(img_bytes,
+                                                         len(img_bytes))
+        src = Quartz.CGImageSourceCreateWithData(nsdata, None)
+        if src is None:
+            return None
+        cg = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+        if cg is None:
+            return None
+        req = req_cls.alloc().init()
+        req.setRecognitionLevel_(1)          # Accurate：准确率优先
+        try:
+            req.setRecognitionLanguages_(["zh-Hans", "en-US"])
+            req.setUsesLanguageCorrection_(True)
+        except Exception:
+            pass                             # 语言包缺失就用系统默认
+        handler = handler_cls.alloc().initWithCGImage_options_(cg, None)
+        handler.performRequests_error_([req], None)
+        lines = []
+        for obs in (req.results() or []):
+            cands = obs.topCandidates_(1)
+            if cands and len(cands):
+                lines.append(str(cands[0].string()))
+        return "\n".join(lines).strip() or None
+    except Exception:
+        return None
+
+
+def _ocr_pdf_page(page):
+    """扫描页补正文：把页面内嵌大图（JPEG/PNG）交给系统 Vision 认字。
+
+    返回识别文本；页面没有合适图片、平台不支持、任何异常 → None。
+    """
+    if not _vision_available():
+        return None
+    try:
+        images = list(page.images)
+    except Exception:
+        return None
+    texts = []
+    for img in images:
+        try:
+            data = img.data
+        except Exception:
+            continue
+        if not data or len(data) < MIN_OCR_IMAGE_BYTES:
+            continue      # 图标/线条/色块，不是正文扫描图
+        # Vision 直接吃 JPEG/PNG；原始位流等格式没有零依赖的编码手段
+        if data[:3] != b"\xff\xd8\xff" and not data.startswith(b"\x89PNG"):
+            continue
+        got = _vision_ocr(data)
+        if got:
+            texts.append(got)
+    return "\n".join(texts).strip() or None
+
+
+def _extract_pdf_pypdf(reader):
+    """pypdf 分支：逐页独立容错 + 扫描页 Vision OCR + 超量提前停。
+
+    旧版整段一个 try，第 N 页坏会把已抽好的前 N-1 页全部扔掉再降级
+    正则兜底（KNOWN_ISSUES #34）；这里坏一页只跳一页。
+    """
+    pages_out = []
+    failed = 0
+    ocr_pages = 0
+    ocr_tried = 0
+    total = 0
+    stopped_early = False
+    try:
+        page_count = len(reader.pages)
+    except Exception:
+        page_count = 0
+    for index, page in enumerate(reader.pages, 1):
+        try:
+            text = (page.extract_text() or "").strip()
+        except Exception:
+            failed += 1
+            text = ""
+        # 只有页眉/页码的扫描页：文字层薄，正文全在图片里 → OCR 补。
+        # 按「尝试次数」封顶（MAX_OCR_PAGES）：整本几百页的纯图 PDF
+        # 逐页喂 Vision 会把发送前的等待拉到分钟级。
+        if len(text) < MIN_PAGE_TEXT_FOR_OCR and ocr_tried < MAX_OCR_PAGES:
+            ocr_tried += 1
+            ocr = _ocr_pdf_page(page)
+            if ocr:
+                text = (text + "\n" + ocr).strip()
+                ocr_pages += 1
+        if text:
+            pages_out.append("[第 %d 页]\n%s" % (index, text))
+            total += len(text)
+        if total >= MAX_FILE_CHARS:
+            stopped_early = True
+            break
+    text = "\n\n".join(pages_out).strip()
+    if not text:
+        if _vision_available():
+            return None, "PDF 无可提取文本（图片也认不出字，可能是纯图形）"
+        return None, "PDF 无可提取文本（可能是扫描件，需 OCR）"
+    note = "共读取 %d/%d 页" % (len(pages_out), page_count)
+    if ocr_pages:
+        note += "；其中 %d 页为图片文字识别（公式/图形可能不准）" % ocr_pages
+    if failed:
+        note += "；%d 页解析失败已跳过" % failed
+    if stopped_early:
+        note += "；内容过长，仅提取前部分页"
+    return _clip(text, note)
+
+
 def _extract_pdf(path):
-    """优先逐页读取 PDF 文本；无 pypdf 时使用轻量流解析兜底。"""
+    """优先逐页读取 PDF 文本；无 pypdf 时使用轻量流解析兜底。
+
+    扫描页（正文是图片、只有页眉/页码带文字层）用 macOS 系统自带的
+    Vision 文字识别补齐正文（KNOWN_ISSUES #34：此前「只读得到标题」）。
+    """
     try:
         from pypdf import PdfReader
     except ImportError:
         PdfReader = None
 
     if PdfReader is not None:
+        reader = None
         try:
             reader = PdfReader(str(path))
             if reader.is_encrypted:
                 return None, "PDF 已加密，暂时无法读取"
-            pages = []
-            for index, page in enumerate(reader.pages, 1):
-                page_text = (page.extract_text() or "").strip()
-                if page_text:
-                    pages.append("[第 %d 页]\n%s" % (index, page_text))
-            text = "\n\n".join(pages).strip()
-            if not text:
-                return None, "PDF 无可提取文本（可能是扫描件）"
-            return _clip(text, "共读取 %d 页；扫描件需 OCR" % len(reader.pages))
         except Exception:
-            pass
+            reader = None
+        if reader is not None:
+            return _extract_pdf_pypdf(reader)
 
     # Compatibility fallback for environments without pypdf.
     import zlib
     raw = Path(path).read_bytes()
     pieces = []
+    got_chars = 0
+    hex_cid_seen = False
     for m in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.S):
         data = m.group(1)
         try:
             data = zlib.decompress(data)
         except zlib.error:
-            continue
+            pass          # 未压缩流按原文继续解析（旧版直接跳过会漏字）
         if len(data) > MAX_STREAM_BYTES:
             continue
+        if not hex_cid_seen and b"Tj" in data and \
+                re.search(rb"<[0-9A-Fa-f]{4,}>\s*Tj", data):
+            hex_cid_seen = True
+        # 文本操作符只会出现在 BT..ET 文本块里；位图/字体流里随机撞出
+        # 的 "Tj" 字节此前会被当文本硬解——扫描件兜底能卡死几十秒，还
+        # 抠出一堆乱码（KNOWN_ISSUES #34）
+        if b"BT" not in data:
+            continue
         content = data.decode("latin-1", errors="ignore")
-        for tm in re.finditer(r"\[((?:[^\[\]]|\\.)*)\]\s*TJ|\(((?:\\.|[^\\()])*)\)\s*Tj",
+        # TJ 数组用线性匹配；旧写法 (?:[^\[\]]|\\.)* 两分支交叠，在不
+        # 命中的长串上灾难性回溯（一个图像流能吃掉一分钟）
+        for tm in re.finditer(r"\[([^\[\]]*)\]\s*TJ|\(((?:\\.|[^\\()])*)\)\s*Tj",
                               content):
             if tm.group(1) is not None:
                 parts = re.findall(r"\(((?:\\.|[^\\()])*)\)", tm.group(1))
-                pieces.append("".join(_pdf_unescape(p) for p in parts))
+                chunk = "".join(_pdf_unescape(p) for p in parts)
             else:
-                pieces.append(_pdf_unescape(tm.group(2)))
+                chunk = _pdf_unescape(tm.group(2))
+            pieces.append(chunk)
+            got_chars += len(chunk)
+        if got_chars > MAX_FILE_CHARS:
+            break
     text = "".join(pieces).strip()
     if not text:
+        if hex_cid_seen:
+            return None, "PDF 正文用 CID 字体编码，需安装 pypdf 才能读取"
         return None, "PDF 无文本层（可能是扫描件）或格式较特殊"
     return _clip(text, "PDF 文本为尽力抽取，公式/排版可能不完整")
 

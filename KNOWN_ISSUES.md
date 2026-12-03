@@ -596,3 +596,35 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   .test_bad_max_tokens_config_does_not_break_dialog` 用 "Lots"/None/""
   三种坏值 + 会话 brain 坏值断言对话框可构造、控件落默认 1024。
   在 `_load_values` 新增数值型配置回填时必须带 try 回退。
+
+## 34. 扫描件 PDF 附件「只读得到标题」；兜底正则遇位图流卡死几十秒（2026-12-03 已修）
+
+- **症状**：拖入拍照/扫描的讲义 PDF（如 Problem4_continued.pdf），模型
+  只看到页眉「Problem 4 continued 1 / 1」，正文（整页扫描图）全丢，
+  奶龙答非所问；无 pypdf 环境下载扫描件走兜底路径时，提取能卡几十秒
+  （send() 在 Qt 槽里同步调用 → UI 冻结），还常混入乱码。
+- **根因**：三处叠加。①扫描页只有页眉/页码带文字层，正文全在图片里，
+  旧 `_extract_pdf` 没有任何图片通道，pypdf 抽到的页眉被当成「全文」
+  返回；②pypdf 分支整段一个 try，任意一页 `extract_text()` 抛异常会把
+  已抽好的前 N-1 页**全部扔掉**再降级正则兜底；③兜底路径的 TJ 正则
+  `(?:[^\[\]]|\\.)*` 两分支交叠，对图像数据里「[+成串反斜杠」灾难性
+  回溯（实测 36 个反斜杠 4.4s，真实位图流按分钟计），且位图流随机撞
+  出的 `Tj` 字节被当文本操作符抠出乱码。
+- **修法**：`file_extract.py` 四处：①新增系统 Vision（Live Text）OCR 通
+  道——文本稀疏页（<200 字）把内嵌 JPEG/PNG 大图交 `VNRecognizeText
+  Request` 识别补齐正文；Vision 用 `objc.loadBundle`（scan_classes=
+  True，False 不注入类名）动态加载系统框架，零新依赖，缺环即安静降级；
+  ②pypdf 逐页独立 try，坏一页跳一页，note 如实报「N 页解析失败」；
+  ③兜底先 `BT` 门（文本操作符只会出现在 BT..ET 里）跳过位图流，TJ 数
+  组改线性 `\[[^\[\]]*\]`；zlib 解压失败不再整条流跳过，按原文续解；
+  ④正文是 CID 十六进制串（`<4E2D…> Tj`）时如实提示「需安装 pypdf」而
+  非误报扫描件；累计字符超 MAX_FILE_CHARS 提前停，超大 PDF 不刷全表。
+- **防复发**：`test_attachments_sessions.FileExtractTests` 五把锁：
+  `test_pdf_one_bad_page_keeps_other_pages`（坏页不连坐）、
+  `test_pdf_scanned_page_ocr_merged`（稀疏页 OCR 文本并入且 note 标注）、
+  `test_image_only_pdf_hint_matches_ocr_capability`（无字 PDF 的提示随
+  OCR 能力变化）、`test_fallback_skips_image_streams_fast`（44 个反斜杠
+  的假图像流 5s 内跑完——旧正则在此要 ~20 分钟）、
+  `test_fallback_cid_hex_reports_pypdf_hint`。注意：Vision 进程内首次
+  OCR 有系统级冷启动（预热后单页 0.1-0.3s），别把 OCR 挪回主线程高频
+  路径；`_vision_ocr`/`_vision_available` 任何失败都必须返回 None 不抛。

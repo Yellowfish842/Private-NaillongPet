@@ -109,7 +109,8 @@ class FileExtractTests(unittest.TestCase):
         self.assertIn("第一页内容", text)
         self.assertIn("[第 2 页]", text)
         self.assertIn("第二页内容", text)
-        self.assertIn("共读取 2 页", note)
+        # #34 起 note 带上总页数（"共读取 2/2 页"），坏页/OCR 页也如实报
+        self.assertIn("共读取 2/2 页", note)
 
     def test_encrypted_pdf_reports_readable_error(self):
         pdf = self.tmp / "locked.pdf"
@@ -163,6 +164,130 @@ class FileExtractTests(unittest.TestCase):
         text, note = extract_text(p)
         self.assertEqual(len(text), fe.MAX_FILE_CHARS)
         self.assertIn("截断", note)
+
+    # ---------- KNOWN_ISSUES #34：扫描件「只读得到标题」 ----------
+
+    def test_pdf_one_bad_page_keeps_other_pages(self):
+        """第 2 页 extract_text 抛异常：前后台好页必须保留，
+        旧版整段一个 try，一页坏会把已抽好的页全扔掉再降兜底。"""
+        pdf = self.tmp / "flaky.pdf"
+        pdf.write_bytes(b"%PDF-test")
+
+        class Page:
+            def __init__(self, text, boom=False):
+                self.text, self.boom = text, boom
+
+            def extract_text(self):
+                if self.boom:
+                    raise RuntimeError("坏页")
+                return self.text + (" 填充" * 80)   # 远超 OCR 阈值 200
+
+        class Reader:
+            is_encrypted = False
+            pages = [Page("第一页完好"), Page("", boom=True),
+                     Page("第三页完好")]
+
+            def __init__(self, _path):
+                pass
+
+        with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(
+                PdfReader=Reader)}):
+            text, note = extract_text(pdf)
+        self.assertIn("第一页完好", text)
+        self.assertIn("第三页完好", text)
+        self.assertIn("1 页解析失败", note)
+
+    def test_pdf_scanned_page_ocr_merged(self):
+        """扫描页只有页眉文字层：内嵌大图要走 Vision OCR 补正文，
+        模型才能看到题目本身，而不是只看到「Problem 4 continued」。"""
+        from nailongpet.dialogue import file_extract as fe
+        pdf = self.tmp / "scan.pdf"
+        pdf.write_bytes(b"%PDF-test")
+
+        class Page:
+            images = [types.SimpleNamespace(data=b"\xff\xd8\xff" + b"\x00" * 9000)]
+
+            def extract_text(self):
+                return "Problem 4 continued 1 / 1"
+
+        class Reader:
+            is_encrypted = False
+            pages = [Page()]
+
+            def __init__(self, _path):
+                pass
+
+        with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(
+                PdfReader=Reader)}), \
+                patch.object(fe, "_vision_available", lambda: True), \
+                patch.object(fe, "_vision_ocr",
+                             lambda data: "(c) To determine the full distribution"):
+            text, note = extract_text(pdf)
+        self.assertIn("Problem 4 continued", text)
+        self.assertIn("To determine the full distribution", text)
+        self.assertIn("图片文字识别", note)
+
+    def test_image_only_pdf_hint_matches_ocr_capability(self):
+        """全页无字：Vision 可用时说「图片也认不出字」，
+        不可用时说「可能是扫描件，需 OCR」，都不能是空话。"""
+        from nailongpet.dialogue import file_extract as fe
+        pdf = self.tmp / "images.pdf"
+        pdf.write_bytes(b"%PDF-test")
+
+        class Page:
+            def extract_text(self):
+                return ""
+
+        class Reader:
+            is_encrypted = False
+            pages = [Page()]
+
+            def __init__(self, _path):
+                pass
+
+        fake = patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(
+            PdfReader=Reader)})
+        with fake, patch.object(fe, "_vision_available", lambda: True):
+            text, note = extract_text(pdf)
+        self.assertIsNone(text)
+        self.assertIn("图片也认不出字", note)
+        with fake, patch.object(fe, "_vision_available", lambda: False):
+            text, note = extract_text(pdf)
+        self.assertIsNone(text)
+        self.assertIn("扫描件", note)
+
+    def test_fallback_skips_image_streams_fast(self):
+        """兜底路径两大坑（无 pypdf 环境）：
+        ① 旧 TJ 正则 (?:[^\\[\\]]|\\\\.)* 两分支交叠，对图像流里的
+           「[+一长串反斜杠」灾难性回溯，一个流能吃掉一分钟（Qt 槽
+           里=UI 卡死）；② 位图流随机撞出 Tj 字节被当文本抠出乱码。
+        新实现：无 BT 的流直接跳过；TJ 数组线性匹配。"""
+        import time
+        import zlib
+        pdf = self.tmp / "fallback.pdf"
+        bad = zlib.compress(b"BT [" + b"\\" * 44 + b"Q")
+        good = zlib.compress(b"BT /F1 12 Tf (REAL TEXT HERE) Tj ET")
+        pdf.write_bytes(b"%PDF-1.4\nstream\n" + bad + b"\nendstream\n"
+                        b"stream\n" + good + b"\nendstream\n")
+        with patch.dict(sys.modules, {"pypdf": None}):
+            t0 = time.monotonic()
+            text, note = extract_text(pdf)
+            elapsed = time.monotonic() - t0
+        self.assertIsNotNone(text)
+        self.assertIn("REAL TEXT HERE", text)
+        self.assertLess(elapsed, 5.0, "兜底正则疑似回到指数级回溯")
+
+    def test_fallback_cid_hex_reports_pypdf_hint(self):
+        """中文 Word 导出的 CID 字体 PDF 正文是 <十六进制> Tj，兜底
+        正则认不了：要老实说「需安装 pypdf」，而不是误报扫描件。"""
+        import zlib
+        pdf = self.tmp / "cid.pdf"
+        body = zlib.compress(b"BT /F1 12 Tf <4E2D65876587> Tj ET")
+        pdf.write_bytes(b"%PDF-1.4\nstream\n" + body + b"\nendstream\n")
+        with patch.dict(sys.modules, {"pypdf": None}):
+            text, note = extract_text(pdf)
+        self.assertIsNone(text)
+        self.assertIn("pypdf", note)
 
 
 class AttachmentFlowTests(unittest.TestCase):
