@@ -808,5 +808,48 @@ class AvatarResourceTests(unittest.TestCase):
         self.assertEqual((img.width(), img.height()), (56, 56))
 
 
+class MemoPersonaTests(unittest.TestCase):
+    """2026-12-03 审计：前情纪要生成绝不带人设——_make_memo 只清
+    persona_prompt 不够，build_system_prompt 对「开人设+空人设卡」会
+    回落 DEFAULT_PERSONA，纪要会带上卖萌语气。必须同时关 persona_enabled。
+    """
+
+    def test_make_memo_disables_persona(self):
+        from nailongpet.dialogue.chat_parts import autotitle_mixin as atm
+        captured = {}
+
+        class _Sig:
+            def connect(self, _fn):
+                pass
+
+        class _FakeClient:
+            def __init__(self, config, history, user_text, parent=None):
+                captured["cfg"] = config
+                captured["sys"] = ac.build_system_prompt(config)
+                self.sig_done = _Sig()
+                self.sig_failed = _Sig()
+
+            def start(self):
+                pass
+
+            def isRunning(self):
+                return False      # 不启线程：_make_memo 走「退化截断」分支
+
+        fake_self = SimpleNamespace(
+            _cfg={"persona_enabled": True, "persona_prompt": "傲娇角色卡",
+                  "api_key": "sk-test"},
+            _memo_client=None)
+        with mock.patch.object(atm, "ChatClient", _FakeClient):
+            out = atm.AutoTitleMixin._make_memo(fake_self, ["用户：你好"])
+        self.assertIsNone(out)
+        cfg = captured["cfg"]
+        self.assertFalse(cfg["persona_enabled"])
+        self.assertNotIn("傲娇角色卡", captured["sys"])
+        # DEFAULT_PERSONA 独有文本（"零食和汉堡"）与扮演头不得出现；
+        # 注意不能拿前 12 字断言——FIXED_IDENTITY 与它同前缀
+        self.assertNotIn("最爱零食和汉堡", captured["sys"])
+        self.assertNotIn("扮演并始终保持", captured["sys"])
+
+
 if __name__ == "__main__":
     unittest.main()

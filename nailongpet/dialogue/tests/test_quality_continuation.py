@@ -17,7 +17,15 @@ from nailongpet.dialogue import ai_client
 from nailongpet.dialogue.tests.mock_llm import (
     MockLLM, sse_chunk, sse_done, tool_call_round, text_round,
 )
-from nailongpet.dialogue.tests.test_multiround_e2e import run_client
+from nailongpet.dialogue.tests.test_multiround_e2e import (
+    run_client, _ensure_app,
+)
+
+from PyQt5.QtCore import QCoreApplication
+
+
+def _process_events():
+    QCoreApplication.processEvents()
 
 
 def _trunc_text_round(piece):
@@ -128,6 +136,47 @@ class ToolTruncationRetryTests(unittest.TestCase):
         self.assertEqual(r["failed"], [])
         self.assertEqual(r["done"], ["等于 2。"])
         self.assertEqual(len(srv.requests), 3)   # 截断重试 + 正常两轮
+
+    def test_truncation_retry_rolls_back_partial_text(self):
+        """2026-12-03 审计修复：截断轮若已流出半截正文，重试前必须
+        发 sig_reset 把它从累计里剪掉——否则重试轮重新生成同样开头时
+        气泡重复。"""
+        round1 = [
+            sse_chunk("好的，我来查一下。"),
+            sse_chunk(tool_calls=[{"index": 0, "id": "call_1",
+                                   "type": "function",
+                                   "function": {"name": "calculator",
+                                                "arguments": '{"expr'}}]),
+            sse_chunk(finish_reason="length"),
+            sse_done(),
+        ]
+        round2 = tool_call_round(tid="call_2", name="calculator",
+                                 args='{"expression": "1+1"}')
+        resets = []
+        with MockLLM(rounds=[round1, round2,
+                             text_round("等于 2。")]) as srv:
+            _ensure_app()
+            client = ai_client.ChatClient(srv.config, [], "1+1 等于几")
+            done, failed = [], []
+            client.sig_done.connect(done.append)
+            client.sig_failed.connect(failed.append)
+            client.sig_reset.connect(resets.append)
+            client.start()
+            import time
+            t0 = time.time()
+            while (client.isRunning() or (not done and not failed)) \
+                    and time.time() - t0 < 15:
+                _process_events()
+                time.sleep(0.01)
+            for _ in range(10):
+                _process_events()
+                if done or failed:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(failed, [])
+        self.assertEqual(done, ["等于 2。"])
+        # 半截草稿被剪掉：reset 携带回滚后的累计正文（此处为空）
+        self.assertEqual(resets, [""])
 
 
 class ThinkingBudgetTests(unittest.TestCase):

@@ -57,6 +57,7 @@
 | `finish_reason=length` → 自动续写，最多 `MAX_CONTINUATIONS=3` 段 | |
 | 只思考没正文被截断 → max_tokens 加倍重试 ≤2 次 | |
 | 工具额度用尽 → 注入一次性收尾指令（BUDGET_WRAPUP_*） | |
+| 工具轮被 length 截断且已流半截正文 → 重试前发 `sig_reset(回滚正文)`，气泡不重复开头（2026-12-03，KNOWN_ISSUES #17） | `test_truncation_retry_rolls_back_partial_text` |
 
 ### 其他关键锁
 | 不变量 | 测试 |
@@ -70,6 +71,10 @@
 | 思考过程区块：工具步骤行带「工具+做了什么」注释；生成中默认展开、完成后默认收起；`think:` 锚点点击展开/收起；步骤随历史落盘、重开仍可展开（2026-12-01） | `serious_mode` `StepsBubbleTests`（`test_bubble_html_renders_steps_and_reasoning` `test_status_and_reasoning_flow_into_pending_bubble` `test_completed_steps_persist_and_toggle`） |
 | usage 统计跨轮累计、会话 token 累计 | `bubbles_tokens` `copy_retry_totals` |
 | compaction 纯函数：超阈值压缩、不丢最近消息 | `compaction` |
+| 前情纪要生成关闭 persona_enabled（否则回落默认人设，纪要带卖萌语气，KNOWN_ISSUES #18） | `persona_models_dnd` `MemoPersonaTests` |
+| 搜索摘要含换行/内部编号 → `_format_results` 折成单行，续号与来源提取不漂移（KNOWN_ISSUES #19） | `bing_degraded` `MultiLineSnippetTests` |
+| 认真模式 serious_* 缺键时运行时兜底 == DEFAULT_CONFIG 值（显示与实际一致，KNOWN_ISSUES #20） | `serious_mode` `SeriousClientTests.test_serious_preset_fallback_matches_config_defaults` |
+| system prompt 末尾恒带「当前日期」行，相对日期/时效搜索有依据（KNOWN_ISSUES #21） | `serious_mode` `DateHintPromptTests` |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

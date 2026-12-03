@@ -331,3 +331,75 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   `test_stop_continue_avatar`「换头像保思考」锁改为按关键词匹配新行格式。
   改动 `_bubble_html` 的 steps/reasoning 渲染或 `_annotate_step` 前缀
   格式时，这几条锁会同声。
+
+## 17. 工具轮被 length 截断后重试，气泡出现重复开头（2026-12-03 已修）
+
+- **症状**：认真模式/联网查询里，模型常先吐一句「好的，我来查一下。」再
+  发工具调用；若这一轮工具参数 JSON 被 `max_tokens` 截断（`finish_reason
+  == "length"`），`run()` 会原样重发本轮。重发后模型往往把同一句开头
+  又说一遍，气泡里就出现「好的，我来查一下。好的，我来查一下……」重复。
+- **根因**：截断轮的半截正文此时已进 `chunks` 并通过 `sig_delta` 流到 UI，
+  但 `run()` 重试分支只 `continue`，没把这段"被丢弃草稿"从累计里剪掉，
+  UI 累计区也没回滚。
+- **修法**：截断轮重试前，若 `round_text` 非空，按 `round_text` 的段数把
+  `chunks` 尾部弹出，并发新增的 `sig_reset(str)` 信号携带回滚后的累计正文；
+  `send_mixin._on_reset` 把 `_full_reply` 重置为 `_stream_seed + text` 后
+  整泡重画。与自检修正的 `sig_replace` 区分：截断回滚不追加「自检」步骤行。
+- **防复发**：`test_quality_continuation.ToolTruncationRetryTests
+  .test_truncation_retry_rolls_back_partial_text` 锁「截断轮带正文 → 恰好
+  发一次 `sig_reset("")`、最终 done 不含重复开头」。改 `run()` 截断重试分支
+  或 `_on_reset` 语义时注意 `sig_reset` 只在有半截正文时发、且不含种子。
+
+## 18. 前情纪要（compaction）仍带默认人设语气（2026-12-03 已修）
+
+- **症状**：`_make_memo` 注释写明"纪要生成不扮演角色"，但生成的前情纪要
+  里仍冒出「嗷、嘿嘿、零食汉堡」这类默认奶龙口癖，污染后续上下文。
+- **根因**：`build_system_prompt` 对「persona_enabled=True + 空
+  persona_prompt」会回落 `DEFAULT_PERSONA`。`_make_memo` 只清了
+  `persona_prompt=""`，没关 `persona_enabled`，于是回落逻辑把默认人设
+  又塞了回来。
+- **修法**：`_make_memo` 里同步设 `cfg["persona_enabled"] = False`。
+- **防复发**：`test_persona_models_dnd.MemoPersonaTests
+  .test_make_memo_disables_persona` 用假 ChatClient 捕获 system prompt，
+  断言不含「最爱零食和汉堡」「扮演并始终保持」（这两个串是默认人设独有，
+  FIXED_IDENTITY 与 DEFAULT_PERSONA 共享前 12 字，别拿前缀做断言）。
+  新增"后台静默请求"（纪要/标题/标签类）时，务必一并关 persona_enabled。
+
+## 19. 搜索摘要自带换行/编号列表，污染续号与来源提取（2026-12-03 已修）
+
+- **症状**：认真模式多轮搜索后，回答里的 [n] 引用偶尔对不上来源链接区；
+  气泡来源里冒出「1. 岳王庙」这类根本不是网页标题的条目。
+- **根因**：博查等 provider 的 AI 摘要常含换行，甚至正文里就是
+  「1. xx\n2. yy」列表。`_format_results` 原样拼进结果文本后，
+  `tools._renumber_results` 的 `(?m)^\d+\.\s` 把摘要内部的行也当成
+  结果行重编号（全局续号计数器错位），`_extract_sources` 也可能把
+  「N. 标题（url）」样式的摘要行误提成来源。
+- **修法**：`_format_results` 里 title/snippet 统一 `re.sub(r"\s+", " ",
+  …)` 折成单行——结果文本恒为「每条 = 一行编号行 + 一行摘要行」。
+- **防复发**：`test_bing_degraded.MultiLineSnippetTests` 用带换行编号
+  摘要的 items 走 格式化→续号→提源 全链，锁「编号不漂移、来源恰为 2 条」。
+  新增搜索 provider 时必须复用 `_format_results`，别绕开折行。
+
+## 20. serious_max_tokens 运行时兜底 2048 ≠ 配置默认 4096（2026-12-03 已修）
+
+- **症状**：配置缺 `serious_max_tokens` 键时（老配置/手工删键），认真
+  模式长回答被掐短；设置界面明明显示 4096。
+- **根因**：三处默认值各写一份且不同步——ai_config.DEFAULT_CONFIG=4096、
+  设置页显示兜底 4096、`ai_client.run()` 运行时兜底 2048。
+- **修法**：运行时兜底改 4096 并注释「必须与 DEFAULT_CONFIG/显示层一致」。
+- **防复发**：`test_serious_mode.SeriousClientTests
+  .test_serious_preset_fallback_matches_config_defaults` 断言运行时兜底
+  直接取 `ai_config.DEFAULT_CONFIG` 的值。给认真模式加新预设参数时，
+  兜底值一律从 DEFAULT_CONFIG 读，别再手抄字面量。
+
+## 21. 质量提升：system prompt 注入「当前日期」行（2026-12-03）
+
+- **动机**：模型不知道今天是几号，「今天星期几/明天的安排/最近的新闻」
+  要么瞎猜、要么浪费一轮 get_current_time 工具调用；联网搜索关键词里
+  写的日期也可能错。
+- **做法**：`ai_client.build_system_prompt` 末尾统一追加「当前日期：
+  YYYY年M月D日 星期X…」段落（认真/闲聊都加）；日期可经
+  `config["_today"]` 注入供测试固定。具体时刻/教学周仍走工具。
+- **防复发**：`test_serious_mode.DateHintPromptTests` 两条锁（固定日期
+  两模式都带、缺省=真实今天）。改 prompt 组装顺序时注意日期行恒在最后，
+  后台静默请求（纪要/标题）带上它无碍。

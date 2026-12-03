@@ -28,6 +28,9 @@ class AutoTitleMixin(object):
             return None
         cfg = dict(self._cfg)
         cfg["persona_prompt"] = ""      # 纪要生成不扮演角色
+        cfg["persona_enabled"] = False  # 必须同时关开关：build_system_prompt
+                                        # 对「开人设+空人设卡」会回落默认奶龙
+                                        # 本体，纪要会带上卖萌语气（2026-12-03）
         cfg["max_tokens"] = 600
         cfg["web_search"] = False       # 绝不带工具，防止纪要里再触发搜索
         client = ChatClient(cfg, [],

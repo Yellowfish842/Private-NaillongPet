@@ -440,9 +440,15 @@ def strip_answer_links(text):
 
 
 def _cited_numbers(text):
-    """提取回答里的引用编号集合：[3] / ［3］（含 [3](url) 形式）都算。"""
+    """提取回答里的引用编号集合：[3] / ［3］（含 [3](url) 形式）都算。
+
+    图片嵌入 `![3](url)` 不算引用：感叹号开头的方括号是 Markdown 图片
+    语法，alt 文字恰好是数字时会误判成引用编号，把无关来源挤进精选区
+    （2026-12-03 审计小修）。
+    """
     return {int(m.group(1))
-            for m in re.finditer(r"[\[［](\d{1,2})[\]］]", text or "")}
+            for m in re.finditer(r"(?<!!)[\[［](\d{1,2})[\]］]",
+                                 text or "")}
 
 
 def _norm_url(u):

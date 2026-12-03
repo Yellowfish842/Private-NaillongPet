@@ -236,6 +236,13 @@ class SendStreamMixin(object):
             sig_replace.connect(
                 lambda: self._on_replace()
                 if generation == self._stream_generation else None)
+        # 截断重试回滚：被丢弃的截断工具轮带过半截正文时，客户端把
+        # 累计正文裁剪后发 sig_reset，UI 重置气泡，避免重试轮重复输出。
+        sig_reset = getattr(self._client, "sig_reset", None)
+        if sig_reset is not None:
+            sig_reset.connect(
+                lambda text: self._on_reset(text)
+                if generation == self._stream_generation else None)
         # 思考模型（DeepSeek R1 等）的 reasoning 流：灰色小字实时展示。
         # 测试替身可能没有该信号，用 getattr 兜底。
         sig_reasoning = getattr(self._client, "sig_reasoning", None)
@@ -376,6 +383,18 @@ class SendStreamMixin(object):
         if (not self._stream_steps
                 or self._stream_steps[-1] != STEP_SELF_CHECK):
             self._stream_steps.append(STEP_SELF_CHECK)
+        self._rewrite_pending_bubble()
+
+    def _on_reset(self, text):
+        """截断重试回滚：被丢弃的截断稿已从客户端累计里剪掉，气泡
+        同步重置为回滚后的累计正文（text 不含续写种子）。与
+        _on_replace 的区别：这不是「自检修正」，不追加修正步骤行。
+        """
+        if self._stream_start is None:
+            return
+        self._full_reply = self._stream_seed + (text or "")
+        self._stream_pending_text = ""
+        self._stream_mode = "content"
         self._rewrite_pending_bubble()
 
     def _on_reasoning(self, piece):

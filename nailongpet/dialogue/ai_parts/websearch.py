@@ -63,12 +63,19 @@ def _format_results(items):
     带 weak 标记的条目（_annotate_weak 判定的弱相关结果）在摘要后
     追加「疑似不相关」提示——不剔除（硬过滤已兜底），只提醒模型
     引用前核实，避免「只沾上地名」的页面被当成可靠来源。
+
+    标题/摘要里的换行和连续空白一律折成单空格：bocha/zhipu 的 AI 摘要
+    常自带换行，甚至摘要正文里有「1. 2. 3.」这样的编号列表——若原样拼进
+    结果文本，tools._renumber_results 的 `(?m)^\\d+\\.\\s` 会把摘要内部的行
+    也当成结果重新编号，_extract_sources 还可能把它们误提成来源，最终导致
+    回答里的 [n] 引用对不上来源列表。折行从源头消除这个歧义（2026-12-03）。
     """
+    import re
     lines = []
     for i, it in enumerate(items):
-        title = (it.get("title") or "").strip()
+        title = re.sub(r"\s+", " ", (it.get("title") or "")).strip()
         url = (it.get("url") or "").strip()
-        snippet = (it.get("snippet") or "").strip()
+        snippet = re.sub(r"\s+", " ", (it.get("snippet") or "")).strip()
         if not title and not url:
             continue
         line = "%d. %s（%s）" % (i + 1, title or "(无标题)", url)

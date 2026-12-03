@@ -305,5 +305,37 @@ class WeakAnnotationTests(unittest.TestCase):
         self.assertIn("杭州天气预报", out)
 
 
+class MultiLineSnippetTests(unittest.TestCase):
+    """2026-12-03 审计修复：bocha 等 provider 的摘要自带换行、甚至内部
+    带「1. 2.」编号列表——不折行会污染 _renumber_results 的行首编号与
+    _extract_sources 的来源提取，[n] 引用与来源列表错位。"""
+
+    def test_multiline_snippet_collapsed(self):
+        from nailongpet.dialogue.ai_parts import websearch
+        from nailongpet.dialogue.ai_parts.tools import (
+            _extract_sources, _renumber_results)
+        items = [
+            {"title": "西湖三杰\n纪念场馆清单",
+             "url": "https://a.example.com/xihu",
+             "snippet": "三个纪念馆：\n1. 岳王庙\n2. 于谦祠\n3. 张苍水祠"},
+            {"title": "杭州天气",
+             "url": "https://b.example.com/tq",
+             "snippet": "晴，12℃～3℃"},
+        ]
+        out = websearch._format_results(items)
+        # 折行后整段文本只有两条结果行以「N. 」开头
+        self.assertEqual(_renumber_results(out, 0), out)   # 编号不再漂移
+        srcs = _extract_sources(out)
+        self.assertEqual([s["url"] for s in srcs],
+                         ["https://a.example.com/xihu",
+                          "https://b.example.com/tq"])
+        # 二次搜索续号：从 2 起编号，结果行数=2（摘要内部行不受影响）
+        renumbered = _renumber_results(out, 2)
+        self.assertIn("3. 西湖三杰 纪念场馆清单", renumbered)
+        self.assertIn("4. 杭州天气", renumbered)
+        self.assertEqual(renumbered.count("\n1. "), 0)
+        self.assertEqual(len(_extract_sources(renumbered)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

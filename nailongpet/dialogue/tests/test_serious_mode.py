@@ -48,6 +48,28 @@ class SeriousPromptTests(unittest.TestCase):
         self.assertIn("人设卡在本模式下不生效", SERIOUS_RULES)
 
 
+class DateHintPromptTests(unittest.TestCase):
+    """质量提升（2026-12-03）：两种模式的 system prompt 末尾都注入
+    「当前日期」行，模型才能正确解析今天/明天/下周与时效搜索。"""
+
+    def test_both_modes_carry_fixed_date(self):
+        import datetime
+        fixed = {"_today": datetime.date(2026, 12, 3)}   # 星期四
+        for cfg in ({"serious_mode": True},
+                    {"serious_mode": False, "persona_enabled": False}):
+            p = build_system_prompt(dict(cfg, **fixed))
+            self.assertIn("当前日期：2026年12月3日 星期四", p)
+            # 日期行拼在最后（能力层之后），不破坏既有段落顺序
+            self.assertTrue(p.split("\n\n")[-1].startswith("当前日期："))
+
+    def test_default_date_is_today(self):
+        import datetime
+        today = datetime.date.today()
+        p = build_system_prompt({"serious_mode": True})
+        self.assertIn("当前日期：%d年%d月%d日" % (today.year, today.month,
+                                                today.day), p)
+
+
 class ExtractSourcesTests(unittest.TestCase):
     def test_extract_titles_and_urls(self):
         text = ("1. 杭州天气（https://tianqi.eastday.com/hz）\n"
@@ -94,6 +116,21 @@ class SeriousClientTests(unittest.TestCase):
         eff = payloads[0]["config"]
         self.assertEqual(eff["temperature"], 0.3)
         self.assertEqual(eff["max_tokens"], 2048)
+
+    def test_serious_preset_fallback_matches_config_defaults(self):
+        """serious_* 键缺失时的运行时兜底必须等于 ai_config 默认值：
+        老代码兜底 2048 与设置界面显示/DEFAULTS 的 4096 不一致，
+        「显示 4096 实际跑 2048」把认真模式长回答莫名掐短（2026-12-03）。"""
+        ev = [{"finish_reason": "stop", "tool_calls": []}]
+        _, payloads = self._run_once(
+            {"api_key": "k", "serious_mode": True,
+             "temperature": 0.8, "max_tokens": 1024}, ev)
+        from nailongpet.dialogue import ai_config
+        eff = payloads[0]["config"]
+        self.assertEqual(eff["temperature"],
+                         ai_config.DEFAULT_CONFIG["serious_temperature"])
+        self.assertEqual(eff["max_tokens"],
+                         ai_config.DEFAULT_CONFIG["serious_max_tokens"])
 
     def test_cute_sampling_untouched(self):
         ev = [{"finish_reason": "stop", "tool_calls": []}]
@@ -885,6 +922,18 @@ class SourceFilterTests(unittest.TestCase):
     def test_falls_back_to_all_when_no_signal(self):
         used = filter_useful_sources(self.SRCS, "没有任何引用的回答。")
         self.assertEqual([s["n"] for s in used], [1, 2, 3])
+
+    def test_image_markdown_is_not_a_citation(self):
+        # 2026-12-03 审计：`![3](url)` 是图片嵌入语法，alt 恰为数字时
+        # 不能当成引用编号（否则把无关来源挤进精选区）
+        text = "看图：![1](https://x.com/pic.png)\n正文没有真引用。"
+        used = filter_useful_sources(self.SRCS, text)
+        # ![1] 不算引用 → 无信号 → 退回全量（旧行为会误判只留 #1）
+        self.assertEqual([s["n"] for s in used], [1, 2, 3])
+        # 但真正的 [2] 引用仍要算数（图片感叹号不影响其它编号）
+        used2 = filter_useful_sources(self.SRCS,
+                                      "![1](https://x.com/p.png) 依据[2]。")
+        self.assertEqual([s["n"] for s in used2], [2])
 
     def test_empty_sources(self):
         self.assertEqual(filter_useful_sources([], "答案 [1]"), [])

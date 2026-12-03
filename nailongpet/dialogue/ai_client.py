@@ -147,6 +147,28 @@ BUDGET_WRAPUP_ALL = (
 )
 
 
+_WEEKDAYS = ("星期一", "星期二", "星期三", "星期四",
+             "星期五", "星期六", "星期日")
+
+
+def _current_date_hint(config=None):
+    """system prompt 末尾的「当前日期」行（质量提升，2026-12-03）。
+
+    模型自身不知道今天是几号：问「今天星期几 / 明天有什么安排 / 最近的
+    新闻」时容易凭训练记忆瞎答，联网搜索关键词里也写错日期。把当天日期
+    直接注入，既省去一次 get_current_time 工具往返，也让相对日期与搜索
+    时效稳定。具体时刻、教学周仍走 get_current_time 工具。
+    测试可用 config["_today"]（datetime.date）固定日期做断言。
+    """
+    import datetime
+    today = (config or {}).get("_today") or datetime.date.today()
+    return ("当前日期：%d年%d月%d日 %s。凡涉及「今天/昨天/明天/后天/下周」"
+            "等相对日期都以此为准，别凭记忆猜；联网搜索需要带日期时也用这个"
+            "日期。需要具体几点几分或教学周，仍调 get_current_time 确认。"
+            % (today.year, today.month, today.day,
+               _WEEKDAYS[today.weekday()]))
+
+
 def build_system_prompt(config):
     """组装 system prompt。
 
@@ -154,11 +176,14 @@ def build_system_prompt(config):
     能力层——不注入任何性格卡，语气专业；要求先查证再回答并用 [n]
     标注来源（见技术栈方案）。
     闲聊模式：底座身份 + 人设卡（可选）+ 扮演规则 + 能力层。
+    两种模式末尾统一追加「当前日期」行（质量提升：模型据此正确解析
+    相对日期与时效搜索，见 _current_date_hint）。
     """
     from . import ai_config
     if config.get("serious_mode"):
         parts = [ai_config.FIXED_IDENTITY, ai_config.SERIOUS_RULES,
                  ai_config.CAPABILITY_PROMPT]
+        parts.append(_current_date_hint(config))
         return "\n\n".join(parts)
     parts = [ai_config.FIXED_IDENTITY]
     if config.get("persona_enabled", True):
@@ -167,6 +192,7 @@ def build_system_prompt(config):
         parts.append(ai_config.PERSONA_HEADER + persona)
         parts.append(ai_config.PERSONA_RULES)
     parts.append(ai_config.CAPABILITY_PROMPT)
+    parts.append(_current_date_hint(config))
     return "\n\n".join(parts)
 
 
@@ -186,6 +212,9 @@ class ChatClient(QThread):
     sig_status = pyqtSignal(str)    # 过程状态（🔍 正在搜索: …）
     sig_replace = pyqtSignal()      # 自检修正：UI 应重置气泡，随后的
                                     # sig_delta 为替换后的完整回答
+    sig_reset = pyqtSignal(str)     # 截断重试回滚：丢弃的截断稿包含已流出的
+                                    # 正文时携带「回滚后应保留的全部累计正文」
+                                    # （不含续写种子），UI 把气泡重置为它
 
     def __init__(self, config, history, user_text, parent=None):
         super().__init__(parent)
@@ -317,7 +346,10 @@ class ChatClient(QThread):
             # 认真模式预设：低随机度 + 专用回答长度（技术栈方案 4.1）
             cfg = dict(cfg)
             cfg["temperature"] = cfg.get("serious_temperature", 0.3)
-            cfg["max_tokens"] = cfg.get("serious_max_tokens", 2048)
+            cfg["max_tokens"] = cfg.get("serious_max_tokens", 4096)
+            # 兜底必须与 ai_config.DEFAULTS 及设置界面显示值一致（4096）：
+            # 老版本这里是 2048，缺键时「显示 4096 实际跑 2048」，
+            # 认真模式长回答会被莫名掐短（2026-12-03 审计）
             self._payload["config"] = cfg
         max_rounds = (int(cfg.get("max_tool_rounds", 10)) if serious
                       else MAX_SEARCH_ROUNDS)
@@ -449,6 +481,14 @@ class ChatClient(QThread):
                 # 原样重发本轮（有限次），避免拿残缺参数执行出无意义结果
                 if finish_reason == "length" and trunc_tool_retries < 2:
                     trunc_tool_retries += 1
+                    if round_text:
+                        # 本轮已流出的半截文字属于被丢弃的草稿：从 chunks
+                        # 里弹出并通知 UI 回滚。否则重试轮重新生成同样的
+                        # 开头时，气泡里会出现重复文字（2026-12-03 审计）
+                        for _ in round_text:
+                            if chunks:
+                                chunks.pop()
+                        self.sig_reset.emit("".join(chunks))
                     self.sig_status.emit("工具调用参数被截断，正在重试…")
                     continue
                 # 模型要求调用工具：执行后把结果作为 tool 消息回传，
