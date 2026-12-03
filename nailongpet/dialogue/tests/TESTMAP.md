@@ -31,6 +31,8 @@
 | `ui_kit.py`（TitleBar 拖动 / `_WindowPolisher` 重绘闸门 / 原生 Titled 掩码） | `drag_border_jitter` | 无边框窗口的几何只有一个主人：系统接管后 Qt 不得再搬窗；缩放中整窗重绘必须被闸门压住（见 KNOWN_ISSUES #14） |
 | `compaction.py` | `compaction` | |
 | `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口；`_md_html` 主循环对「# 开头却非标题」的行必须保证推进 i（裸 `#` 死循环锁，见 KNOWN_ISSUES #15 附带） |
+| `dnd_bridge.py`（原生拖放桥） | `persona_models_dnd` | `perform` 投递链：promise 多文件逐批转发、去重，别引入一次性闸门（见 KNOWN_ISSUES #31）；ObjC 回调全程 try/except，异常=qFatal |
+| `file_extract.py`（附件文本提取） | `attachments_sessions` | 契约「任何失败返回 (None, 说明) 绝不抛」——在 send() 槽内被调用；所有提取器出口过 `_clip`（见 KNOWN_ISSUES #29/#30） |
 
 改完**任意**对话文件，最省事的正确姿势：`./run_tests.sh dialogue`（全量对话模块）。
 
@@ -85,6 +87,8 @@
 | 删除/重试/继续三条改历史路径必须先 `_drop_session_memo()` 作废前情纪要（covers 按条数计，列表一收缩即错位，被跨过消息对模型永久失联）（KNOWN_ISSUES #27） | `stop_continue_avatar` `MemoInvalidatedOnHistoryEditTests` |
 | `extract_text` 契约「任何失败返回 (None, 人话说明) 绝不抛」——文件拖入后被删/移走不得带走 send() 槽（KNOWN_ISSUES #29） | `attachments_sessions` `FileExtractTests.test_missing_file_returns_note_not_raise` |
 | 所有文件提取器出口恒过 `_clip(MAX_FILE_CHARS)`，.ipynb 大输出不得整本灌上下文（KNOWN_ISSUES #30） | `attachments_sessions` `FileExtractTests.test_ipynb_long_output_is_clipped` |
+| 原生拖放桥 `_make_deliver` 逐批转发 promise 路径（多文件拖放不得只投第一个）、跨批按路径去重（KNOWN_ISSUES #31） | `persona_models_dnd` `DndBridgeTests.test_make_deliver_forwards_every_promise_batch` |
+| 头像落盘文件名「拼接 or 兜底」必须加括号：无后缀原图存成 `user_avatar.jpg`（KNOWN_ISSUES #32） | `persona_models_dnd` `AvatarResourceTests.test_set_user_avatar_falls_back_to_jpg_ext` |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

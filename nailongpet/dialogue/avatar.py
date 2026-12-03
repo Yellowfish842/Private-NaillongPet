@@ -106,7 +106,9 @@ def set_user_avatar(path):
     if not src.is_file():
         return None
     dst_dir = user_avatars_store_dir()
-    dst = dst_dir / ("user_avatar" + src.suffix.lower() or ".jpg")
+    # 括号不能省：旧写法 "user_avatar" + suffix or ".jpg" 里拼接恒真，
+    # 无后缀原图会存成没有扩展名的文件（KNOWN_ISSUES #32）
+    dst = dst_dir / ("user_avatar" + (src.suffix.lower() or ".jpg"))
     try:
         if src.resolve() != dst.resolve():
             shutil.copyfile(str(src), str(dst))

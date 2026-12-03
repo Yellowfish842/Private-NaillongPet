@@ -552,3 +552,31 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   .test_ipynb_long_output_is_clipped` 造 70KB 输出断言截到
   MAX_FILE_CHARS 且 note 含「截断」。新增文件类型提取器时出口必须
   过 `_clip`。
+
+## 31. 原生拖放桥多文件 promise 拖放只投第一个附件（2026-12-03 已修）
+
+- **症状**：macOS 26 Finder 一次拖多个文件进聊天窗（现代 promise 拖放
+  路径），只有一两个附件进了输入框，其余静默丢失，无任何提示。
+- **根因**：`dnd_bridge.perform` 的 `deliver` 用 `delivered[0]` 做一次性
+  闸门（最初为「direct 与 promise 二选一」设计）。但多文件 promise
+  拖放时每个 `NSFilePromiseReceiver` 的 reader **各自异步回调、一次只给
+  一个路径**——第一批之后的 2..N 个全被闸门吞掉。
+- **修法**：提取 `_make_deliver(cb)` 聚合闭包：按路径 `seen` 去重、逐批
+  转发（宿主 `_add_attachments` 是追加语义，多次调用安全）；
+  `delivered[0]` 仅保留「本次是否至少投递成功」供 perform 返回值。
+- **防复发**：`test_persona_models_dnd.DndBridgeTests
+  .test_make_deliver_forwards_every_promise_batch /
+  test_make_deliver_dedupes_across_batches` 锁「三批各一个全转发」与
+  「direct+promise 重叠只投新增」。改 perform 投递链时别再引入一次性闸门。
+
+## 32. 无后缀原图设头像时 `.jpg` 兜底被运算符优先级吞掉（2026-12-03 已修）
+
+- **症状**：把没有扩展名的图片文件设为头像，配置目录里存出
+  `user_avatar`（无扩展名）；跨应用查看/复用该文件时认不出类型。
+- **根因**：`avatar.set_user_avatar` 里 `"user_avatar" + src.suffix.lower()
+  or ".jpg"`——`+` 优先级高于 `or`，表达式恒等于拼接结果（恒真字符串），
+  `.jpg` 兜底永远不生效。
+- **修法**：加括号 `("user_avatar" + (src.suffix.lower() or ".jpg"))`。
+- **防复发**：`test_persona_models_dnd.AvatarResourceTests
+  .test_set_user_avatar_falls_back_to_jpg_ext` 用无后缀源文件断言落盘
+  后缀 == ".jpg"。「拼接 or 兜底」一律加括号。

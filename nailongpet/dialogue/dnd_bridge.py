@@ -186,6 +186,31 @@ def _callback_for(self):
         return None
 
 
+def _make_deliver(cb):
+    """构造 perform 的投递闭包（KNOWN_ISSUES #31）。
+
+    返回 (deliver, delivered)。多文件 promise 拖放时，每个 reader
+    各自**异步**回调、一次一个路径；此前 delivered[0] 一次性闸门只放行
+    第一批，第 2..N 个附件全被静默丢弃（拖 3 个只进 1 个）。现按路径
+    去重、逐批投递（宿主 _add_attachments 是追加语义，多次调用安全），
+    direct 与异步 promise 的重复由 seen 吸收。delivered 供 perform
+    返回「是否投递成功」。
+    """
+    delivered = [False]
+    seen = set()
+
+    def deliver(paths):
+        fresh = [p for p in (paths or []) if p and p not in seen]
+        if not fresh:
+            return
+        seen.update(fresh)
+        delivered[0] = True
+        _log("桥 drop: %s" % fresh[:3])
+        cb(fresh)
+
+    return deliver, delivered
+
+
 def _install_class_hooks():
     import objc
     QNSView = None
@@ -268,13 +293,7 @@ def _install_class_hooks():
             cb = _BRIDGE.get(wnum)
             if cb is None:
                 return False
-            delivered = [False]
-
-            def deliver(paths):
-                if paths and not delivered[0]:
-                    delivered[0] = True
-                    _log("桥 drop: %s" % list(paths)[:3])
-                    cb(paths)
+            deliver, delivered = _make_deliver(cb)
 
             direct = _STATE.pop(wnum, None)
             try:

@@ -662,6 +662,31 @@ class DndBridgeTests(unittest.TestCase):
         dnd_bridge._STATE_HOOKS.pop(getattr(w, "_dnd_bridge_wnum", -1),
                                     None)
 
+    def test_make_deliver_forwards_every_promise_batch(self):
+        """KNOWN_ISSUES #31：多文件 promise 拖放每个 reader 各自异步回调
+        一个路径——旧 delivered[0] 一次性闸门只放行第一批，拖 3 个只进 1
+        个。_make_deliver 必须逐批转发。"""
+        from nailongpet.dialogue import dnd_bridge
+        batches = []
+        deliver, delivered = dnd_bridge._make_deliver(batches.append)
+        deliver(["/tmp/a.txt"])
+        deliver(["/tmp/b.txt"])
+        deliver(["/tmp/c.txt"])
+        self.assertEqual(batches, [["/tmp/a.txt"], ["/tmp/b.txt"],
+                                   ["/tmp/c.txt"]])
+        self.assertTrue(delivered[0])
+
+    def test_make_deliver_dedupes_across_batches(self):
+        """direct 全量 + promise 异步重复：按路径去重，只投新增。"""
+        from nailongpet.dialogue import dnd_bridge
+        batches = []
+        deliver, delivered = dnd_bridge._make_deliver(batches.append)
+        deliver(["/tmp/a.txt", "/tmp/b.txt"])   # direct：一次全量
+        deliver(["/tmp/a.txt"])                  # promise 异步重复
+        deliver([])                              # 空批不触发
+        self.assertEqual(batches, [["/tmp/a.txt", "/tmp/b.txt"]])
+        self.assertTrue(delivered[0])
+
 
 class PersonaSwitchTests(unittest.TestCase):
     """人设开关 / 预设自动填充 / system prompt 三态 / v5 迁移。"""
@@ -806,6 +831,28 @@ class AvatarResourceTests(unittest.TestCase):
         from nailongpet.dialogue import avatar
         img = avatar.load_avatar(56)
         self.assertEqual((img.width(), img.height()), (56, 56))
+
+    def test_set_user_avatar_falls_back_to_jpg_ext(self):
+        """KNOWN_ISSUES #32：无后缀原图必须存成 user_avatar.jpg——旧写法
+        "user_avatar" + suffix or ".jpg" 拼接恒真，兜底从不生效，
+        存出没有扩展名的文件。"""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from nailongpet.dialogue import avatar
+        tmp = Path(tempfile.mkdtemp())
+        src = tmp / "photo"                 # 无后缀「原图」
+        src.write_bytes(b"\x89PNG fake")
+        store = tmp / "store"
+        store.mkdir()
+        with mock.patch.object(avatar, "user_avatars_store_dir",
+                               return_value=store), \
+             mock.patch.object(avatar, "_user_config", return_value={}), \
+             mock.patch.object(avatar, "_user_config_save"):
+            dst = avatar.set_user_avatar(src)
+        self.assertIsNotNone(dst)
+        self.assertEqual(Path(dst).suffix, ".jpg")
+        self.assertTrue(Path(dst).is_file())
 
 
 class MemoPersonaTests(unittest.TestCase):
