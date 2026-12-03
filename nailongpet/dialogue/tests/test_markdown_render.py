@@ -125,5 +125,65 @@ class MdHtmlTests(unittest.TestCase):
         self.assertIn("普通文字", _md_html("普通文字"))
 
 
+class CurrencyDollarTests(unittest.TestCase):
+    """$ 货币 vs 数学的歧义消解（KNOWN_ISSUES #23 回归锁）。
+
+    回归背景：「I have $5 and he has $10」整对被当数学，$ 悄悄消失、
+    数字换成数学字体——回答里的价格/预算语义被改写。修复对齐
+    math_render._looks_like_math：定界符后紧跟空白不开 span、闭合符
+    前是空白/后是数字不算闭合、纯数字内容判货币；构不成 span 时只
+    输出当前字符继续扫描，货币不再吞掉同一行后面的合法公式。
+    """
+
+    def test_paired_currency_keeps_dollar_signs(self):
+        for src in ("I have $5 and he has $10 total",
+                    "价格从 $3 涨到了 $5，便宜不了多少",
+                    "总价 $1,200 和 $3,400 差不多"):
+            html = _md_html(src)
+            self.assertIn("$", html, "货币 $ 被数学吞掉：%r" % src)
+            self.assertNotIn("<sup", html)
+            self.assertNotIn("font-size:0.82em", html)   # 无数学字体
+
+    def test_currency_never_eats_later_math(self):
+        # 旧实现：首个无配对的 $ 直接原样输出整行后缀，同一行/后续
+        # 内容的合法公式失去配对机会；修复后逐字符推进，货币行与
+        # 公式行各得其所
+        html = _md_html("两个价格 $5 和 $10。\n\n公式 $E=mc^2$ 照常渲染")
+        self.assertIn("<sup>2</sup>", html)
+        self.assertEqual(html.count("$"), 2, "两处货币 $ 都应保留")
+
+    def test_math_still_renders(self):
+        self.assertIn("<sup>2</sup>", _md_html("用公式 $E=mc^2$ 计算"))
+        html = _md_html("由 $F=ma$ 和 $p=mv$ 可得")
+        self.assertNotIn("$", html)      # 两对真公式照常成 span
+
+    def test_trailing_currency(self):
+        html = _md_html("cost 50$ for it 10$ ok")
+        self.assertIn("50$", html)
+        self.assertIn("10$", html)
+
+
+class InlineCodeImageTests(unittest.TestCase):
+    """行内代码里的图片 markdown 保持原文（KNOWN_ISSUES #24 回归锁）。"""
+
+    def test_image_in_inline_code_stays_literal(self):
+        html = _md_html("写法是 `![描述](https://a.com/x.png)` 这样")
+        self.assertIn("![描述](https://a.com/x.png)", html)
+        self.assertNotIn("<img", html)
+        self.assertNotIn("查看原图", html)
+
+    def test_image_outside_code_still_renders(self):
+        html = _md_html("看 ![图](https://a.com/x.png) 效果")
+        self.assertIn("查看原图", html)
+
+    def test_fenced_code_image_still_restored(self):
+        # 围栏代码块（走 code_sink 登记）里也必须是原始 markdown 文本
+        sink = []
+        html = _md_html("```md\n![描述](https://a.com/x.png)\n```",
+                        code_key="k", code_sink=sink)
+        self.assertEqual(sink, ["![描述](https://a.com/x.png)"])
+        self.assertIn("![描述](https://a.com/x.png)", html)
+
+
 if __name__ == "__main__":
     unittest.main()

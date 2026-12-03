@@ -904,6 +904,14 @@ class BubbleRenderMixin(object):
             self._rewrite_pending_bubble(force=True)
             return
         m = self._history_view_messages[idx]
+        if self._stream_start is not None:
+            # 生成中不能整页重画：待回复气泡的视图消息没有 streaming
+            # 快照（那是 _render_history 的 snap 机制），_render_native_history
+            # 会把它重画成空泡、_stream_bubble_start/_end 游标随即失效，
+            # 下一帧 removeSelectedText 删错区（回答花屏/丢内容）。
+            # 展开状态记下来代价不对等——提示用户稍后再看（#26）。
+            self._set_status("回答还在生成中，生成完成后就可以展开回看啦")
+            return
         m["thinking_expanded"] = not bool(m.get("thinking_expanded"))
         # 整页重画（点击级低频操作，成本可忽略）；保持滚动位置——
         # _render_native_history 末尾会滚到底，展开后内容变长时
@@ -1124,6 +1132,7 @@ class BubbleRenderMixin(object):
             self._reset_current_session_blank()
             self._flash_feedback("已删光：对话已重置为空白")
             return
+        self._drop_session_memo()    # covers 按条数计，删一条即错位（#27）
         self._session_sync()
         self._render_history()
         self._flash_feedback("已删除这组提问和回复")

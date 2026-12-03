@@ -27,6 +27,11 @@ def _esc_html(s):
 # 下载与缓存逻辑在 ai_parts/imgfetch.py，本模块只负责「文本 → HTML」。
 _IMG_MD_RE = re.compile(r"!\[([^\]\n]*)\]\((https?://[^)\s]+)\)")
 _IMG_TOKEN_RE = re.compile("\x01IMG(\\d+)\x01")
+# 行内代码 span（不跨行，与 _md_inline 的按行用法一致）：span 内的
+# 图片 markdown 不做 token 化，否则最终 substitute 会把 <code> 里的
+# token 换成 <img>/占位链接——「展示图片语法」反而画出了图
+# （KNOWN_ISSUES #24）。
+_CODE_SPAN_RE = re.compile(r"(`+)([^`\n]+)\1")
 
 
 def extract_image_urls(text, cap=None):
@@ -59,11 +64,23 @@ class _ImgTokens:
         self.items = []          # [(alt, url), ...]
 
     def tokenize(self, text):
+        """图片 markdown → 占位 token；行内代码 span 内保持原文。"""
         def _sub(m):
             token = "\x01IMG%d\x01" % len(self.items)
             self.items.append((m.group(1), m.group(2)))
             return token
-        return _IMG_MD_RE.sub(_sub, text or "")
+
+        def _tok(seg):
+            return _IMG_MD_RE.sub(_sub, seg)
+
+        text = text or ""
+        out, last = [], 0
+        for m in _CODE_SPAN_RE.finditer(text):
+            out.append(_tok(text[last:m.start()]))
+            out.append(m.group(0))      # 行内代码原样保留
+            last = m.end()
+        out.append(_tok(text[last:]))
+        return "".join(out)
 
     def restore(self, text):
         def _sub(m):
@@ -258,6 +275,16 @@ def _math_html(source):
         return None
 
 
+def _is_currency_span(inner):
+    """单个 $ 的 span 内容为纯数字/千分位时视为货币（$100）。
+
+    与 math_render._looks_like_math 同一口径：MathJax 路径已把纯数字
+    $ 对判为货币，回退路径必须同样处理，否则两条管线行为不一致
+    （KNOWN_ISSUES #23）。"""
+    probe = inner.strip().lstrip("+-").rstrip("%′″°")
+    return bool(probe) and all(c.isdigit() or c in ",." for c in probe)
+
+
 def _md_inline(s):
     """处理已转义的行内 Markdown；公式与代码不参与其他替换。"""
     import html
@@ -309,7 +336,10 @@ def _md_inline(s):
         if not escaped(i):
             if s.startswith("$$", i):
                 delimiter, closing = "$$", "$$"
-            elif s[i] == "$" and not (i and s[i - 1] == "$"):
+            elif (s[i] == "$" and not (i and s[i - 1] == "$")
+                  and i + 1 < len(s) and not s[i + 1].isspace()):
+                # 定界符后紧跟空白 = 货币/口语写法（"cost 50$ for…"），
+                # 不开启数学 span
                 delimiter, closing = "$", "$"
             elif s.startswith(r"\(", i):
                 delimiter, closing = r"\(", r"\)"
@@ -320,16 +350,21 @@ def _md_inline(s):
             while end < len(s):
                 if (s.startswith(closing, end) and not escaped(end)
                         and (closing != "$" or
-                             (not s.startswith("$$", end) and s[end - 1] != "$"))):
+                             (not s.startswith("$$", end)
+                              and s[end - 1] != "$"
+                              and not s[end - 1].isspace()
+                              and not (end + 1 < len(s)
+                                       and s[end + 1].isdigit())))):
                     break
                 end += 1
-            if end < len(s) and end > i + len(delimiter):
-                original = s[i:end + len(closing)]
-                rendered = _math_html(html.unescape(s[i + len(delimiter):end]))
+            inner = s[i + len(delimiter):end] if end < len(s) else ""
+            if (end < len(s) and end > i + len(delimiter)
+                    and not (delimiter == "$" and _is_currency_span(inner))):
+                rendered = _math_html(html.unescape(inner))
                 # 解析失败时保留经过 HTML 转义的原始 LaTeX，不能静默删除
                 # 反斜杠或命令名，否则会把公式语义改写成误导性普通文本。
                 if rendered is None:
-                    raw = html.unescape(s[i + len(delimiter):end])
+                    raw = html.unescape(inner)
                     rendered = ('<code style="font-family:Menlo,Consolas,monospace; '
                                 'white-space:pre-wrap; overflow-wrap:anywhere;">%s</code>'
                                 % _esc_html(raw))
@@ -337,8 +372,12 @@ def _md_inline(s):
                 parts.append(protect(rendered))
                 i = end + len(closing)
                 continue
-            plain.append(s[i:])
-            break
+            # 未构成合法公式：只输出当前字符后继续扫描——货币 $ 不再
+            # 吞掉整行，后面的合法 $…$ 仍能各自成 span
+            # （KNOWN_ISSUES #23）
+            plain.append(s[i])
+            i += 1
+            continue
         plain.append(s[i])
         i += 1
     flush()

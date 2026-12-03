@@ -36,7 +36,7 @@
 
 ## 二、核心不变量清单（谁锁了什么）
 
-### 协议层（test_failure_matrix，18 条）
+### 协议层（test_failure_matrix，21 条）
 | 不变量 | 断言位置 |
 | --- | --- |
 | HTTP 5xx：静默重试恰好一次（共 2 次请求），仍失败报错 | `test_http_500_retries_then_fails` |
@@ -77,6 +77,12 @@
 | 搜索摘要含换行/内部编号 → `_format_results` 折成单行，续号与来源提取不漂移（KNOWN_ISSUES #19） | `bing_degraded` `MultiLineSnippetTests` |
 | 认真模式 serious_* 缺键时运行时兜底 == DEFAULT_CONFIG 值（显示与实际一致，KNOWN_ISSUES #20） | `serious_mode` `SeriousClientTests.test_serious_preset_fallback_matches_config_defaults` |
 | system prompt 末尾恒带「当前日期」行，相对日期/时效搜索有依据（KNOWN_ISSUES #21） | `serious_mode` `DateHintPromptTests` |
+| 数字配置键坏值（`max_tokens`/`serious_max_tokens`/`max_tool_rounds` 非数字/None）→ `_int_cfg` 回退默认值（1024/4096/10），请求照常发出，不报「网络异常」永不自愈（KNOWN_ISSUES #28） | `failure_matrix` `BadNumericConfigTests` |
+| 成对 `$` 货币（`$5 和 $10`）不被当数学吞掉美元符；判定口径与 `math_render._looks_like_math` 一致（opener/closer 邻接 + 纯数字 + closer 后接数字）（KNOWN_ISSUES #23） | `markdown_render` `CurrencyDollarTests` |
+| 行内代码 `![描述](url)` 保持字面量进 `<code>`，代码外图片照常渲染，围栏内图片占位还原不丢（KNOWN_ISSUES #24） | `markdown_render` `InlineCodeImageTests` |
+| 回答收尾 `_finish_reply`：`_history_save` 抛 OSError 被槽内捕获，进程不 abort、状态栏提示、按钮复原（KNOWN_ISSUES #25） | `stop_continue_avatar` `FinishSaveErrorTests` |
+| 流式生成中点**旧**气泡「思考过程」被 `_stream_start` 守卫拦下（提示稍后），`_render_native_history` 不得破坏续流区；当前气泡自己的展开不受限（KNOWN_ISSUES #26） | `stop_continue_avatar` `ThinkingToggleDuringStreamTests` |
+| 删除/重试/继续三条改历史路径必须先 `_drop_session_memo()` 作废前情纪要（covers 按条数计，列表一收缩即错位，被跨过消息对模型永久失联）（KNOWN_ISSUES #27） | `stop_continue_avatar` `MemoInvalidatedOnHistoryEditTests` |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

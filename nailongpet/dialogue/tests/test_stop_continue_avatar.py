@@ -315,5 +315,127 @@ class AvatarDuringStreamTests(WindowCase):
         win.close()
 
 
+class FinishSaveErrorTests(WindowCase):
+    """完成收尾时落盘失败不许炸窗口（KNOWN_ISSUES #25 回归锁）。
+
+    _finish_reply 挂在 sig_done 槽链上：PyQt5 ≥5.5 对槽内未捕获异常
+    默认 qFatal → 整个进程 abort。磁盘满/权限等 OSError 曾把桌宠当场
+    打挂（回答其实已在内存里，只是存不下）。
+    """
+
+    def test_oserror_in_history_save_keeps_window_alive(self):
+        win = self._win()
+        client = self._launch(win, pieces=("片段一",))
+        with mock.patch.object(cw, "ChatClient", FakeClient), \
+            mock.patch(
+                "nailongpet.dialogue.chat_parts.send_mixin._history_save",
+                side_effect=OSError("磁盘已满")):
+            client.sig_done.emit("片段一")   # 不许抛出来
+        self.assertEqual(win._history[-1]["content"], "片段一")
+        self.assertIn("保存聊天记录失败", win._lbl_status.text())
+        self.assertEqual(win._btn_send.text(), "发送")   # 收尾照常走完
+        win.close()
+
+
+class ThinkingToggleDuringStreamTests(WindowCase):
+    """生成中点旧气泡「思考过程」不许破坏流式区（#26 回归锁）。
+
+    _toggle_thinking 已完成分支整页重画：pending 气泡的视图消息没有
+    streaming 快照，重画后变成空泡、_stream_bubble_start/_end 游标
+    失效，下一帧 removeSelectedText 按旧坐标删文——回答花屏丢内容。
+    """
+
+    def test_completed_bubble_toggle_deferred_while_streaming(self):
+        win = self._win()
+        win._history = [{"role": "user", "content": "旧问题"},
+                        {"role": "assistant", "content": "旧回答",
+                         "steps": ["🔍 联网搜索 — 检索网页资料"]}]
+        win._render_history()
+        mid = next(m["id"] for m in win._history_view_messages
+                   if m.get("id"))
+        client = self._launch(win, question="新问题", pieces=("新片段",))
+        bubble_start = win._stream_bubble_start
+        win._toggle_thinking(mid)             # 生成中点旧气泡
+        self.assertEqual(win._stream_bubble_start, bubble_start,
+                         "流式游标被动过：整页重画破坏了续流区")
+        self.assertIn("生成", win._lbl_status.text())
+        self.assertTrue(win._stream_start is not None)
+        # 收尾链路完好：完成后新旧内容都在文档里
+        with mock.patch.object(cw, "ChatClient", FakeClient):
+            client.sig_done.emit("新片段")
+        plain = win._view.document().toPlainText()
+        self.assertIn("新片段", plain)
+        self.assertIn("旧回答", plain)
+        win.close()
+
+    def test_stream_bubble_toggle_still_works(self):
+        """点的是生成中气泡自己的思考区（think:stream）：不受守卫影响。"""
+        win = self._win()
+        self._launch(win, pieces=("半截",))
+        before = win._stream_thinking_expanded
+        win._toggle_thinking("stream")
+        self.assertEqual(win._stream_thinking_expanded, not before)
+        self.assertTrue(win._stream_start is not None)
+        win.close()
+
+
+class MemoInvalidatedOnHistoryEditTests(WindowCase):
+    """删除/替换消息必须作废前情纪要（KNOWN_ISSUES #27 回归锁）。
+
+    memo.covers 按条数计覆盖位：中段删除后 covers 错位，被跨过的
+    消息既不进模型上下文也进不了下次摘要，永久失联。
+    """
+
+    def _win_with_two_pairs(self):
+        win = self._win()
+        win._history = [
+            {"role": "user", "content": "问一"},
+            {"role": "assistant", "content": "答一"},
+            {"role": "user", "content": "问二"},
+            {"role": "assistant", "content": "答二"},
+        ]
+        win._render_history()
+        win._session["memo"] = {"text": "旧纪要", "covers": 99}
+        mids = [m["id"] for m in win._history_view_messages if m.get("id")]
+        return win, mids
+
+    def test_delete_reply_pair_clears_memo(self):
+        win, mids = self._win_with_two_pairs()
+        win._delete_reply_pair(mids[0])
+        self.assertIsNone(win._session.get("memo"))
+        self.assertEqual([m["content"] for m in win._history],
+                         ["问二", "答二"])
+        win.close()
+
+    def test_retry_failed_clears_memo(self):
+        win = self._win()
+        win._history = [{"role": "user", "content": "问"},
+                        {"role": "assistant", "content": "⚠️ 网络错误"}]
+        win._render_history()
+        mid = next(m["id"] for m in win._history_view_messages
+                   if m.get("id"))
+        win._session["memo"] = {"text": "旧纪要", "covers": 99}
+        with mock.patch.object(cw, "ChatClient", FakeClient):
+            win._retry_failed(mid)
+        self.assertIsNone(win._session.get("memo"))
+        self.assertEqual(len(win._history), 1)   # 原提问保留并重发
+        win.close()
+
+    def test_continue_terminated_clears_memo(self):
+        win = self._win()
+        win._history = [{"role": "user", "content": "问"},
+                        {"role": "assistant", "content": "半截回答",
+                         "terminated": True}]
+        win._render_history()
+        mid = next(m["id"] for m in win._history_view_messages
+                   if m.get("id"))
+        win._session["memo"] = {"text": "旧纪要", "covers": 99}
+        with mock.patch.object(cw, "ChatClient", FakeClient):
+            win._continue_terminated(mid)
+        self.assertIsNone(win._session.get("memo"))
+        self.assertIsInstance(win._client, FakeClient)   # 续写已发起
+        win.close()
+
+
 if __name__ == "__main__":
     unittest.main()

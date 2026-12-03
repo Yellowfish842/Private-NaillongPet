@@ -131,6 +131,17 @@ class SessionsMixin(object):
         except Exception:
             pass
 
+    def _drop_session_memo(self):
+        """删除/替换消息后作废前情纪要。
+
+        memo.covers 是按"条数"计的覆盖位（compaction 从 covers 之后
+        才开始拼历史）：删除会让中段/头部消息平移，covers 随之错位，
+        被错过的消息既不进模型上下文、也进不了下次摘要——永久失联
+        （KNOWN_ISSUES #27）。清空的代价只是超预算时重新摘一次。
+        """
+        if self._session is not None and self._session.get("memo"):
+            self._session["memo"] = None
+
     def _session_fingerprint(self):
         """消息内容指纹：「条数|末条内容前 80 字」。
 

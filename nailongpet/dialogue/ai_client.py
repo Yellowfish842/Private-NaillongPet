@@ -346,12 +346,14 @@ class ChatClient(QThread):
             # 认真模式预设：低随机度 + 专用回答长度（技术栈方案 4.1）
             cfg = dict(cfg)
             cfg["temperature"] = cfg.get("serious_temperature", 0.3)
-            cfg["max_tokens"] = cfg.get("serious_max_tokens", 4096)
+            # 坏值容错：serious_max_tokens 被改坏时回退 4096（与兜底
+            # 显示值一致），不能让坏值流到协议层（KNOWN_ISSUES #28）
+            cfg["max_tokens"] = _int_cfg(cfg, "serious_max_tokens", 4096, 1)
             # 兜底必须与 ai_config.DEFAULTS 及设置界面显示值一致（4096）：
             # 老版本这里是 2048，缺键时「显示 4096 实际跑 2048」，
             # 认真模式长回答会被莫名掐短（2026-12-03 审计）
             self._payload["config"] = cfg
-        max_rounds = (int(cfg.get("max_tool_rounds", 10)) if serious
+        max_rounds = (_int_cfg(cfg, "max_tool_rounds", 10, 1) if serious
                       else MAX_SEARCH_ROUNDS)
         messages = list(self._payload["messages"])
         # 联网工具开关：闲聊模式用户可关；认真模式强制开（用户手动开

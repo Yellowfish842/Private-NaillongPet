@@ -343,6 +343,7 @@ class SendStreamMixin(object):
                 _history_save(self._history)
             except OSError as exc:
                 self._set_status("保存聊天记录失败：%s" % exc)
+        self._drop_session_memo()    # 撤条目使 covers 错位（#27）
         self._session_sync()
         if partial.strip():
             self._launch_request(
@@ -527,7 +528,13 @@ class SendStreamMixin(object):
         self._sync_reply_history_indices()
         self._register_reply_message(reply_view_index)
         if self._cfg.get("remember", True):
-            _history_save(self._history)
+            # 保存必须包 try：本函数挂在 sig_done 槽链上，PyQt5 对槽内
+            # 未捕获异常默认直接 abort 整个进程（磁盘满等 OSError 会把
+            # 桌宠当场打挂）。其余保存点都有 try，这里补齐（#25）。
+            try:
+                _history_save(self._history)
+            except OSError as exc:
+                self._set_status("保存聊天记录失败：%s" % exc)
         self._session_sync()
         self._ensure_title()
         self._ensure_persona_label()
@@ -643,6 +650,7 @@ class SendStreamMixin(object):
                 _history_save(self._history)
             except OSError as exc:
                 self._set_status("保存聊天记录失败：%s" % exc)
+        self._drop_session_memo()    # 撤条目使 covers 错位（#27）
         self._session_sync()
         # 直接重发原提问的 content（纯文本或 vision 数组均可）
         content = last.get("content")

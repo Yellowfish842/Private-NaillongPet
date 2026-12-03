@@ -406,7 +406,10 @@ def _stream_round(payload, stop_event):
         "messages": payload["messages"],
         "stream": True,
         "temperature": _safe_temperature(cfg.get("temperature", 0.8)),
-        "max_tokens": int(cfg.get("max_tokens", 1024)),
+        # 与 connect/read timeout 同一容错口径：配置被手工改坏（字符串/
+        # 负数）时回退默认值，而不是 int() 抛 ValueError 让每轮请求都
+        # 报「网络异常」永不自愈（KNOWN_ISSUES #28）。
+        "max_tokens": _int_cfg(cfg, "max_tokens", 1024, 1),
     }
     # 思考模式开关（方案十质量修复，2026-11-29）：默认 "none" 关闭思考
     # ——思考内容会先流出来并把 max_tokens 吃光，导致正文（content）

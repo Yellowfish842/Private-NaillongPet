@@ -272,6 +272,52 @@ class ClientMatrixTests(unittest.TestCase):
         self.assertEqual(f(None), "")
 
 
+class BadNumericConfigTests(unittest.TestCase):
+    """KNOWN_ISSUES #28：数字配置键坏值（"Lots"、空串、None）不能让每轮
+    请求都栽在 int() 上——用户视角是「网络异常」永不自愈。必须回退默认值。"""
+
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+
+    def test_chat_body_falls_back_to_default(self):
+        with MockLLM(script=text_round("好")) as srv:
+            c = ChatClient(dict(srv.config, web_search=False,
+                                max_tokens="Lots"), [], "q")
+            out = _collect(c)
+        self.assertTrue(out["done"], out["failed"])
+        self.assertEqual(srv.requests[0]["max_tokens"], 1024)
+
+    def test_serious_bad_preset_falls_back_to_serious_default(self):
+        rounds = [tool_call_round(name="web_search",
+                                  args='{"query": "x"}'),
+                  text_round("完成。")]
+        with MockLLM(rounds=rounds) as srv:
+            with mock.patch.object(ai_client, "web_search",
+                                   return_value="结果"):
+                c = ChatClient(dict(srv.config, serious_mode=True,
+                                    serious_self_check=False,
+                                    serious_max_tokens=None), [], "q")
+                out = _collect(c)
+        self.assertTrue(out["done"], out["failed"])
+        for req in srv.requests:
+            self.assertEqual(req["max_tokens"], 4096)
+
+    def test_bad_max_tool_rounds_falls_back(self):
+        """max_tool_rounds 坏值：回退默认轮数，工具循环照常跑完不报错。"""
+        rounds = [tool_call_round(name="web_search",
+                                  args='{"query": "x"}'),
+                  text_round("完成。")]
+        with MockLLM(rounds=rounds) as srv:
+            with mock.patch.object(ai_client, "web_search",
+                                   return_value="结果"):
+                c = ChatClient(dict(srv.config, serious_mode=True,
+                                    serious_self_check=False,
+                                    max_tool_rounds="很多次"), [], "q")
+                out = _collect(c)
+        self.assertTrue(out["done"], out["failed"])
+        self.assertEqual(len(srv.requests), 2)
+
+
 class WindowE2ETests(unittest.TestCase):
     """端到端：ChatWindow.send() → 真实 ChatClient 线程 → MockLLM →
     信号驱动 UI 槽 → 气泡/步骤/状态/用时/历史全部落地。"""

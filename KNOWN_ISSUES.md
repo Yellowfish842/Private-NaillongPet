@@ -420,3 +420,106 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   .test_wrong_arity_function_gets_calc_hint_not_invalid_param` 锁 `sum(1,2)`/
   `pow(2)`/`min()`/`sqrt(1,2)` 四条均返回「无法计算」且不含「参数无效」。
   给 calculator 加新函数时，参数校验失败一律走同一句改写提示。
+
+## 23. 行内 `$` 成对货币被当数学吞掉，回答数字前丢美元符（2026-12-03 已修）
+
+- **症状**：回答里出现「I have $5 and he has $10 total」这类**同一句
+  两个货币金额**时，气泡渲染成「I have 5 and he has 10 total」——两个
+  `$` 被当成一对数学定界符，中间的「 and he has 」被塞进 <code> 斜体区，
+  美元符静默消失，语义被改写。
+- **根因**：`markdown_render._md_inline` 的单 `$` 分支只要找到第二个
+  `$` 就无条件当数学 span，没有 MathJax 管线（`math_render._looks_like_math`）
+  已有的货币歧义消解：opener 后紧跟空白、closer 前紧跟空白、closer 后
+  紧跟数字、span 内容是纯数字，任一条成立都该按货币放过。失败分支还是
+  `plain.append(s[i:]); break`，一个坏 opener 把整行剩余全按纯文本吐，
+  吞掉后面真正的公式。
+- **修法**：`_md_inline` 单 `$` 分支补齐与 `_looks_like_math` 同口径的
+  `_is_currency_span` 判定 + opener/closer 邻接检查；span 不成立时只
+  前进一个字符（`plain.append(s[i]); i += 1`），不吞整行。
+- **防复发**：`test_markdown_render.CurrencyDollarTests` 四条——成对货币
+  保留 `$`、货币后文跨段的公式照常渲染（`<sup>` 出现且 `$` 计数不丢）、
+  真数学不受影响、行尾货币不吞。改 `$` 解析口径时须与
+  `math_render._looks_like_math` 同步，两处规则必须一致。
+
+## 24. 行内代码里的图片 markdown 被渲染成图/链接（2026-12-03 已修）
+
+- **症状**：回答里用反引号展示图片语法（如「用 `![描述](https://a.com/x.png)`
+  插入图片」），本该原样显示在 <code> 里，实际却直接渲染成了 `<a>`/`<img>`，
+  教程类回答没法向用户展示语法本身。
+- **根因**：`markdown_render._ImgTokens.tokenize` 对整行做
+  `_IMG_MD_RE.sub`，先于行内代码 span 处理，完全不管图片语法是否处在
+  反引号区间内（围栏代码块有独立通道所以没暴露）。
+- **修法**：tokenize 改为按 `_CODE_SPAN_RE`（`` `+…`+ ``）分段，只对
+  span **之外**的片段做图片替换，span 内原样保留、随代码高亮走
+  `_md_inline` 的 code 分支。
+- **防复发**：`test_markdown_render.InlineCodeImageTests` 三条——行内
+  代码里的图片保持字面量、代码外的图片照常出 `<img>`、围栏代码块里的
+  图片经占位还原后仍是原始 markdown 文本。给 tokenize 加新语法识别时
+  先过 `_CODE_SPAN_RE` 分段，别整行直 substitute。
+
+## 25. `_finish_reply` 保存聊天记录未包 try，磁盘异常直接 abort 进程（2026-12-03 已修）
+
+- **症状**：U 盘拔出/磁盘满/权限变更时回答完成瞬间整个桌宠进程消失，
+  没有任何提示。
+- **根因**：`send_mixin._finish_reply`（Qt 槽）里裸调 `_history_save`；
+  PyQt5 ≥5.5 槽函数内未捕获异常走 qFatal abort——不是「报错继续」而是
+  **进程直接没了**（同文件其它保存点如 `_continue_terminated` 都包了
+  try，唯独正常完成这条主路径漏了）。
+- **修法**：`_history_save(self._history)` 包 `except OSError`，状态栏
+  提示「保存聊天记录失败：%s」，UI 流程（按钮复位、气泡定稿）不受影响。
+- **防复发**：`test_stop_continue_avatar.FinishSaveErrorTests
+  .test_oserror_in_history_save_keeps_window_alive` patch `_history_save`
+  抛 OSError，断言槽调用不抛、内容仍落历史、状态栏有提示、按钮复原。
+  在 Qt 槽里新增任何磁盘/网络 IO，一律自带 try，别让异常逃逸到槽外。
+
+## 26. 生成中点旧气泡「思考过程」整页重画，流式续写区被破坏（2026-12-03 已修）
+
+- **症状**：回答还在流式生成时点开上一条消息的「思考过程」，当前气泡
+  内容瞬间变空或只剩历史内容，后续增量写到错位处，收尾时
+  removeSelectedText 还可能删掉别的消息。
+- **根因**：`_toggle_thinking → _render_native_history` 无条件整页重画，
+  但流式中的 pending 消息在视图历史里没有 `streaming` 快照，重画即丢掉
+  续流区，且 `_stream_bubble_start/_end`（UTF-16 坐标）全部失效。同类
+  入口 `_redraw_for_images` 早就有 `self._stream_start is not None` 守卫，
+  `_toggle_thinking` 系遗漏。
+- **修法**：`_toggle_thinking` 取到消息后加守卫：流式进行中直接状态栏
+  提示「回答还在生成中，生成完成后就可以展开回看啦」并返回（不做「生成
+  中也能展开」——气泡重画时 uuid 重生成，展开状态 key 会失效，最低风险
+  是先让路）。当前正在生成的气泡自己那个 think 按钮不受影响。
+- **防复发**：`test_stop_continue_avatar.ThinkingToggleDuringStreamTests`
+  锁「生成中点旧气泡：`_stream_bubble_start` 不动 + 有提示 + 收尾文档
+  同时含旧消息与新内容」。新增任何调 `_render_native_history()` 的点击
+  入口，必须先过 `_stream_start` 守卫。
+
+## 27. 删除消息后前情纪要 covers 错位，被跨过的消息永久不进上下文（2026-12-03 已修）
+
+- **症状**：生成过前情纪要的会话里删掉一条消息（或点重试/继续），之后
+  模型「忘记」了某几条明明还显示在聊天记录里的内容，怎么追问都想不起来。
+- **根因**：compaction 的 memo 是 `{"text", "covers"}`，`covers` 按**条数**
+  记录纪要已覆盖到历史第几条。`_delete_reply_pair`/`_retry_failed`/
+  `_continue_terminated` 都会删消息，列表一收缩，`covers` 指向的位置就
+  往前错位——被跨过的那几条既不在纪要文本里、又不进发送窗口，对模型
+  来说永久消失。
+- **修法**：`sessions_mixin` 新增 `_drop_session_memo()`（置
+  `session["memo"]=None`，下次压缩重算），三条改历史的路径在
+  `_session_sync()` 前统一调用。宁可多花一次纪要生成，不能让消息失联。
+- **防复发**：`test_stop_continue_avatar.MemoInvalidatedOnHistoryEditTests`
+  三条——delete/retry/continue 后均断言 `_session["memo"] is None`。
+  今后任何再删/插历史消息的新功能，改 `_history` 结构就必须作废 memo。
+
+## 28. max_tokens/serious_max_tokens/max_tool_rounds 坏值让每轮「网络异常」永不自愈（2026-12-03 已修）
+
+- **症状**：配置 json 被手工改坏（`"max_tokens": "Lots"` 之类）后，
+  每次发消息都报「网络异常：…」，看起来像断网，重启、换网络都没用，
+  用户完全无从下手。
+- **根因**：`http._stream_round` 组 body 时 `int(cfg.get("max_tokens",
+  1024))` 直接 int()，坏值抛 ValueError；异常沿 `run()` 的全局
+  `except Exception` 被归成「网络异常：%s」——报错名不副实，且请求根本没
+  发出去。connect/read timeout 早已用 `_int_cfg` 容错（方案八），数字
+  配置键没跟上同一口径。
+- **修法**：`max_tokens`、`serious_max_tokens`（ai_client 认真预设）、
+  `max_tool_rounds` 全部改走 `_int_cfg(cfg, key, 默认, 1)`，坏值回退默认、
+  不低于下限，请求照常发出。
+- **防复发**：`test_failure_matrix.BadNumericConfigTests` 三条——闲聊
+  body 落 1024、认真预设落 4096、工具轮数坏值不炸循环。新增数字配置键
+  读取一律 `_int_cfg`，禁止裸 `int(cfg.get(...))`。
