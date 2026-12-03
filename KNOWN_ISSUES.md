@@ -403,3 +403,20 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **防复发**：`test_serious_mode.DateHintPromptTests` 两条锁（固定日期
   两模式都带、缺省=真实今天）。改 prompt 组装顺序时注意日期行恒在最后，
   后台静默请求（纪要/标题）带上它无碍。
+
+## 22. calculator 函数参数错抛 TypeError 逃出处理器，模型收到误导性提示（2026-12-03 已修）
+
+- **症状**：模型写 `sum(1,2)`、`pow(2)`、`min()`、`sqrt(1,2)` 这类函数
+  参数个数/类型不对的表达式时，气泡过程里工具返回的是「参数无效：
+  calculator 需要 expression 表达式」，而明明 expression 是给了的，模型
+  被带偏去反复补 expression 而不是改写函数调用。
+- **根因**：`_tool_calculator` 只捕获 `(ValueError, ZeroDivisionError,
+  OverflowError, SyntaxError)`；`_CALC_FUNCS[...](*operands)` 对参数不符
+  的调用抛 `TypeError`，逃逸到 `ai_client._exec_tool` 的兜底 `except`，
+  于是返回该工具的通用 `invalid_msg`。
+- **修法**：把 `TypeError` 纳入 `_tool_calculator` 的 except 元组，统一
+  给出「无法计算，请用 Python 语法改写」的可执行提示。
+- **防复发**：`test_local_tools.CalculatorToolTests
+  .test_wrong_arity_function_gets_calc_hint_not_invalid_param` 锁 `sum(1,2)`/
+  `pow(2)`/`min()`/`sqrt(1,2)` 四条均返回「无法计算」且不含「参数无效」。
+  给 calculator 加新函数时，参数校验失败一律走同一句改写提示。

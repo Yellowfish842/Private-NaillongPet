@@ -406,7 +406,11 @@ def _tool_calculator(args, config):
     expr = raw.replace("×", "*").replace("÷", "/").replace("^", "**")
     try:
         value = _calc_node(ast.parse(expr, mode="eval"))
-    except (ValueError, ZeroDivisionError, OverflowError, SyntaxError) as e:
+    except (ValueError, ZeroDivisionError, OverflowError, SyntaxError,
+            TypeError) as e:
+        # TypeError：函数参数个数/类型不对（模型常写 sum(1,2)、pow(2) 等），
+        # 归到「无法计算」给改写提示，而不是落到调用方的通用 invalid_msg
+        # （那会误报成「缺少 expression 参数」，把模型带偏）（2026-12-03）
         return ("表达式「%s」无法计算（%s）。请用 Python 语法改写"
                 "（乘方 **、开方 sqrt()、对数 log()）后重试。" % (raw, e))
     if isinstance(value, complex):

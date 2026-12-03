@@ -63,6 +63,15 @@ class CalculatorToolTests(unittest.TestCase):
             out = self.tool({"expression": expr}, {})
             self.assertIn("无法计算", out)
 
+    def test_wrong_arity_function_gets_calc_hint_not_invalid_param(self):
+        # 2026-12-03 审计：函数参数个数/类型错（TypeError）也要归到
+        # 「无法计算」的改写提示；此前 TypeError 逃到调用方兜底，模型
+        # 只会收到误导性的「参数无效：需要 expression」。
+        for expr in ("sum(1,2)", "pow(2)", "min()", "sqrt(1,2)"):
+            out = self.tool({"expression": expr}, {})
+            self.assertIn("无法计算", out)
+            self.assertNotIn("参数无效", out)
+
     def test_negative_fractional_power_is_complex(self):
         out = self.tool({"expression": "(-8) ** 0.5"}, {})
         self.assertIn("复数", out)
