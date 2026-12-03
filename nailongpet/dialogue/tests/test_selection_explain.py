@@ -64,6 +64,55 @@ class SelectionReaderTests(unittest.TestCase):
                           return_value="   \n  "):
             self.assertIsNone(selection_reader.get_selected_text())
 
+    def test_enable_ax_manual_reaches_syscall(self):
+        """给 Electron 补发 AXManualAccessibility 必须真正调到系统
+        函数（2026-12-03 实测：NSNumber.numberWithBool_ 被 pyobjc
+        自动桥成 Python bool，没有 __c_void_p__，旧写法被 try 吞掉
+        → 开关从来没发出去，豆包/DeepSeek 桌面版一直读不到）。
+        CFBoolean 指针必须用 ctypes 从 kCFBooleanTrue 取。"""
+        try:
+            import Foundation  # noqa: F401
+        except ImportError:
+            self.skipTest("跑在无 pyobjc 的解释器里，CFBoolean 桥不验")
+        calls = []
+
+        class FakeAx:
+            def AXUIElementSetAttributeValue(self, *a):
+                calls.append(a)
+                return 0
+
+        import ctypes
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation."
+                         "framework/Versions/A/CoreFoundation")
+        libs = {"ax": FakeAx(), "cf": cf}
+        with patch.object(selection_reader, "_load_ax", return_value=True):
+            selection_reader._enable_ax_manual(libs, 0x1234)
+        # 两个开关（AXManualAccessibility + AXEnhancedUserInterface）都发
+        self.assertEqual(len(calls), 2, "系统调用没发生＝布尔指针又炸了")
+
+    def test_clipboard_new_text_only_on_change(self):
+        """剪贴板兜底源：只在 changeCount 变化时交出新文本一次
+        （豆包这类不暴露选区的 App，用户 ⌘C 即被接住）。"""
+        state = {"count": -1, "text": ""}
+
+        class FakePB:
+            def changeCount(self):
+                return state["count"]
+
+            def stringForType_(self, _t):
+                return state["text"]
+
+        with patch.object(selection_reader, "_pasteboard",
+                          return_value=FakePB()):
+            selection_reader._PB_STATE["count"] = None
+            self.assertIsNone(selection_reader.clipboard_new_text())  # 首轮只记数
+            state.update(count=7, text="豆包里的新复制")
+            self.assertEqual(selection_reader.clipboard_new_text(),
+                             "豆包里的新复制")
+            self.assertIsNone(selection_reader.clipboard_new_text())  # 不重复
+            state.update(count=8, text="  ")
+            self.assertIsNone(selection_reader.clipboard_new_text())  # 空白不要
+
 
 class FakeClient(QObject):
     """ChatClient 替身：记录构造参数；start() 模拟流式吐两段。"""
@@ -150,6 +199,8 @@ class ExplainTests(unittest.TestCase):
         with patch.object(explain_mixin.selection_reader,
                           "get_selected_text", return_value=None), \
              patch.object(explain_mixin.selection_reader,
+                          "clipboard_new_text", return_value=None), \
+             patch.object(explain_mixin.selection_reader,
                           "is_trusted", return_value=True):
             self.win._explain_clicked()
         card = self.win._explain_card
@@ -162,6 +213,8 @@ class ExplainTests(unittest.TestCase):
         """没辅助功能权限：说明卡必须讲清去哪开权限（状态栏小字不算）。"""
         with patch.object(explain_mixin.selection_reader,
                           "get_selected_text", return_value=None), \
+             patch.object(explain_mixin.selection_reader,
+                          "clipboard_new_text", return_value=None), \
              patch.object(explain_mixin.selection_reader,
                           "is_trusted", return_value=False):
             self.win._explain_clicked()
@@ -208,6 +261,22 @@ class ExplainTests(unittest.TestCase):
         got = card.frameGeometry().center()
         self.assertLessEqual(max(abs(got.x() - want.x()),
                                  abs(got.y() - want.y())), 30)
+
+    def test_sampler_falls_back_to_clipboard(self):
+        """豆包这类不暴露选区的 App：AX 读不到时，⌘C 的新剪贴板
+        被采样器当「准选区」接住（2026-12-03 用户实测豆包读不到）。"""
+        sampler = self.win._explain_sampler
+        with patch.object(explain_mixin.selection_reader, "get_selected_text",
+                          return_value=None), \
+             patch.object(explain_mixin.selection_reader, "clipboard_new_text",
+                          return_value="豆包里复制的句子"):
+            self.assertEqual(sampler._poll_once(), "豆包里复制的句子")
+            # 同一句再来一轮：去重，不重复触发
+            with patch.object(explain_mixin.selection_reader,
+                              "clipboard_new_text",
+                              return_value="豆包里复制的句子"):
+                sampler._last = "豆包里复制的句子"
+                self.assertIsNone(sampler._poll_once())
 
     def test_close_window_shuts_down_explain_thread(self):
         """关窗时讲解线程与 ChatClient 都被收干净（closeEvent 链）。"""

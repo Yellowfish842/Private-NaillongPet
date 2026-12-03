@@ -77,12 +77,10 @@ class SelectionSampler(QObject):
     def _loop(self):
         while not self._stop.is_set():
             try:
-                text = selection_reader.get_selected_text() or ""
+                text = self._poll_once()
             except Exception:
-                text = ""               # reader 契约上不抛，再兜一层
-            text = text.strip()
-            if text and text != self._last:
-                self._last = text
+                text = None            # 采样永不因异常中断
+            if text:
                 try:
                     self.sig_selection.emit(text)
                 except RuntimeError:
@@ -90,6 +88,24 @@ class SelectionSampler(QObject):
                     # 采样器安静退场，不让异常炸掉守护线程
                     return
             self._stop.wait(POLL_INTERVAL_S)
+
+    def _poll_once(self):
+        """一轮采样：优先鼠标选区，读不到时接住 ⌘C 的新剪贴板。
+
+        剪贴板兜底专治豆包这类不暴露选区的 Electron 应用——实测它
+        连补发无障碍开关都拒绝（-25205），用户选中后 ⌘C 一下即可。
+        """
+        try:
+            text = selection_reader.get_selected_text() or ""
+        except Exception:
+            text = ""
+        if not text.strip():
+            text = selection_reader.clipboard_new_text() or ""
+        text = text.strip()
+        if text and text != self._last:
+            self._last = text
+            return text
+        return None
 
 
 class ExplanationCard(QWidget):
@@ -209,8 +225,9 @@ class ExplainMixin:
     # ---- 触发讲解 ----------------------------------------------------
     def _explain_clicked(self):
         text = self._explain_last
-        if not text:                 # 缓存空：现场补读一次
-            text = selection_reader.get_selected_text() or ""
+        if not text:                 # 缓存空：现场补读一次选区，再兜剪贴板
+            text = (selection_reader.get_selected_text()
+                    or selection_reader.clipboard_new_text() or "")
         text = text.strip()
         if not text:
             # 只写状态栏太小字（用户反馈「点了没反应」）——直接弹
@@ -234,8 +251,9 @@ class ExplainMixin:
                     "还没读到你选中的文字",
                     "用法：<b>在其他应用里用鼠标选中一段文字</b>，"
                     "然后回到这里点「讲解划词」。"
-                    "<br><br>奶龙每半秒悄悄记一次最近的选区，选中后"
-                    "不用复制、也不用马上回来。")
+                    "<br><br>个别应用（豆包等部分 Electron 软件）不"
+                    "对外报告选区——<b>选中后按 ⌘C</b> 复制一下，"
+                    "奶龙会直接把复制内容接住。")
                 self._set_status("没读到选区，见弹出说明")
             return
         if len(text) > MAX_SELECTION_CHARS:

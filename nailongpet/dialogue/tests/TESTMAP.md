@@ -93,6 +93,7 @@
 | BrainDialog 构造期数值配置回填全部容错：`max_tokens` 坏值不得让设置页打不开/构造崩（KNOWN_ISSUES #33，与 #28 同族显示侧） | `persona_models_dnd` `PersonaSwitchTests.test_bad_max_tokens_config_does_not_break_dialog` |
 | PDF 扫描页走系统 Vision OCR 补正文（稀疏文本页+内嵌大图），OCR 助手任何失败返回 None 不抛；pypdf 逐页独立 try 坏页不连坐；兜底正则线性匹配+BT 门（旧写法灾难性回溯卡死 Qt 槽）；CID hex 无 pypdf 时如实提示（KNOWN_ISSUES #34） | `attachments_sessions` `FileExtractTests.test_pdf_one_bad_page_keeps_other_pages` `test_pdf_scanned_page_ocr_merged` `test_fallback_skips_image_streams_fast` 等 5 锁 |
 | 划词讲解：selection_reader 探针失败/后端炸/全空白一律 None 不抛（采样线程每 0.6s 调）；选区缓存空白不覆盖、单字符不覆盖；点「讲解划词」→ 浮动卡片 + ChatClient 以独立 history=[] 和讲解 prompt 启动；无选区不弹卡片只写状态栏；连点先 cancel 前一个 client；采样器是 **daemon threading.Thread 不是 QThread**（测试不关窗是常态，QThread 退出时未停会崩在解释器收尾）且随 closeEvent 收干净；卡片**屏幕居中**弹出而非跟鼠标（用户指定「像对话页面一样」，跟鼠标会挂出屏外） | `selection_explain`（全文件 12 锁，含 `test_card_centers_on_screen_not_mouse`） |
+| 划词讲解·Electron/剪贴板（2026-12-03 豆包&DeepSeek Harness 实测）：CFBoolean 参数**必须 ctypes in_dll(kCFBooleanTrue)**——NSNumber.numberWithBool_ 被 pyobjc 桥成 Python bool，没有 __c_void_p__，旧写法被 try 吞掉等于开关从未发出；Chromium AX 树静置会拆，focused 读不到时**每轮补发**开关（AXManualAccessibility+AXEnhancedUserInterface）且本轮直接放弃（生效有亚秒延迟）；豆包两开关全拒（-25205）→ 剪贴板 changeCount 作「准选区」兜底源（只在变化时交一次，空白丢弃） | `selection_explain` `test_enable_ax_manual_reaches_syscall`（无 pyobjc 解释器自动 skip）`test_clipboard_new_text_only_on_change` `test_sampler_falls_back_to_clipboard` |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

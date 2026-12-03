@@ -28,8 +28,6 @@ _ERR_API_DISABLED = -25211      # 没拿到辅助功能权限
 _STATE = {"probed": False, "ok": False, "libs": None}
 # pid -> 解禁时刻（连续无应答的应用临时拉黑）
 _SKIP = {}
-# 已补发过 AXManualAccessibility 的 Electron 系 pid
-_AXMANUAL_DONE = set()
 _MSG_TIMEOUT_S = 0.25
 _SKIP_SECONDS = 30.0
 
@@ -147,14 +145,24 @@ def _frontmost_pid(libs):
 
 
 def _enable_ax_manual(libs, app_elem):
-    """给 Electron 系应用补发无障碍树开关（一次性、best-effort）。"""
+    """给 Electron/Chromium 系应用补发无障碍树开关（一次性、best-effort）。
+
+    两个开关都发：AXManualAccessibility（Chromium 手动开关）与
+    AXEnhancedUserInterface（VoiceOver 用的老开关），认哪个算哪个。
+    ⚠️ 布尔值指针必须用 ctypes 从 CoreFoundation 取 kCFBooleanTrue：
+    NSNumber.numberWithBool_() 会被 pyobjc 自动桥成 Python bool，
+    没有 __c_void_p__，旧写法在 try 里静默失败 → 开关从未生效
+    （豆包/DeepSeek Harness 实测踩坑，2026-12-03）。
+    生效有数秒延迟，本轮不重试——下一轮采样自然读到。
+    """
     from ctypes import c_void_p
     try:
-        import Foundation
-        val = Foundation.NSNumber.numberWithBool_(True).__c_void_p__()
-        libs["ax"].AXUIElementSetAttributeValue(
-            c_void_p(app_elem), c_void_p(_cfstr(libs, "AXManualAccessibility").value),
-            c_void_p(val.value))
+        cf = libs["cf"]
+        k_true = c_void_p.in_dll(cf, "kCFBooleanTrue")
+        for attr in ("AXManualAccessibility", "AXEnhancedUserInterface"):
+            libs["ax"].AXUIElementSetAttributeValue(
+                c_void_p(app_elem), c_void_p(_cfstr(libs, attr).value),
+                k_true)
     except Exception:
         pass
 
@@ -180,13 +188,12 @@ def _read_frontmost_selected():
         _SKIP[pid] = now + _SKIP_SECONDS
         return None
     if err != _ERR_SUCCESS or not elem:
-        # Electron 系常见：默认不建无障碍树。补发开关后重试一次。
-        if pid not in _AXMANUAL_DONE:
-            _AXMANUAL_DONE.add(pid)
-            _enable_ax_manual(libs, app_elem)
-            err, elem = _copy_attr(libs, app_elem, "AXFocusedUIElement")
-        if err != _ERR_SUCCESS or not elem:
-            return None
+        # Electron/Chromium 系默认不建无障碍树，而且树在 AT 客户端
+        # 静置几十秒后**还会拆掉**（2026-12-03 实测 DeepSeek Harness
+        # 补发一次 20 分钟后又回 -25212）→ 读不到就每轮补发，让采样
+        # 把树保持唤醒；生效有亚秒级延迟，本轮放弃、下轮自然读到。
+        _enable_ax_manual(libs, app_elem)
+        return None
     try:
         err2, txt = _copy_attr(libs, elem, "AXSelectedText")
         if err2 != _ERR_SUCCESS:
@@ -215,3 +222,41 @@ def get_selected_text():
         return None
     text = text.strip()
     return text or None
+
+
+# ---------------------------------------------------------------------------
+# 剪贴板兜底源：豆包这类 Electron 应用既不暴露 AXSelectedText、也拒绝
+# 补发无障碍开关（实测 -25205），AX 路彻底没救。这类场景用户的肌肉
+# 记忆本来就是 ⌘C——剪贴板变化即当作「准选区」接住。changeCount 是一
+# 次整数比较，轮询成本近似为零。
+# ---------------------------------------------------------------------------
+
+_PB_STATE = {"count": None}
+
+
+def _pasteboard():
+    try:
+        from AppKit import NSPasteboard
+        return NSPasteboard.generalPasteboard()
+    except Exception:
+        return None
+
+
+def clipboard_new_text():
+    """剪贴板相对上次轮询有新文本时返回它（每轮变化只交一次）。"""
+    try:
+        pb = _pasteboard()
+        if pb is None:
+            return None
+        count = int(pb.changeCount())
+        prev = _PB_STATE["count"]
+        _PB_STATE["count"] = count
+        if prev == count:
+            return None
+        raw = pb.stringForType_("public.utf8-plain-text")
+        if not raw:
+            return None
+        text = str(raw).strip()
+        return text or None
+    except Exception:
+        return None
