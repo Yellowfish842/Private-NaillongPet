@@ -144,13 +144,31 @@ class ExplainTests(unittest.TestCase):
         self.assertEqual(card.text(), "解释第一段。第二段。")
 
     def test_click_without_selection_shows_hint(self):
-        """无缓存且直读也空：不弹卡片，状态栏用人话解释怎么办。"""
+        """无缓存且直读也空：不发起请求，弹「怎么用」说明卡（小字
+        状态栏提示用户看不见——2026-12-03 反馈「点了没反应」）。"""
         self.win._on_sampled_selection("")
         with patch.object(explain_mixin.selection_reader,
-                          "get_selected_text", return_value=None):
+                          "get_selected_text", return_value=None), \
+             patch.object(explain_mixin.selection_reader,
+                          "is_trusted", return_value=True):
             self.win._explain_clicked()
-        self.assertIsNone(self.win._explain_card)
-        self.assertIn("选", self.win._lbl_status.text())
+        card = self.win._explain_card
+        self.assertIsNotNone(card)
+        self.assertTrue(card.isVisible())
+        self.assertIn("选中", card.text())
+        self.assertEqual(FakeClient.last, None)
+
+    def test_click_without_permission_card_explains_how(self):
+        """没辅助功能权限：说明卡必须讲清去哪开权限（状态栏小字不算）。"""
+        with patch.object(explain_mixin.selection_reader,
+                          "get_selected_text", return_value=None), \
+             patch.object(explain_mixin.selection_reader,
+                          "is_trusted", return_value=False):
+            self.win._explain_clicked()
+        card = self.win._explain_card
+        self.assertIsNotNone(card)
+        self.assertIn("辅助功能", card.text())
+        self.assertIn("Privacy_Accessibility", card.text())
         self.assertEqual(FakeClient.last, None)
 
     def test_click_uses_live_reader_when_cache_empty(self):

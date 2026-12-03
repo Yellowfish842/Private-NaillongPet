@@ -12,6 +12,7 @@
 奶龙自己——所以选区由 SelectionSampler 在后台常态采样缓存，按钮
 只取缓存（缓存空时再现场补读一次，覆盖「刚选好就来点」的场景）。
 """
+import logging
 import threading
 
 from PyQt5.QtCore import QObject, QPoint, QSize, Qt, pyqtSignal
@@ -97,7 +98,7 @@ class ExplanationCard(QWidget):
     WIDTH = 380
     HEIGHT = 300
 
-    def __init__(self, source_text, parent=None):
+    def __init__(self, source_text, parent=None, title="🔍 奶龙讲解"):
         super().__init__(parent,
                          Qt.Tool | Qt.FramelessWindowHint
                          | Qt.WindowStaysOnTopHint)
@@ -113,7 +114,7 @@ class ExplanationCard(QWidget):
         head = QWidget()
         head_lay = QHBoxLayout(head)
         head_lay.setContentsMargins(0, 0, 0, 0)
-        title = QLabel("🔍 奶龙讲解")
+        title = QLabel(title)
         title.setStyleSheet("font-size:13px; font-weight:700;"
                             "color:#8a6d1f; background:transparent;")
         head_lay.addWidget(title)
@@ -145,6 +146,11 @@ class ExplanationCard(QWidget):
     # ---- 流式接口（与 ChatClient 信号对接） --------------------------
     def text(self):
         return self._text
+
+    def set_html(self, html):
+        """说明卡（无选区/没权限）用：直接整段 HTML 上屏。"""
+        self._text = html
+        self._body.setHtml(html)
 
     def append(self, piece):
         self._text += piece
@@ -207,17 +213,46 @@ class ExplainMixin:
             text = selection_reader.get_selected_text() or ""
         text = text.strip()
         if not text:
+            # 只写状态栏太小字（用户反馈「点了没反应」）——直接弹
+            # 一张说明卡，把原因和下一步写清楚
             if not selection_reader.is_trusted():
-                self._set_status(
-                    "还没拿到辅助功能权限：系统设置 → 隐私与安全性 → "
-                    "辅助功能 里勾选奶龙后，我才能读到你选中的文字")
+                logging.getLogger(__name__).info(
+                    "explain: 无辅助功能权限，读不到选区")
+                self._explain_hint(
+                    "还差一步系统授权",
+                    "我需要「辅助功能」权限才能读到你选中的文字。<br><br>"
+                    "打开 <b>系统设置 → 隐私与安全性 → 辅助功能</b>，"
+                    "把运行奶龙的程序（终端 / Python）开关打开，"
+                    "然后重启奶龙。<br><br>"
+                    '<a href="x-apple.systempreferences:com.apple.'
+                    'preference.security?Privacy_Accessibility">'
+                    '点这里打开系统设置</a>')
+                self._set_status("需要辅助功能权限，见弹出说明")
             else:
-                self._set_status("没读到你选中的文字：先在别的软件里"
-                                 "选中一段字，再回来点我")
+                logging.getLogger(__name__).info("explain: 当前无选区")
+                self._explain_hint(
+                    "还没读到你选中的文字",
+                    "用法：<b>在其他应用里用鼠标选中一段文字</b>，"
+                    "然后回到这里点「讲解划词」。"
+                    "<br><br>奶龙每半秒悄悄记一次最近的选区，选中后"
+                    "不用复制、也不用马上回来。")
+                self._set_status("没读到选区，见弹出说明")
             return
         if len(text) > MAX_SELECTION_CHARS:
             text = text[:MAX_SELECTION_CHARS] + "…（选区过长已截断）"
         self._explain_start(text)
+
+    def _explain_hint(self, title, body_html):
+        """弹说明卡（复用讲解卡，不启动任何请求）。"""
+        if self._explain_card is not None:
+            self._explain_card.close()
+        pos = QCursor.pos()
+        card = ExplanationCard("", parent=self,
+                               title="🔍 讲解划词 · " + title)
+        card.move(QPoint(pos.x() + 16, pos.y() + 20))
+        card.set_html(body_html)
+        card.show()
+        self._explain_card = card
 
     def _explain_start(self, text):
         # 上一个讲解请求先停干净（连点不叠线程、不叠卡片）
