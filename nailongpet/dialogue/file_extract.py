@@ -91,6 +91,8 @@ def _extract_ipynb(path):
         data = __import__("json").loads(_read_text_file(path))
     except ValueError:
         return None, "无法解析的 ipynb"
+    if not isinstance(data, dict):     # 合法 JSON 但不是笔记本结构
+        return None, "无法解析的 ipynb"
     parts = []
     for cell in data.get("cells", []):
         src = "".join(cell.get("source", []))
@@ -102,7 +104,9 @@ def _extract_ipynb(path):
                     parts.append("输出：\n" + "".join(text))
         elif src:
             parts.append(src)
-    return "\n\n".join(parts), ""
+    # 必须过 _clip：笔记本 output 动辄几百 KB，不截断会撑爆上下文
+    # （KNOWN_ISSUES #30，2026-12-03 审计）
+    return _clip("\n\n".join(parts), "")
 
 
 def _xml_text(xml):
@@ -282,7 +286,20 @@ def _extract_textutil(path):
 
 
 def extract_text(path):
-    """提取文件文本。返回 (text|None, note)。"""
+    """提取文件文本。返回 (text|None, note)。
+
+    契约：任何失败都走 (None, 人话说明)，绝不抛异常——本函数在
+    send() 的 Qt 槽里被调用，异常逃逸会 qFatal abort 整个进程
+    （KNOWN_ISSUES #29：拖入后发送前文件被删除/移动，read_bytes
+    抛 OSError 直接带走桌宠）。
+    """
+    try:
+        return _extract_text(path)
+    except OSError as exc:
+        return None, "文件读取失败：%s" % (exc.strerror or exc)
+
+
+def _extract_text(path):
     p = Path(path)
     ext = p.suffix.lower()
     if ext in TEXT_EXTS:

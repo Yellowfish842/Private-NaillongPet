@@ -83,6 +83,8 @@
 | 回答收尾 `_finish_reply`：`_history_save` 抛 OSError 被槽内捕获，进程不 abort、状态栏提示、按钮复原（KNOWN_ISSUES #25） | `stop_continue_avatar` `FinishSaveErrorTests` |
 | 流式生成中点**旧**气泡「思考过程」被 `_stream_start` 守卫拦下（提示稍后），`_render_native_history` 不得破坏续流区；当前气泡自己的展开不受限（KNOWN_ISSUES #26） | `stop_continue_avatar` `ThinkingToggleDuringStreamTests` |
 | 删除/重试/继续三条改历史路径必须先 `_drop_session_memo()` 作废前情纪要（covers 按条数计，列表一收缩即错位，被跨过消息对模型永久失联）（KNOWN_ISSUES #27） | `stop_continue_avatar` `MemoInvalidatedOnHistoryEditTests` |
+| `extract_text` 契约「任何失败返回 (None, 人话说明) 绝不抛」——文件拖入后被删/移走不得带走 send() 槽（KNOWN_ISSUES #29） | `attachments_sessions` `FileExtractTests.test_missing_file_returns_note_not_raise` |
+| 所有文件提取器出口恒过 `_clip(MAX_FILE_CHARS)`，.ipynb 大输出不得整本灌上下文（KNOWN_ISSUES #30） | `attachments_sessions` `FileExtractTests.test_ipynb_long_output_is_clipped` |
 
 ### 流式渲染与滚动（test_stream_scroll，10 条 / markdown_render 1 条）
 

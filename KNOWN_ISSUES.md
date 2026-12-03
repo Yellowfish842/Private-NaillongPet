@@ -523,3 +523,32 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **防复发**：`test_failure_matrix.BadNumericConfigTests` 三条——闲聊
   body 落 1024、认真预设落 4096、工具轮数坏值不炸循环。新增数字配置键
   读取一律 `_int_cfg`，禁止裸 `int(cfg.get(...))`。
+
+## 29. 附件文件在拖入后被删除/移走，extract_text 抛 OSError 带走整个进程（2026-12-03 已修）
+
+- **症状**：把文件拖进聊天窗后、点发送前，文件被删/改名/移走（网盘
+  同步占位、清理软件动过都可能），点「发送」整个桌宠直接消失，连报错
+  气泡都没有。
+- **根因**：`send()`（Qt 槽）里 `extract_text(p)` 对文本类/.ipynb/PDF
+  兜底路径直调 `read_bytes`，OSError 一路逃出槽函数——PyQt5 ≥5.5 槽内
+  未捕获异常 = qFatal abort（同 #25 的机制，这次在文件提取侧）。
+- **修法**：`extract_text` 定死契约「任何失败返回 (None, 人话说明)」：
+  外层包 `except OSError` 返回「文件读取失败：…」，消息照发、附件走
+  failed 列表提示；顺带堵 `.ipynb` 顶层是 list/数字时 `data.get` 的
+  AttributeError。
+- **防复发**：`test_attachments_sessions.FileExtractTests
+  .test_missing_file_returns_note_not_raise` 对 txt/md/pdf/ipynb 四种
+  后缀逐一断言不抛且 note 含「读取失败」。在 Qt 槽里新增文件 IO 一律
+  自带 try（项目铁律，见 #25）。
+
+## 30. .ipynb 提取不截断，大输出笔记本整本灌进上下文（2026-12-03 已修）
+
+- **症状**：附件拖入带大量输出的 notebook（几百 KB 很常见），模型回答
+  变慢、其它历史被挤掉，token 用量暴涨。
+- **根因**：其它提取路径出口都过 `_clip`（MAX_FILE_CHARS=24000），唯独
+  `_extract_ipynb` 直接 `return "\n\n".join(parts), ""` 漏了。
+- **修法**：出口改 `return _clip(...)`，与其它格式同口径。
+- **防复发**：`test_attachments_sessions.FileExtractTests
+  .test_ipynb_long_output_is_clipped` 造 70KB 输出断言截到
+  MAX_FILE_CHARS 且 note 含「截断」。新增文件类型提取器时出口必须
+  过 `_clip`。

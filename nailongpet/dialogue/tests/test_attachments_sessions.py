@@ -135,6 +135,35 @@ class FileExtractTests(unittest.TestCase):
         self.assertEqual(meta["icon"], "📄")
         self.assertIn("KB", meta["size"])
 
+    def test_missing_file_returns_note_not_raise(self):
+        """KNOWN_ISSUES #29：拖入后发送前文件被删/移走，extract_text
+        必须走 (None, 说明)——它在 send() 的 Qt 槽里被调用，异常逃逸会
+        qFatal abort 整个桌宠进程。"""
+        for name in ("ghost.txt", "ghost.md", "ghost.pdf", "ghost.ipynb"):
+            text, note = extract_text(self.tmp / name)
+            self.assertIsNone(text, name)
+            self.assertIn("读取失败", note, name)
+
+    def test_ipynb_top_level_list_is_unparsable(self):
+        """合法 JSON 但顶层不是 dict：不能 AttributeError 逃出。"""
+        p = self.tmp / "list.ipynb"
+        p.write_text("[1, 2, 3]", encoding="utf-8")
+        text, note = extract_text(p)
+        self.assertIsNone(text)
+        self.assertIn("无法解析", note)
+
+    def test_ipynb_long_output_is_clipped(self):
+        """KNOWN_ISSUES #30：笔记本 output 很大时必须截到 MAX_FILE_CHARS，
+        否则整本几百 KB 灌进上下文。"""
+        from nailongpet.dialogue import file_extract as fe
+        cell = {"cell_type": "code", "source": ["x" * 1000] * 40,
+                "outputs": [{"text": ["o" * 100] * 300}]}
+        p = self.tmp / "big.ipynb"
+        p.write_text(json.dumps({"cells": [cell]}), encoding="utf-8")
+        text, note = extract_text(p)
+        self.assertEqual(len(text), fe.MAX_FILE_CHARS)
+        self.assertIn("截断", note)
+
 
 class AttachmentFlowTests(unittest.TestCase):
     """附件分流、气泡携带 files、历史重绘、落盘剥离。"""
