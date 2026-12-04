@@ -19,7 +19,7 @@ from __future__ import annotations
 
 __version__ = "1.1.0"
 
-from . import aiimport, ics, seed, sources, textract, weeks   # noqa: E402,F401
+from . import seed, weeks   # noqa: E402,F401
 from .model import (                                 # noqa: E402,F401
     COLOR_PALETTE,
     DEFAULT_PERIODS,
@@ -42,7 +42,6 @@ __all__ = [
     "Term",
     "TimetableService",
     "__version__",
-    "aiimport",
     "attach",
     "briefing",
     "ics",

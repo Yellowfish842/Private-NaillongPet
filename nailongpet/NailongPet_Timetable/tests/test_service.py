@@ -1,7 +1,7 @@
-"""服务层测试：演示数据、增删改、三个导入口、导出、给桌宠的一句话。
+"""服务层测试：演示数据、增删改、导出、给桌宠的一句话。
 
-全部在临时目录里跑，**不会碰仓库里的 data/，也不会读用户主目录**：
-接口探测的搜索目录用 ``NAILONGPET_TIMETABLE_ROOTS`` 限死。
+课表是纯手动维护的，所以这里没有导入相关的用例。
+全部在临时目录里跑，**不会碰仓库里的 data/，也不会读用户主目录**。
 """
 from __future__ import annotations
 
@@ -18,47 +18,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from timetable import weeks as wk                 # noqa: E402
+from timetable.model import Term                  # noqa: E402
 from timetable.service import TimetableService    # noqa: E402
-
-ICS_TEXT = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-UID:c1
-SUMMARY:高等数学
-LOCATION:A201
-DTSTART:20260907T080000
-DTEND:20260907T094000
-RRULE:FREQ=WEEKLY;COUNT=3;BYDAY=MO
-END:VEVENT
-BEGIN:VEVENT
-UID:c2
-SUMMARY:数据结构
-LOCATION:实验楼302
-DTSTART:20260909T140000
-DTEND:20260909T154000
-RRULE:FREQ=WEEKLY;COUNT=3;BYDAY=WE
-END:VEVENT
-BEGIN:VEVENT
-UID:x1
-SUMMARY:国庆假期
-DTSTART;VALUE=DATE:20261001
-END:VEVENT
-END:VCALENDAR
-"""
-
-JSON_SAMPLE = {
-    "term": {"name": "2026 秋", "start": "2026-09-07", "weeks": 18},
-    "courses": [
-        {"name": "大学英语", "code": "ENG101", "teacher": "陈静", "color": "薄荷", "credit": 3},
-        {"name": "体育", "teacher": "孙强", "color": "苔绿"},
-    ],
-    "sessions": [
-        {"course": "大学英语", "weekday": "周一", "start": "08:00", "end": "09:40",
-         "weeks": "1-16", "location": "C302"},
-        {"course": "体育", "weekday": 3, "start_period": 5, "end_period": 6,
-         "weeks": [1, 2, 3, 4, 5], "location": "体育馆"},
-    ],
-}
 
 
 class ServiceTestCase(unittest.TestCase):
@@ -189,75 +150,12 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(any("settings.json" in w for w in board.warnings))
         self.assertEqual(len(board.periods), 12)
 
-    def test_import_json(self):
-        path = self.root / "timetable.json"
-        path.write_text(json.dumps(JSON_SAMPLE, ensure_ascii=False), encoding="utf-8")
-        result = self.service.import_json(path)
-        self.assertTrue(result.ok, result.message)
-        self.assertEqual((result.courses, result.sessions), (2, 2))
 
-        board = self.service.board(refresh=True)
-        self.assertEqual(len(board.courses), 2)
-        english = [s for s in board.sessions if board.course_name(s) == "大学英语"][0]
-        self.assertEqual(english.weekday, 1)
-        self.assertEqual((english.start_period, english.end_period), (1, 2))
-        self.assertEqual(english.location, "C302")
-        self.assertEqual(board.term.start, date(2026, 9, 7))
-        sports = [s for s in board.sessions if board.course_name(s) == "体育"][0]
-        self.assertEqual(sports.weekday, 3)
-        self.assertEqual((sports.start_period, sports.end_period), (5, 6))
-        self.assertEqual(board.week_set(sports), {1, 2, 3, 4, 5})
-        self.assertEqual(board.source, "json")
-        self.assertEqual(board.source_label, "JSON 课表")
 
-    def test_import_json_keeps_course_ids(self):
-        path = self.root / "timetable.json"
-        path.write_text(json.dumps(JSON_SAMPLE, ensure_ascii=False), encoding="utf-8")
-        self.service.import_json(path)
-        board = self.service.board(refresh=True)
-        self.assertTrue(all(board.course_of(s) is not None for s in board.sessions))
-        self.assertEqual({s.course_id for s in board.sessions},
-                         {c.id for c in board.courses})
 
-    def test_import_json_garbage(self):
-        path = self.root / "bad.json"
-        path.write_text("[]", encoding="utf-8")
-        result = self.service.import_json(path)
-        self.assertFalse(result.ok)
-        self.assertIn("对象", result.message)
 
-        self.assertFalse(self.service.import_json(self.root / "missing.json").ok)
 
-    def test_import_ics(self):
-        path = self.root / "课表.ics"
-        path.write_text(ICS_TEXT, encoding="utf-8")
-        result = self.service.import_ics(path)
-        self.assertTrue(result.ok, result.message)
-        self.assertEqual(result.sessions, 2)
-        self.assertTrue(any("全天" in w for w in result.warnings))
-
-        board = self.service.board(refresh=True)
-        names = sorted(c.name for c in board.courses)
-        self.assertEqual(names, ["数据结构", "高等数学"])
-        math = [s for s in board.sessions if board.course_name(s) == "高等数学"][0]
-        self.assertEqual(math.weekday, 1)
-        self.assertEqual((math.start_period, math.end_period), (1, 2))
-        self.assertEqual(math.location, "A201")
-        self.assertEqual(board.week_set(math), {1, 2, 3})
-        self.assertEqual(board.term.start, date(2026, 9, 7))
-
-    def test_import_ics_without_matching_periods(self):
-        path = self.root / "weird.ics"
-        path.write_text(
-            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nSUMMARY:午休课\n"
-            "DTSTART:20260907T123000\nDTEND:20260907T131500\nEND:VEVENT\nEND:VCALENDAR\n",
-            encoding="utf-8",
-        )
-        result = self.service.import_ics(path)
-        self.assertFalse(result.ok)
-        self.assertIn("作息", result.message)
-
-    def test_export_and_reimport(self):
+    def test_export_writes_payload(self):
         self.service.board()          # 先让面板/服务有一张表可导
         path = self.data / "export.json"
         target = self.service.export_json(path)
@@ -268,31 +166,14 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(payload["term"]["weeks"], 18)
         self.assertTrue(all("course" in row for row in payload["sessions"]))
 
-        before = self.service.board(refresh=True)
-        self.service.add_course(name="临时课程")
-        result = self.service.import_json(path)
-        self.assertTrue(result.ok)
-        after = self.service.board(refresh=True)
-        self.assertEqual(len(after.courses), len(before.courses))
-        self.assertEqual(len(after.sessions), len(before.sessions))
-        self.assertFalse(any(c.name == "临时课程" for c in after.courses))
-
-    def test_backup_written_before_import(self):
-        self.service.board()          # 演示数据先落库，才有东西可备份
-        backup_dir = self.data / "backup"
-        self.service.import_ics(self._write_ics())
-        files = list(backup_dir.glob("backup-*.json"))
-        self.assertTrue(files, "导入前应该备份")
-        payload = json.loads(files[0].read_text(encoding="utf-8"))
-        self.assertEqual(len(payload["sessions"]), 17)
-
-    def test_seed_after_import(self):
-        self.service.import_ics(self._write_ics())
-        self.assertEqual(len(self.service.board(refresh=True).sessions), 2)
-        self.service.seed_demo()
+    def test_manual_clear_then_demo_reseeds(self):
+        """手动删空之后，允许演示数据的服务会重新铺一份并给出提示。"""
+        self.service.board()
+        for session in list(self.service.store.sessions()):
+            self.service.delete_session(session.id)
         board = self.service.board(refresh=True)
         self.assertEqual(len(board.sessions), 17)
-        self.assertEqual(board.source, "demo")
+        self.assertTrue(any("演示数据" in w for w in board.warnings))
 
     def test_no_demo_keeps_empty(self):
         service = TimetableService(data_dir=self.data, package_dir=self.package, allow_demo=False)
@@ -301,49 +182,20 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(any("空的" in w for w in board.warnings))
         self.assertEqual(board.empty_reason(), "还没有任何课节")
 
-    def test_detect_lists_all_sources(self):
-        statuses = self.service.detect()
-        keys = [status.key for status in statuses]
-        self.assertEqual(keys, ["json", "ics", "local", "canvas", "demo"])
-        self.assertTrue(next(s for s in statuses if s.key == "demo").available)
-        self.assertFalse(next(s for s in statuses if s.key == "canvas").available)
-
-    def test_auto_picks_json_file_when_present(self):
-        (self.data / "timetable.json").write_text(
-            json.dumps(JSON_SAMPLE, ensure_ascii=False), encoding="utf-8"
-        )
-        board = self.service.board(prefer="auto", refresh=True)
-        self.assertEqual(board.source, "json")
-        self.assertEqual(len(board.sessions), 2)
-
-    def test_auto_prefers_local_after_import(self):
-        self.service.import_ics(self._write_ics())
-        board = self.service.board(prefer="auto", refresh=True)
-        self.assertEqual(len(board.sessions), 2)
-        self.assertIn(board.source_label, ("iCalendar 文件", "本地数据库"))
-
     def test_week_overview(self):
         self.service.board()
         overview = self.service.week_overview(1)
         self.assertEqual(overview["week"], 1)
         self.assertIn("label", overview)
 
-    def test_payload_roundtrip_is_stable(self):
+    def test_payload_is_stable(self):
         self.service.board()
         first = self.service.payload()
-        path = self.root / "cycle.json"
-        path.write_text(json.dumps(first, ensure_ascii=False), encoding="utf-8")
-        self.service.import_json(path)
         second = self.service.payload()
         self.assertEqual(first["courses"], second["courses"])
         self.assertEqual(len(first["sessions"]), len(second["sessions"]))
         self.assertEqual(first["term"]["weeks"], second["term"]["weeks"])
 
-    # ------------------------------------------------------------------
-    def _write_ics(self) -> Path:
-        path = self.root / "course.ics"
-        path.write_text(ICS_TEXT, encoding="utf-8")
-        return path
 
 
 class DemoBoardTest(unittest.TestCase):

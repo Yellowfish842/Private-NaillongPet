@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import threading
@@ -99,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
           "周视图在面板里的偏移正常（{0},{1}）".format(origin.x(), origin.y()))
     buttons = [panel.prev_btn, panel.next_btn, panel.today_btn, panel.week_combo,
                panel.weekend_check, panel.new_session_btn, panel.new_course_btn,
-               panel.import_btn, panel.term_btn, panel.export_btn, panel.refresh_btn]
+               panel.term_btn, panel.export_btn, panel.refresh_btn]
     overflow = [widget for widget in buttons
                 if widget.geometry().right() > panel.width() or not widget.isVisible()]
     check(not overflow,
@@ -203,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     check(panel.next_name_label.text() != "", "下一节课有内容：" + panel.next_name_label.text())
     check("第" in panel.today_label.text(), "今天卡片有日期：" + panel.today_label.text())
     check("门课" in panel.count_label.text(), "底栏有课程计数：" + panel.count_label.text())
-    check("本地数据库" in panel.interface_label.text(), "接口列表列出了本地数据库")
+    check(panel.source_badge.text() in ("手动维护", "演示数据"),
+          "侧栏标出数据来源是本地：" + panel.source_badge.text())
 
     print("\n[6] 选中 → 详情 → 编辑入口")
     session = expected[0]
@@ -256,11 +258,12 @@ def main(argv: list[str] | None = None) -> int:
     panel._load(refresh=True)
     check(len(panel._board.sessions) == before, "删掉后回到原来的课节数")
 
-    print("\n[9] 导出 / 再导入")
+    print("\n[9] 导出")
     export_path = work / "selfcheck-export.json"
-    service.export_json(export_path)
-    result = service.import_json(export_path)
-    check(result.ok, "导出再导入成功：" + result.summary())
+    target = service.export_json(export_path)
+    payload_json = json.loads(target.read_text(encoding="utf-8"))
+    check(target.is_file() and payload_json.get("version") == 1,
+          "导出成 JSON：{0} 条课节".format(len(payload_json.get("sessions") or [])))
     panel._load(refresh=True)
 
     print("\n[10] 学期设置")
@@ -286,81 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     check(panel.week_combo.count() == 16, "周次下拉框跟着变成 16 周")
     check(panel.week_range_label.text().startswith("第"), "周范围标签正常")
 
-    print("\n[11] 导入提示不会被随后的刷新吃掉")
-    ics_path = work / "check.ics"
-    ics_path.write_text(
-        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nSUMMARY:自检课\n"
-        "DTSTART:20260907T080000\nDTEND:20260907T094000\nEND:VEVENT\n"
-        "BEGIN:VEVENT\nUID:b\nSUMMARY:国庆假期\nDTSTART;VALUE=DATE:20261001\n"
-        "END:VEVENT\nEND:VCALENDAR\n",
-        encoding="utf-8",
-    )
-    panel._import_path(ics_path)
-    app.processEvents()
-    check(panel.warn_btn.isVisible() and "提示" in panel.warn_btn.text(),
-          "导入后底栏出现提示按钮：" + panel.warn_btn.text())
-    check(any("全天" in item for item in panel._warnings),
-          "提示里保留了「跳过全天事件」：" + "；".join(panel._warnings))
-    check(len(panel._board.sessions) == 1, "导入的自检课进了课表")
-
-    panel.source_combo.setCurrentIndex(panel.source_combo.findData("local"))
-    app.processEvents()
-    check(panel._import_warnings == [], "换数据源后旧的导入提示被清掉")
-
-    print("\n[11b] 预览框里的作息：字放得下、勾选框不挤")
-    from timetable import aiimport
-    from timetable.dialogs import AIPreviewDialog
-
-    sample_periods = [["08:20", "09:05"], ["09:15", "10:00"], ["10:20", "11:05"],
-                      ["11:15", "12:00"], ["14:00", "14:45"], ["14:55", "15:40"],
-                      ["16:00", "16:45"], ["16:55", "17:40"], ["19:00", "19:45"],
-                      ["19:55", "20:40"], ["20:50", "21:35"], ["21:45", "22:30"]]
-    fake = aiimport.Recognized()
-    fake.ok = True
-    fake.payload = {
-        "term": {"name": "2026 秋季学期", "start": "2026-09-07", "weeks": 18},
-        "periods": sample_periods,
-        "courses": [
-            {"name": "高等数学", "teacher": "王建国", "code": "MATH101"},
-            {"name": "大学英语", "teacher": "李梅", "code": "ENG102"},
-            {"name": "数据结构", "teacher": "陈静", "code": "CS201"},
-            {"name": "大学物理", "teacher": "刘洋", "code": "PHY101"},
-            {"name": "体育", "teacher": "赵强", "code": "PE101"},
-        ],
-        "sessions": [
-            {"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2},
-            {"course": "高等数学", "weekday": 3, "start_period": 1, "end_period": 2},
-            {"course": "大学英语", "weekday": 2, "start_period": 1, "end_period": 2},
-            {"course": "大学英语", "weekday": 4, "start_period": 5, "end_period": 6},
-            {"course": "数据结构", "weekday": 3, "start_period": 3, "end_period": 4},
-            {"course": "大学物理", "weekday": 1, "start_period": 5, "end_period": 6},
-            {"course": "体育", "weekday": 5, "start_period": 3, "end_period": 4},
-        ],
-    }
-    current = [("08:00", "08:45"), ("08:55", "09:40"), ("10:00", "10:45"), ("10:55", "11:40")]
-    dialog = AIPreviewDialog(fake, panel, current_periods=current)
-    dialog.show()
-    for _ in range(4):
-        app.processEvents()
-    box = dialog.periods_check
-    check(box is not None, "预览里有作息勾选框")
-    if box is not None:
-        need = box.fontMetrics().boundingRect(box.text()).width()
-        check(need <= box.width() - 24,
-              "勾选框文字放得下（要 {0}px，有 {1}px）".format(need, box.width()))
-    check(dialog.sizeHint().height() <= dialog.height(),
-          "窗口高度够放（要 {0}px，有 {1}px）".format(
-              dialog.sizeHint().height(), dialog.height()))
-    check(dialog.summary_view.height() >= 120,
-          "正文区域没被挤扁：" + str(dialog.summary_view.height()) + "px")
-    body = dialog.summary_view.toHtml()
-    check("08:20" in body and "22:30" in body, "正文里能看到作息起止时间")
-    shot = HERE / "data" / "ai_preview_periods.png"
-    if dialog.grab().save(str(shot)):
-        print("  截图：" + str(shot))
-    dialog.close()
-
-    print("\n[12] 关窗会发 closed 信号")
+    print("\n[11] 关窗会发 closed 信号")
     closed: list[bool] = []
     panel.closed.connect(lambda: closed.append(True))
     panel.close()
@@ -368,30 +297,23 @@ def main(argv: list[str] | None = None) -> int:
         app.processEvents()
     check(closed == [True], "closed 信号发了一次")
 
-    print("\n[13] 导入换了作息以后，左侧时间是新的、行数跟着变")
+    print("\n[12] 手动改作息：左侧时间、行数、栏宽都跟着变")
     demo_dir = work / "periods_demo"
-    demo = TimetableService(data_dir=demo_dir)
-    applied = demo.apply_recognized({
-        "term": {"name": "2026 秋季学期", "start": "2026-09-07", "weeks": 18},
-        "periods": sample_periods,
-        "courses": [{"name": "高等数学", "teacher": "王建国", "code": "MATH101", "color": "奶黄"},
-                    {"name": "大学英语", "teacher": "李梅", "code": "ENG102", "color": "薄荷"}],
-        "sessions": [
-            {"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2, "weeks": "1-16"},
-            {"course": "高等数学", "weekday": 3, "start_period": 1, "end_period": 2, "weeks": "1-16"},
-            {"course": "大学英语", "weekday": 2, "start_period": 3, "end_period": 4, "weeks": "1-16"},
-            {"course": "大学英语", "weekday": 4, "start_period": 5, "end_period": 6, "weeks": "1-16"},
-        ],
-    })
-    check(applied.ok and applied.periods == 12, "导入时作息一起换了：" + applied.summary())
+    manual = TimetableService(data_dir=demo_dir)
+    manual.board()
+    fresh_periods = [("08:00", "08:45"), ("08:50", "09:35"), ("09:50", "10:35"),
+                     ("10:40", "11:25"), ("13:30", "14:15"), ("14:20", "15:05"),
+                     ("15:10", "15:55"), ("16:10", "16:55"), ("17:00", "17:45"),
+                     ("18:30", "19:15"), ("19:20", "20:05"), ("20:10", "20:55")]
+    manual.save_settings(periods=fresh_periods, term_name="2026 秋季学期")
     fresh = TimetablePanel(TimetableService(data_dir=demo_dir))
     fresh.resize(1180, 780)
     fresh.show()
     for _ in range(4):
         app.processEvents()
     board = fresh.grid.board
-    check(board.period_start(1) == "08:20", "左侧第 1 节是 08:20：" + board.period_start(1))
-    check(board.period_end(12) == "22:30", "最后一节到 22:30：" + board.period_end(12))
+    check(board.period_start(1) == "08:00", "左侧第 1 节是 08:00：" + board.period_start(1))
+    check(board.period_end(12) == "20:55", "最后一节到 20:55：" + board.period_end(12))
     check(fresh.grid._rows() == 12, "网格行数跟着作息走：" + str(fresh.grid._rows()))
     check(fresh.grid.time_w >= 84, "时间栏宽度还是按字体量的：" + str(fresh.grid.time_w) + "px")
     shot2 = HERE / "data" / "panel_periods_demo.png"
@@ -400,123 +322,6 @@ def main(argv: list[str] | None = None) -> int:
     fresh.close()
     for _ in range(2):
         app.processEvents()
-
-    print("\n[14] 从 i西湖抓课表：五种来源的字段、预览、能不能导入")
-    from timetable.dialogs import CampusDialog
-    campus_dialog = CampusDialog(None, parent=None, data_dir=work / "campus_dialog")
-    campus_dialog.show()
-    for _ in range(3):
-        app.processEvents()
-    expected = {
-        "survival": ["command_edit"],
-        "ics": ["ics_edit", "ics_file_edit", "cookie_edit"],
-        "web": ["login_edit", "schedule_edit", "user_edit", "pass_edit", "cookie_edit"],
-        "html": ["html_edit"],
-    }
-    for key, fields in expected.items():
-        campus_dialog.source_combo.setCurrentIndex(
-            campus_dialog.source_combo.findData(key))
-        for _ in range(2):
-            app.processEvents()
-        shown = [name for name in
-                 ("command_edit", "ics_edit", "ics_file_edit", "login_edit", "schedule_edit",
-                  "user_edit", "pass_edit", "cookie_edit", "html_edit")
-                 if not getattr(campus_dialog, name).isHidden()]
-        check(sorted(shown) == sorted(fields),
-              "来源 {0} 只显示该填的字段：{1}".format(key, shown))
-
-    campus_dialog.source_combo.setCurrentIndex(
-        campus_dialog.source_combo.findData("html"))
-    campus_dialog.html_edit.setText(str(HERE / "data" / "samples" / "campus" / "grid.html"))
-    campus_dialog.start_fetch()
-
-    def _campus_ready() -> bool:
-        worker = campus_dialog._worker
-        return worker is not None and not worker.isRunning()
-
-    for _ in range(120):
-        app.processEvents()
-        if _campus_ready() and campus_dialog.fetched is not None:
-            break
-        time.sleep(0.05)
-    for _ in range(3):
-        app.processEvents()
-    fetched = campus_dialog.fetched
-    check(fetched is not None and fetched.ok,
-          "抓到了课表：" + (fetched.summary() if fetched else "（没有结果）"))
-    check(len((fetched.payload or {}).get("sessions") or []) == 12, "解析出 12 条课节")
-    check("高等数学" in campus_dialog.preview.toPlainText(), "预览里有课程名")
-    check(campus_dialog.box.button(campus_dialog.box.Ok).isEnabled(),
-          "抓成功后「导入到课表」按钮才可用")
-    shot3 = HERE / "data" / "campus_dialog.png"
-    if campus_dialog.grab().save(str(shot3)):
-        print("  截图：" + str(shot3))
-    campus_dialog.reject()
-    for _ in range(2):
-        app.processEvents()
-
-    print("\n[15] 「同步 i 西湖课程」按钮 + 本地登录网页")
-    panel_btn = panel.campus_btn
-    check(panel_btn.isEnabled(), "按钮在工具栏里且可点：" + panel_btn.text())
-    check("i 西湖" in panel_btn.text(), "按钮文字写着「同步 i 西湖课程」")
-    from timetable import campus as campus_module
-    from timetable.campus_web import CampusLoginServer
-
-    def _fake_sync(sid, password, remember=False, use_saved=False):
-        return campus_module.CampusResult(source="自检", payload={
-            "courses": [{"name": "高等数学"}, {"name": "大学英语"}],
-            "sessions": [
-                {"course": "高等数学", "weekday": 1, "start_period": 1, "end_period": 2},
-                {"course": "大学英语", "weekday": 3, "start_period": 3, "end_period": 4},
-            ],
-            "warnings": [],
-        }, notes=["自检"])
-
-    server = CampusLoginServer(prefill="2026001", has_saved=True, worker=_fake_sync)
-    server.start()
-    try:
-        import urllib.parse
-        import urllib.request
-
-        with urllib.request.urlopen(server.url, timeout=10) as response:
-            page_html = response.read().decode("utf-8")
-        check("2026001" in page_html, "登录页把学号预填好了")
-        check('type="password"' in page_html, "登录页有密码框（密码不在 Qt 里收）")
-        check(server.url.startswith("http://127.0.0.1:"), "只绑回环地址：" + server.url)
-
-        from timetable.dialogs import CampusSyncDialog
-
-        dialog = CampusSyncDialog(server, panel, opened=False)
-        dialog.show()
-
-        def _post() -> None:
-            time.sleep(0.4)
-            body = urllib.parse.urlencode({"sid": "2026001", "password": "pw"}).encode()
-            try:
-                urllib.request.urlopen(server.url + "login", data=body, timeout=20).read()
-            except Exception:                    # noqa: BLE001
-                pass
-
-        threading.Thread(target=_post, daemon=True).start()
-        for _ in range(60):
-            app.processEvents()
-            if dialog.fetched is not None:
-                break
-            time.sleep(0.05)
-        check(dialog.fetched is not None, "网页一提交，对话框就拿到了结果")
-        check(getattr(dialog.fetched, "sessions", 0) == 2,
-              "网页登录抓到的课节数：" + str(getattr(dialog.fetched, "sessions", 0)))
-        shot4 = HERE / "data" / "campus_sync_dialog.png"
-        dialog.show()
-        for _ in range(3):
-            app.processEvents()
-        if dialog.grab().save(str(shot4)):
-            print("  截图：" + str(shot4))
-        dialog.reject()
-        for _ in range(2):
-            app.processEvents()
-    finally:
-        server.stop()
 
     if not args.keep:
         shutil.rmtree(work, ignore_errors=True)

@@ -1,9 +1,0 @@
-{
-  "_说明": "把这个文件复制成 data/ai_config.json 就能用「AI 识别课表」。也可以不复制——对话模块（奶龙的智能大脑）里登录过的话，这里会自动复用它的 Key。",
-  "api_base": "https://api.deepseek.com",
-  "api_key": "sk-换成你自己的",
-  "model": "deepseek-chat",
-  "timeout": 120,
-  "max_tokens": 4096,
-  "temperature": 0.1
-}

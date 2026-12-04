@@ -628,3 +628,19 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   `test_fallback_cid_hex_reports_pypdf_hint`。注意：Vision 进程内首次
   OCR 有系统级冷启动（预热后单页 0.1-0.3s），别把 OCR 挪回主线程高频
   路径；`_vision_ocr`/`_vision_available` 任何失败都必须返回 None 不抛。
+
+## 课表模块：导入通道是**故意删掉**的，别当 bug 修回来
+
+- **症状**：面板工具栏只有「＋课程 / ＋课节 / 学期 / 导出 / 刷新」，没有「导入」；
+  `timetable/aiimport.py`、`textract.py`、`campus*.py`、`htmlgrade.py`、`ics.py`、
+  `sources.py` 都不存在，`TimetableService` 也没有 `import_json / import_ics /
+  sync_canvas / detect`。
+- **原因**：2026-12-04 用户明确要求"把课表部分接入 canvas 与 ai 识图功能去掉，
+  改成纯手动添加课节与时间"（随后确认连 i西湖抓取、ICS/JSON 导入一并删除）。
+  课表从此零联网、零账号、零文件依赖，只有 SQLite + 手动增删改。
+- **修法（若将来要恢复）**：从 git 历史里找回 `5bbd…`/`e1ed3ba` 时代的
+  `timetable/` 目录，并按当时的 `gui_check.py` 恢复对应自检段；
+  恢复时记得同步补 `data/imports/`、`.gitignore` 与 requirements。
+- **锁**：`tests/test_service.py` 只保留手动路径用例（33 个），
+  `tests/test_app_routing.py` 锁住 `auto_attach=False` 的路由；
+  `tools/gui_check.py` 的 [12] 用 `save_settings(periods=...)` 而不是导入来改作息。

@@ -1,4 +1,4 @@
-"""核心数据层测试：周次解析、ICS、SQLite。
+"""核心数据层测试：周次解析、SQLite。
 
 不 import Qt，不需要显示器，``python -m unittest`` 就能跑。
 """
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from timetable import ics, weeks as wk          # noqa: E402
+from timetable import weeks as wk               # noqa: E402
 from timetable.model import Course, Session, parse_hhmm  # noqa: E402
 from timetable.store import Store               # noqa: E402
 
@@ -109,45 +109,6 @@ DTEND:20260910T114000
 END:VEVENT
 END:VCALENDAR
 """
-
-
-class IcsTest(unittest.TestCase):
-    def setUp(self):
-        self.events = ics.parse_text(ICS_SAMPLE)
-
-    def test_weekly_expansion(self):
-        math = [e for e in self.events if e.summary == "高等数学"]
-        self.assertEqual(len(math), 4)
-        self.assertEqual([e.start.date() for e in math],
-                         [date(2026, 9, 7), date(2026, 9, 14), date(2026, 9, 21), date(2026, 9, 28)])
-        self.assertEqual(math[0].location, "A201")
-        self.assertEqual(math[0].end - math[0].start, math[0].duration())
-
-    def test_until_and_exdate(self):
-        lab = [e for e in self.events if e.summary == "大学物理实验"]
-        dates = [e.start for e in lab]
-        self.assertNotIn(datetime(2026, 9, 16, 14, 0), dates)   # EXDATE 排掉
-        self.assertTrue(all(d <= datetime(2026, 9, 30, 23, 59, 59) for d in dates))
-        self.assertGreaterEqual(len(lab), 3)
-
-    def test_all_day_flagged(self):
-        holiday = next(e for e in self.events if e.summary == "国庆假期")
-        self.assertTrue(holiday.all_day)
-        self.assertEqual(holiday.start.date(), date(2026, 10, 1))
-
-    def test_folded_line(self):
-        folded = next(e for e in self.events if e.start == datetime(2026, 9, 10, 10, 0))
-        self.assertIn("会折行", folded.summary)
-
-    def test_read_from_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "课表.ics"
-            path.write_text(ICS_SAMPLE, encoding="utf-8")
-            self.assertEqual(len(ics.read(path)), len(self.events))
-
-    def test_broken_file_is_empty(self):
-        self.assertEqual(ics.parse_text("这不是 ICS"), [])
-        self.assertEqual(ics.parse_text(""), [])
 
 
 class StoreTest(unittest.TestCase):

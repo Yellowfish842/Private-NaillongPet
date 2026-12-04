@@ -10,6 +10,9 @@
 
 面板只依赖 ``TimetableService`` 和一个可选的 ``notify`` 回调（通常是
 ``pet.show_bubble``），**从不 import 桌宠**，这样它既能单独跑，也能被别的宿主塞进去。
+
+课表是**纯手动**的：没有导入、没有 AI 识别、不连 Canvas、不抓教务系统，
+所有内容都靠「＋课程 / ＋课节」和双击空白格加出来。
 """
 from __future__ import annotations
 
@@ -17,11 +20,8 @@ import sys
 from datetime import datetime, time
 from pathlib import Path
 
-from . import aiimport
-from . import campus, campus_web
 from . import weeks as wk
-from .dialogs import (AIConfigDialog, AIPreviewDialog, CampusDialog, CampusSyncDialog,
-                     CourseDialog, SessionDialog, TermDialog)
+from .dialogs import CourseDialog, SessionDialog, TermDialog
 from .grid import WeekGrid
 from .model import Board, Session, Term, parse_hhmm
 from .qtcompat import (
@@ -39,12 +39,10 @@ from .qtcompat import (
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QDesktopServices,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QShortcut,
-    QThread,
     QTimer,
     QVBoxLayout,
     QWidget,
@@ -56,58 +54,7 @@ from .qtcompat import (
     exec_dialog,
     exec_menu,
 )
-from .service import ImportResult, TimetableService
-
-IMPORT_FILTER = "课表文件 (*.ics *.json *.ical);;iCalendar (*.ics *.ical);;JSON (*.json);;所有文件 (*)"
-AI_IMPORT_FILTER = (
-    "课表文件 (*.pdf *.docx *.xlsx *.csv *.tsv *.txt *.md);;"
-    "PDF (*.pdf);;Word (*.docx);;Excel (*.xlsx);;表格文本 (*.csv *.tsv);;所有文件 (*)"
-)
-SOURCE_ITEMS = [
-    ("自动识别", "auto"),
-    ("本地数据库", "local"),
-    ("JSON 课表", "json"),
-    ("iCalendar 文件", "ics"),
-    ("Canvas LMS", "canvas"),
-    ("演示数据", "demo"),
-]
-
-
-class SyncWorker(QThread):
-    """Canvas 同步要联网，放到后台线程，别卡住面板。"""
-
-    done = Signal(object)
-
-    def __init__(self, service: TimetableService, parent=None):
-        super().__init__(parent)
-        self.service = service
-
-    def run(self) -> None:  # noqa: D401 - Qt 入口
-        try:
-            result = self.service.sync_canvas()
-        except Exception as exc:  # noqa: BLE001 - 线程里绝不能抛
-            result = ImportResult(source="canvas", message=str(exc))
-        self.done.emit(result)
-
-
-class AIRecognizeWorker(QThread):
-    """调大模型识别课表也要联网，同样放后台线程。"""
-
-    done = Signal(object)
-
-    def __init__(self, path: Path, periods: list[tuple[str, str]], parent=None):
-        super().__init__(parent)
-        self.path = path
-        self.periods = periods
-
-    def run(self) -> None:  # noqa: D401 - Qt 入口
-        try:
-            result = aiimport.recognize(self.path, periods=self.periods)
-        except Exception as exc:  # noqa: BLE001 - 兜底，线程里不抛
-            result = aiimport.Recognized(file_name=self.path.name,
-                                         message="识别时出错：{0}".format(exc))
-        self.done.emit(result)
-
+from .service import TimetableService
 
 class TimetablePanel(QWidget):
     closed = Signal()
@@ -121,13 +68,12 @@ class TimetablePanel(QWidget):
         self._board: Board = self.service.demo_board()
         self._revision = -1
         self._week = 1
-        self._request = initial_source or self.service.settings().preferred_source or "auto"
+        # 课表只读本地库（可选演示数据），不再有"数据源"概念
+        self._request = "local"
         self._selected: Session | None = None
         self._warnings: list[str] = []
         self._import_warnings: list[str] = []   # 上一次导入/同步带回来的提示
-        self._worker: SyncWorker | None = None
         self._closing = False
-        self._pending_close = False
 
         self.setObjectName("TimetablePanel")
         self.setWindowTitle("奶龙课表")
@@ -230,15 +176,6 @@ class TimetablePanel(QWidget):
         self.new_course_btn = QPushButton("＋ 课程")
         self.new_course_btn.clicked.connect(lambda: self._new_course())
 
-        self.campus_btn = QPushButton("同步 i 西湖课程")
-        self.campus_btn.setToolTip(
-            "打开一个本地网页填学号和密码，从 SIS 把课表同步过来（导入前自动备份）")
-
-        self.import_btn = QPushButton("导入")
-        self.import_btn.setToolTip("从 ICS / JSON 导入，或同步 Canvas")
-        self.import_btn.clicked.connect(self._show_import_menu)
-        self.campus_btn.clicked.connect(self._sync_campus_web)
-
         self.term_btn = QPushButton("学期")
         self.term_btn.setToolTip("设置学期名称、开学日期和总周数")
         self.term_btn.clicked.connect(self._edit_term)
@@ -253,8 +190,6 @@ class TimetablePanel(QWidget):
 
         tools.addWidget(self.new_session_btn)
         tools.addWidget(self.new_course_btn)
-        tools.addWidget(self.campus_btn)
-        tools.addWidget(self.import_btn)
         tools.addWidget(self.term_btn)
         tools.addWidget(self.export_btn)
         tools.addWidget(self.refresh_btn)
@@ -354,21 +289,6 @@ class TimetablePanel(QWidget):
 
         # 数据源
         card, body = self._card("数据源")
-        self.source_combo = QComboBox()
-        for label, key in SOURCE_ITEMS:
-            self.source_combo.addItem(label, key)
-        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
-        self.source_detail_label = QLabel("")
-        self.source_detail_label.setObjectName("Subtitle")
-        self.source_detail_label.setWordWrap(True)
-        self.interface_label = QLabel("")
-        self.interface_label.setObjectName("Interfaces")
-        self.interface_label.setWordWrap(True)
-        # 六行探测结果都要看得见：按字高算，别写死像素（换字体 / 缩放会变）
-        self.interface_label.setMaximumHeight(self.fontMetrics().height() * 8 + 16)
-        body.addWidget(self.source_combo)
-        body.addWidget(self.source_detail_label)
-        body.addWidget(self.interface_label)
         outer.addWidget(card)
 
         # 选中的课
@@ -435,7 +355,6 @@ class TimetablePanel(QWidget):
             QLabel#NextName { font-size: 12px; font-weight: 700; }
             QLabel#Countdown { color: #b4801c; font-weight: 600; }
             QLabel#Detail { color: #4a3f2f; line-height: 150%; }
-            QLabel#Interfaces { color: #8a7a5c; font-size: 11px; }
             QLabel#Preview { color: #6b5a3a; background: #fff8e0; border-radius: 6px; padding: 6px 8px; }
             QLabel#DialogTitle { font-size: 15px; font-weight: 700; }
             QLabel#Error { color: #a94435; }
@@ -533,7 +452,7 @@ class TimetablePanel(QWidget):
         if prefer:
             self._request = prefer
         try:
-            board = self.service.board(prefer=self._request, refresh=refresh)
+            board = self.service.board(prefer="local", refresh=refresh)
         except Exception as exc:  # noqa: BLE001 - 读路径不该炸，但万一呢
             self._set_status("读取课表失败：{0}".format(exc))
             return
@@ -584,10 +503,7 @@ class TimetablePanel(QWidget):
             )
         )
 
-        self.source_badge.setText(board.source_label or "数据源")
-        self.source_detail_label.setText(board.source_detail or board.source_label)
-        self._update_source_combo()
-        self._update_interfaces()
+        self.source_badge.setText("手动维护" if board.source != "demo" else "演示数据")
         self._update_today()
         self._update_next()
         self._update_warnings()
@@ -603,31 +519,6 @@ class TimetablePanel(QWidget):
 
         self.count_label.setText("共 {0} 门课 / {1} 节课".format(
             len(board.courses), len(board.sessions)))
-
-    def _update_source_combo(self) -> None:
-        self.source_combo.blockSignals(True)
-        index = self.source_combo.findData(self._request)
-        self.source_combo.setCurrentIndex(index if index >= 0 else 0)
-        self.source_combo.blockSignals(False)
-
-    def _update_interfaces(self) -> None:
-        lines: list[str] = []
-        try:
-            statuses = self.service.detect()
-        except Exception:  # noqa: BLE001
-            statuses = []
-        for status in statuses:
-            mark = "✓" if status.available else "·"
-            detail = status.detail.strip()
-            if len(detail) > 30:
-                detail = detail[:29] + "…"
-            lines.append("{0} {1}：{2}".format(mark, status.label, detail or "可用"))
-        try:
-            ai_ok, ai_detail = aiimport.status()
-        except Exception:      # noqa: BLE001
-            ai_ok, ai_detail = False, "不可用"
-        lines.append("{0} AI 识别：{1}".format("✓" if ai_ok else "·", ai_detail))
-        self.interface_label.setText("\n".join(lines))
 
     def _update_today(self) -> None:
         board = self._board
@@ -720,17 +611,6 @@ class TimetablePanel(QWidget):
     def _on_weekend_changed(self, _state: int) -> None:
         self.grid.set_show_weekend(self.weekend_check.isChecked())
 
-    def _on_source_changed(self, _index: int) -> None:
-        key = str(self.source_combo.currentData() or "auto")
-        self._import_warnings = []      # 换了数据源，之前导入的提示就不作数了
-        self._set_status("正在切换数据源…")
-        self._load(prefer=key, refresh=True, reset_week=True)
-        self._set_status("{0}：第 {1} 周 · {2}".format(
-            self._board.source_label, self._week, self._board.week_label(self._week)))
-
-    # ==================================================================
-    # 选中 / 详情
-    # ==================================================================
     def _on_session_clicked(self, session: object) -> None:
         if isinstance(session, Session):
             self._select(session)
@@ -949,256 +829,12 @@ class TimetablePanel(QWidget):
         menu.addAction("新增课程", self._new_course)
         menu.addSeparator()
         menu.addAction("学期设置…", self._edit_term)
-        menu.addAction("导入…", self._show_import_menu)
         menu.addAction("刷新", lambda: self._load(refresh=True))
         exec_menu(menu, global_pos)
 
     # ==================================================================
-    # 导入 / 导出 / 同步
+    # 导出
     # ==================================================================
-    # ---------------- 同步 i 西湖 ----------------
-
-    def _sync_campus_web(self) -> None:
-        """按钮 → 本机登录网页 → 浏览器填账号 → 抓课表 → 入库。
-
-        密码不经手：网页把表单直接交给 westlake_survival 的内存凭据，
-        这个函数只负责起服务、开浏览器、等结果。
-        """
-        if self.is_busy():
-            self._set_status("上一个任务还在跑，等它结束…")
-            return
-        if not campus._survival_available():
-            QMessageBox.information(
-                self, "还差一个包",
-                "这个按钮要用 westlake-survival 登录 SIS，先装上：\n\n"
-                "    pip install westlake-survival\n\n"
-                "装好后重启面板就能用了。（不想装，可以用「导入」里的"
-                "「从 i西湖抓取课表…」，走 ICS 或网页另存那两条路。）")
-            return
-
-        profile = campus.load_profile(self.service.data_dir)
-        has_saved = False
-        try:
-            from westlake_survival import sso
-
-            has_saved = bool(sso.read_credentials_keyring())
-        except Exception:                      # noqa: BLE001 - 没有钥匙串就当没保存
-            has_saved = False
-
-        server = campus_web.CampusLoginServer(prefill=profile.username,
-                                              has_saved=has_saved)
-        server.start()
-        opened = False
-        try:
-            opened = bool(QDesktopServices.openUrl(QUrl(server.url)))
-        except Exception:                      # noqa: BLE001 - 没浏览器就手动粘地址
-            opened = False
-
-        dialog = CampusSyncDialog(server, self, opened=opened)
-        try:
-            exec_dialog(dialog)
-        finally:
-            dialog.stop_server()
-
-        outcome = dialog.fetched
-        if outcome is None:
-            self._set_status("已取消，课表没变")
-            return
-        if isinstance(outcome, Exception):
-            self._set_status("同步失败")
-            QMessageBox.warning(self, "同步失败", str(outcome))
-            return
-
-        self._set_status("正在把 {0} 写进课表…".format(outcome.source or "i西湖"))
-        try:
-            applied = campus.apply(
-                self.service, outcome,
-                origin=self.service.data_dir / "imports" / "campus")
-        except Exception as exc:               # noqa: BLE001 - 抓到了但入库失败
-            QMessageBox.warning(self, "导入失败", str(exc))
-            self._set_status("导入失败")
-            return
-        if applied.ok:
-            self._bubble("课表已换成 i西湖 的啦～")
-        self._finish_import(applied, extra_warnings=outcome.warnings)
-
-    def _show_import_menu(self) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet(self.styleSheet())
-        menu.addAction("从 i西湖抓取课表…", self._campus_import)
-        menu.addAction("用 AI 识别课表（PDF / Word / Excel）…", self._ai_import)
-        menu.addAction("从文件导入（ICS / JSON）…", self._import_file)
-        detected = self.service.pending_files()
-        if detected:
-            for path in detected[:4]:
-                menu.addAction("导入 " + path.name, lambda p=path: self._import_path(p))
-        menu.addSeparator()
-        statuses = {s.key: s for s in self.service.detect()}
-        canvas = statuses.get("canvas")
-        if canvas is not None and canvas.available:
-            menu.addAction("同步 Canvas 日历", self._sync_canvas)
-        else:
-            action = menu.addAction("同步 Canvas（未配置）")
-            action.setEnabled(False)
-        menu.addSeparator()
-        menu.addAction("重新铺演示数据", self._reset_demo)
-        button = self.import_btn
-        exec_menu(menu, button.mapToGlobal(button.rect().bottomLeft()))
-
-    def _campus_import(self) -> None:
-        """从 i西湖 / 教务系统抓课表：对话框里抓，抓完预览，确认了才落库。"""
-        if self.is_busy():
-            self._set_status("上一个任务还在跑，等它结束…")
-            return
-        dialog = CampusDialog(profile=None, parent=self, data_dir=self.service.data_dir)
-        if exec_dialog(dialog) != DIALOG_ACCEPTED or dialog.fetched is None:
-            self._set_status("已取消，课表没变")
-            return
-        result = dialog.fetched
-        self._set_status("正在把 {0} 写进课表…".format(result.source or "抓取结果"))
-        try:
-            applied = campus.apply(self.service, result,
-                                   origin=self.service.data_dir / "imports" / "campus")
-        except Exception as exc:            # noqa: BLE001 - 抓到了但入库失败也要说清楚
-            QMessageBox.warning(self, "导入失败", str(exc))
-            self._set_status("导入失败")
-            return
-        self._finish_import(applied, extra_warnings=result.warnings)
-
-    def _import_file(self) -> None:
-        path, _filter = QFileDialog.getOpenFileName(
-            self, "选择课表文件", str(self.service.data_dir / "imports"), IMPORT_FILTER
-        )
-        if path:
-            self._import_path(Path(path))
-
-    # ---------------- AI 识别 ----------------
-
-    def _ai_import(self) -> None:
-        if self.is_busy():
-            self._set_status("上一个任务还在跑，等它结束…")
-            return
-        config, why = aiimport.find_config()
-        if config is None:
-            answer = QMessageBox.question(
-                self, "AI 识别还没配好",
-                "还没找到能用的 API Key。现在填一个吗？\n\n" + why,
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-            )
-            if answer != QMessageBox.Yes:
-                self._set_status("AI 识别需要 API Key，先不导入")
-                return
-            dialog = AIConfigDialog(None, self)
-            exec_dialog(dialog)
-            if not dialog.saved_path:
-                self._set_status("没保存配置，AI 识别仍不可用")
-                return
-            self._set_status("配置已保存到 {0}".format(dialog.saved_path))
-            config, why = aiimport.find_config()
-            if config is None:
-                QMessageBox.warning(self, "还是没读到配置", why)
-                return
-        path, _filter = QFileDialog.getOpenFileName(
-            self, "选择课表文件（PDF / Word / Excel）",
-            str(self.service.data_dir / "imports"), AI_IMPORT_FILTER
-        )
-        if not path:
-            self._set_status("准备就绪")
-            return
-        target = Path(path)
-        self._set_status("正在读 {0}，让 {1} 识别…".format(target.name, config.model))
-        self._bubble("让我看看这份课表…")
-        worker = AIRecognizeWorker(target, list(self.service.settings().periods), self)
-        worker.done.connect(lambda result, p=target: self._on_ai_done(result, p))
-        worker.finished.connect(self._on_sync_finished)
-        worker.finished.connect(worker.deleteLater)
-        self._worker = worker
-        worker.start()
-
-    def _on_ai_done(self, result, path: Path) -> None:
-        if self._closing:
-            return
-        if not getattr(result, "ok", False):
-            message = getattr(result, "message", "") or "未知原因"
-            self._set_status("AI 识别失败")
-            self._bubble("这份课表我没看懂…")
-            QMessageBox.warning(
-                self, "AI 识别失败",
-                "{0}\n\n文件：{1}\n\n"
-                "可以试试：换成 .docx / .xlsx（比 PDF 好认）、"
-                "或者「从文件导入」直接喂 JSON。".format(message, path.name),
-            )
-            return
-        current_periods = list(self.service.settings().periods)
-        dialog = AIPreviewDialog(result, self, current_periods=current_periods)
-        exec_dialog(dialog)
-        if not dialog.accepted:
-            self._set_status("已取消，课表没变")
-            return
-        payload = dialog.payload()
-        applied = self.service.apply_recognized(payload, origin=path)
-        if applied.ok and applied.periods:
-            self._bubble("课节时间也跟着换了 {0} 节…".format(applied.periods))
-        self._finish_import(applied, extra_warnings=result.warnings)
-
-    def _import_path(self, path: Path) -> None:
-        suffix = path.suffix.lower()
-        self._set_status("正在导入 {0}…".format(path.name))
-        if suffix in (".ics", ".ical"):
-            result = self.service.import_ics(path)
-        else:
-            result = self.service.import_json(path)
-        self._finish_import(result)
-
-    def _sync_canvas(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._set_status("Canvas 同步还在进行…")
-            return
-        self._set_status("正在问 Canvas 要日历…")
-        self._bubble("正在同步 Canvas…")
-        worker = SyncWorker(self.service, self)
-        worker.done.connect(self._on_sync_done)
-        worker.finished.connect(self._on_sync_finished)
-        worker.finished.connect(worker.deleteLater)
-        self._worker = worker
-        worker.start()
-
-    def _on_sync_done(self, result: object) -> None:
-        if self._closing:
-            return
-        if isinstance(result, ImportResult):
-            self._finish_import(result)
-        else:
-            self._set_status("Canvas 同步返回了意外的结果")
-
-    def _on_sync_finished(self) -> None:
-        self._worker = None
-        if self._pending_close:
-            self._pending_close = False
-            self._closing = False       # 关窗流程还没走完，这里补上
-            self.close()
-
-    def _finish_import(self, result: ImportResult, extra_warnings=()) -> None:
-        if result.ok:
-            merged = list(result.warnings)
-            for item in extra_warnings:
-                if item not in merged:
-                    merged.append(item)
-            self._import_warnings = merged
-            self._load(refresh=True, reset_week=True)
-            message = result.summary()
-            self._set_status(message)
-            self._bubble(message)
-        else:
-            self._import_warnings = []
-            self._set_status("导入失败：" + (result.message or "未知原因"))
-            self._bubble("导入失败")
-            QMessageBox.warning(
-                self, "导入失败",
-                (result.message or "未知原因")
-                + ("\n\n" + "\n".join(result.warnings) if result.warnings else ""),
-            )
-
     def _export(self) -> None:
         default = self.service.data_dir / "timetable-export.json"
         path, _filter = QFileDialog.getSaveFileName(
@@ -1252,20 +888,16 @@ class TimetablePanel(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         self._timer.stop()
-        if self._worker is not None and self._worker.isRunning():
-            self._pending_close = True
-            self._set_status("Canvas 同步还没完成，请稍候…")
-            event.ignore()
-            return
         self.closed.emit()
         super().closeEvent(event)
 
     def is_busy(self) -> bool:
-        return self._worker is not None and self._worker.isRunning()
+        """纯手动课表没有后台任务；保留这个方法，宿主（接入器）不必改。"""
+        return False
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
-        if self.is_busy() and self._worker is not None:
-            self._worker.wait(timeout_ms)
+        """同上：没有后台任务，等不到东西，直接返回。"""
+        return
 
     # ==================================================================
     # 小工具

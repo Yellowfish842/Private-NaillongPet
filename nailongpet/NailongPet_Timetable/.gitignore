@@ -8,13 +8,6 @@ data/canvas_cache.db
 data/canvas_cache.db-*
 data/settings.json
 data/backup/
-data/imports/*.ics
-data/imports/*.json
-
-# 抓取配置里有 Cookie / 学号；抓下来的页面里有你的课表，都别进仓库
-data/campus.json
-data/campus.json.tmp
-data/imports/campus*
 
 # 自检截图：README 里用到的那几张要进仓库（不然 GitHub 上图片是裂的），
 # 其余每次跑都会重新生成、没必要存。
@@ -25,6 +18,4 @@ data/panel_gui_check.png
 data/timetable-export.json
 data/selfcheck-export.json
 data/real_timetable.png
-
-# 本地 AI 配置（含密钥，别提交）
-data/ai_config.json
+data/panel_running.png
