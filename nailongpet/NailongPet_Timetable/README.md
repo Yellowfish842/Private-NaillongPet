@@ -27,17 +27,13 @@ NailongPet_Timetable/
 │  └─ gui_check.py         面板像素自检（逐像素核对色块 / 位置 / 时间栏 / 作息）
 ├─ data/                   settings.json、timetable.db、backup/、自检截图
 ├─ requirements.txt        PyQt5（接入桌宠时还需要 PyQtWebEngine）
-├─ run_panel.bat           独立面板
-├─ run_integrated.bat      统一奶龙入口（含课表）
-├─ run_checks.bat          测试 + 界面自检
 └─ README.md               本说明
 ```
 
 ## 最快启动
 
-双击 `run_panel.bat`：只开课表面板（第一次会铺一份演示课表，方便先看效果）。
-
-双击 `run_integrated.bat`：启动统一奶龙，**右键奶龙 → 课表**。
+双击项目最外层的 `启动奶龙.bat` 或 `启动奶龙.command`：启动统一奶龙，
+**右键奶龙 → 课表**。
 
 命令行：
 
@@ -46,8 +42,6 @@ cd C:\Users\85079\Desktop\nailongtrue\Private-NaillongPet\nailongpet\NailongPet_
 & $py -m timetable.panel          # 独立面板
 & $py -m timetable.panel --selftest   # 截图到 data/panel_selftest.png
 ```
-
-Windows 批处理会优先用项目里的 `.venv`，其次 `py -3`、`python`；启动失败会把错误留在窗口里，不会静默退出。
 
 ## 怎么加课（全部手动）
 

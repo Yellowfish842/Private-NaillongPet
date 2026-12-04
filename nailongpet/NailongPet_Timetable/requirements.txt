@@ -8,5 +8,5 @@
 PyQt5==5.15.11
 
 # ---- 只有「接入桌宠」这条路需要：新版桌宠的对话模块用 QtWebEngine 渲染公式 ----
-# 独立面板（run_panel.bat / python -m timetable.panel）不需要它。
+# 独立面板（python -m timetable.panel）不需要它。
 PyQtWebEngine>=5.15,<5.16

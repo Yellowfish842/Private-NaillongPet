@@ -640,7 +640,7 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   显示 `/opt/homebrew/bin/python3`（3.14）没有 PyQt5，而 App 从不检查
   已经存在的 `nailongpet/.venv`。
 - **根因**：`.app/Contents/MacOS/NailongPet` 复制了一套解释器查找逻辑，
-  只扫描全局 Python 直接 import 依赖；`launch.command` / `launch.py` 里的
+  只扫描全局 Python 直接 import 依赖；`启动奶龙.command` / `launch.py` 里的
   `.venv` 优先规则没有被 App 使用。该脚本还残留了另一位用户的绝对路径兜底，
   项目移动后无法自愈。进一步实测：macOS 26 的 LaunchServices 不会让
   shell-script `.app` 读取同处桌面的项目文件，也不会给它弹“文件与文件夹”

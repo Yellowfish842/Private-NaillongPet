@@ -17,6 +17,7 @@ canvas_cache.db
 desktop-pet-site/.tmp/
 /.package-stage/
 /桌面宠物Python教室.zip
+/NailongPet_课程成品.zip
 
 # ---- 桌宠首次运行自动生成的本地配置 ----
 /pet_config.json

@@ -10,9 +10,6 @@ NailongPet_Materials/
 ├─ tests/                 20 个服务层与聊天接入测试
 ├─ data/                  演示资料、SQLite 数据库和界面截图
 ├─ requirements.txt       依赖清单
-├─ run_panel.bat          独立运行资料库面板
-├─ run_integrated.bat     启动统一的奶龙桌宠入口
-├─ run_tests.bat          运行测试
 └─ README.md              本说明
 ```
 
@@ -21,13 +18,13 @@ NailongPet_Materials/
 macOS 双击项目最外层的 `启动奶龙.command`，或在 `nailongpet/` 目录运行：
 
 ```bash
-./launch.command
+python launch.py
 ```
 
 Windows 双击项目最外层的 `启动奶龙.bat`，或在 `nailongpet/` 目录运行：
 
 ```bat
-launch.bat
+python launch.py
 ```
 
 启动器会优先使用项目内的 `.venv`。首次使用或虚拟环境损坏时，在项目根目录执行：
@@ -44,8 +41,7 @@ py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r NailongPet_Materials\requirements.txt
 ```
 
-`run_integrated.bat` 是 Windows 的便捷入口；`run_panel.bat` 只打开资料库面板，不启动桌宠。
-如果 Windows 启动器检测到 PyQt5、QtWebEngine 或 requests 缺失，会在首次启动时自动安装依赖并保留错误窗口。
+如果启动器检测到 PyQt5、QtWebEngine 或 requests 缺失，会按 `launch.py` 的引导逻辑处理依赖。
 
 ## 命令行运行
 
@@ -78,8 +74,8 @@ py -3 -m venv .venv
 
 ## 验证
 
-```bat
-run_tests.bat
+```bash
+../.venv/bin/python -m unittest discover -s tests -v
 ```
 
 应看到：
