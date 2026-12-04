@@ -9,7 +9,4 @@ echo ==== 数据层测试 ====
 echo.
 echo ==== 面板像素自检 ====
 "%PY%" tools\gui_check.py
-echo.
-echo ==== 接入自检（会短暂弹出桌宠）====
-"%PY%" tools\integration_check.py
 pause

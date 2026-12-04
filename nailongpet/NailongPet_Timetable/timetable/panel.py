@@ -1,12 +1,11 @@
 """独立课表面板（PyQt5）。
 
-三种运行方式，**都能用**：
+两种运行方式，**都能用**：
 
 .. code-block:: bash
 
     python -m timetable                    # 独立面板（不启动桌宠）
     python -m timetable.panel --selftest   # 无头自检：截图到 data/panel_selftest.png
-    python -m timetable.integrate          # 桌宠 + 面板（接入运行）
 
 面板只依赖 ``TimetableService`` 和一个可选的 ``notify`` 回调（通常是
 ``pet.show_bubble``），**从不 import 桌宠**，这样它既能单独跑，也能被别的宿主塞进去。

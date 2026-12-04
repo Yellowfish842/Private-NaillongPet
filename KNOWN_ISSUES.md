@@ -720,6 +720,10 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   `week_overview`、`empty_reason`、`parse_weekday`、`Term.from_dict`、
   `Store.touch` 等辅助入口；保留面板实际使用的打开、搜索、导出、增删改和
   独立调试入口。
+- **课表入口**：`timetable.integrate` 不再复制一套桌宠探测、菜单包装和
+  命令行启动逻辑，只保留统一入口实际使用的 `TimetableIntegration` 面板
+  生命周期；旧的 `tools/integration_check.py` 一并删除。独立面板仍走
+  `python -m timetable.panel`，统一应用仍走 `nailongpet/app.py`。
 - **聊天装配**：`chat_window.py` 不再复制导入几十个 common/markdown 名字；
   旧脚本和测试仍可通过模块兼容层读取 common 工具函数、注入临时存储路径和
   假 `ChatClient`。

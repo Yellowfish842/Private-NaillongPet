@@ -1,19 +1,17 @@
 """NailongPet 课表模块（timetable）。
 
-对外只有四个入口，Qt 相关的东西一律延迟导入，保证数据层能在无界面环境里测试：
+对外入口，Qt 相关的东西一律延迟导入，保证数据层能在无界面环境里测试：
 
 .. code-block:: python
 
-    from timetable import TimetableService, briefing, attach
+    from timetable import TimetableService, briefing
 
     service = TimetableService()          # 默认用本包 data/ 目录
     board = service.board()               # 只读快照：term / courses / sessions / periods
     print(service.briefing())             # "今天 3 节课，第一节 08:00 高等数学…"
 
-    attach(pet)                           # 接进已有的 PetWindow（自动探测接口）
-
-命令行：``python -m timetable`` 打开独立面板，``python -m timetable.integrate``
-把面板接到桌宠上跑。
+命令行：``python -m timetable`` 打开独立面板；统一桌宠由
+``nailongpet/app.py`` 装配。
 """
 from __future__ import annotations
 
@@ -41,7 +39,6 @@ __all__ = [
     "Term",
     "TimetableService",
     "__version__",
-    "attach",
     "briefing",
     "open_panel",
     "seed",
@@ -64,10 +61,3 @@ def open_panel(service: TimetableService | None = None, **kwargs):
     from .panel import TimetablePanel
 
     return TimetablePanel(service or default_service(), **kwargs)
-
-
-def attach(pet, service: TimetableService | None = None, **kwargs):
-    """把课表接进一个已有的桌宠窗口，返回接入器对象（要留引用）。"""
-    from .integrate import attach as _attach
-
-    return _attach(pet, service, **kwargs)

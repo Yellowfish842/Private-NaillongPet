@@ -58,8 +58,7 @@ class UnifiedApp:
         # 这一层是唯一的菜单分流器，Canvas / 课表都不再覆盖 menu_handler。
         self.bridge = CanvasBridge(self.pet, auto=auto_canvas, attach_menu=False)
         if TimetableIntegration is not None and timetable_service is not None:
-            self.timetable = TimetableIntegration(
-                self.pet, timetable_service, announce=False, auto_attach=False)
+            self.timetable = TimetableIntegration(self.pet, timetable_service)
         self.pet.menu_handler = self._on_menu
         self.pet.attach_materials_to_chat = self.attach_materials_to_chat
 
