@@ -724,6 +724,10 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   命令行启动逻辑，只保留统一入口实际使用的 `TimetableIntegration` 面板
   生命周期；旧的 `tools/integration_check.py` 一并删除。独立面板仍走
   `python -m timetable.panel`，统一应用仍走 `nailongpet/app.py`。
+- **成品化**：删除与桌宠运行无关的 `desktop-pet-site/` 教学网页及其 Node
+  测试链；所有模块内的 `run_*.bat` 和重复启动脚本删除，根目录只保留
+  `启动奶龙.bat` 与 `启动奶龙.command`。成品 zip 由运行所需源码、素材、
+  依赖清单和说明组成，不包含测试、工具、缓存或日志。
 - **聊天装配**：`chat_window.py` 不再复制导入几十个 common/markdown 名字；
   旧脚本和测试仍可通过模块兼容层读取 common 工具函数、注入临时存储路径和
   假 `ChatClient`。

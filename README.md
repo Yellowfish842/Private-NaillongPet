@@ -64,7 +64,6 @@ Private-NaillongPet/
 │  ├─ desktop/                   桌宠窗口与菜单接入
 │  ├─ assets/nailong/            动画帧素材
 │  └─ tests/                     桌宠与启动测试
-├─ desktop-pet-site/             配套 Python 教学网页
 ├─ 奶龙桌宠.app/                 macOS 应用包
 ├─ run_tests.sh                  全量回归入口
 └─ KNOWN_ISSUES.md               历史坑与行为契约索引
@@ -85,11 +84,7 @@ Private-NaillongPet/
 ./run_tests.sh timetable
 ```
 
-测试使用标准库 `unittest`，不依赖 pytest。需要网页版检查时运行：
-
-```bash
-RUN_WEB=1 ./run_tests.sh
-```
+测试使用标准库 `unittest`，不依赖 pytest。
 
 ## 配置与数据
 

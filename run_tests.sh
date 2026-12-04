@@ -3,9 +3,8 @@
 # 奶龙桌宠 · 一键全量回归（提交/推送前的硬闸门）
 #
 # 用法：
-#   ./run_tests.sh              跑全部 Python 测试（自动跳过需要 node 的网页版）
+#   ./run_tests.sh              跑全部 Python 测试
 #   ./run_tests.sh failure      只跑「展示名包含关键字」的（如 failure / sessions）
-#   RUN_WEB=1 ./run_tests.sh    连同 desktop-pet-site 的 node 自检一起跑
 #
 # 约定（见 AGENTS.md）：
 #   · 任何修改在 commit/push 之前必须跑本脚本，全绿才允许提交；
@@ -100,14 +99,6 @@ for f in "$MAT"/tests/test_*.py; do
   run_cmd "materials/$m" "$MAT" \
       "$PYTHON" -m unittest discover -s tests -t tests -p "$m.py" -q
 done
-
-if [ "${RUN_WEB:-0}" = "1" ] && command -v node >/dev/null 2>&1; then
-  echo "── 网页版 desktop-pet-site（node）────────────────────────────"
-  run_cmd "site/run_all" "$ROOT/desktop-pet-site" \
-      "$PYTHON" tests/run_all.py
-else
-  echo "── 网页版 desktop-pet-site：跳过（RUN_WEB=1 且装有 node 才跑）"
-fi
 
 echo
 echo "════════════════════════════════════════════════════════════"

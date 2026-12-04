@@ -48,7 +48,7 @@ git push origin main
 ## 其他约定
 
 - 远程仓库：`https://github.com/Yellowfish842/Private-NaillongPet.git`（私有仓库，默认分支 `main`）。
-- 测试统一入口：`./run_tests.sh`（标准库 unittest，无需 pytest；`RUN_WEB=1` 连同网页版自检）。
+- 测试统一入口：`./run_tests.sh`（标准库 unittest，无需 pytest）。
 - 文档索引：`KNOWN_ISSUES.md`（已知坑，会话前必读）；
   `nailongpet/dialogue/tests/TESTMAP.md`（行为锁地图，改共享层前必读）。
 - `.workbuddy/` 目录是 AI 本地记忆，不进版本库（已在 .gitignore 中）。
