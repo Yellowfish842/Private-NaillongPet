@@ -1,31 +1,32 @@
 # 奶龙资料库（Materials library）
 
-这是按 `interfaces.md` v1 和主程序草版 `nailongpet/desktop` 接入的资料库模块。
+这是奶龙桌宠的资料库模块，由 `nailongpet/app.py` 装配到统一窗口中。
 
 ## 安装依赖
 
 在能用的 Python 环境里：
 
 ```bash
-python -m pip install -r materials/requirements.txt
+python -m pip install -r ../requirements.txt
 ```
 
 如果系统里的 `python` 是 Windows Store 的占位程序，改用你实际安装的 Python，例如：
 
 ```bat
-"%LOCALAPPDATA%\Programs\Python\Python313\python.exe" -m pip install -r materials\requirements.txt
+"%LOCALAPPDATA%\Programs\Python\Python313\python.exe" -m pip install -r ..\requirements.txt
 ```
 
 ## 快速运行
 
-在仓库根目录 `Private-NaillongPet/` 下：
+在 `nailongpet/NailongPet_Materials/` 目录下：
 
 ```bash
 # 1. 独立运行（不启动桌宠，适合开发/演示资料库本身）
 python -m materials.panel
 
-# 2. 接入运行（启动奶龙，右键/双击奶龙 -> 📚 资料）
-python -m materials.integrate
+# 2. 统一运行（从 nailongpet/ 启动，右键奶龙 -> 资料）
+cd ..
+python launch.py --foreground
 ```
 
 如果系统里 `python` 命令不可用，把上面的 `python` 换成 `py -3`。
@@ -34,7 +35,8 @@ python -m materials.integrate
 
 ```bash
 python -m materials.panel --no-seed
-python -m materials.integrate --no-seed
+cd ..
+python launch.py --foreground --no-seed
 ```
 
 ## 运行测试
@@ -47,25 +49,8 @@ python -m unittest discover -s tests -v
 
 ## 接口自动识别
 
-面板没有写死“只能被某个主窗口调用”，而是按下面的顺序适配：
-
-1. **优先使用页面注册表**  
-   如果以后加入了 `nailongpet.desktop.registry.register_panel`，自动调用：
-   ```python
-   register_panel("materials", factory)
-   ```
-2. **否则连接现有信号**  
-   主程序草版已经有：
-   ```python
-   pet.sig_open_materials
-   pet.show_bubble(text, msec=3000)
-   ```
-   适配器把 `sig_open_materials` 连到 `MaterialsPanel`，并把 `show_bubble` 作为回调传进去。  
-   面板本身**不 import pet / ai / canvas**，不会产生循环依赖。
-3. **独立运行**  
-   没有 pet 时，`MaterialsPanel` 自己就是一个 `QWidget` 窗口，可以直接 `show()`。
-
-`materials/integrate.py` 里的 `IntegratedPetWindow` 只改了一个行为：点击“资料”后不再显示主程序草版的“（待接入）资料”提示。其他拖动、气泡、菜单都继承原版。
+面板不 import 桌宠、AI 或 Canvas，避免循环依赖。统一入口直接创建
+`MaterialsPanel`；单独调试时它本身就是一个可 `show()` 的 `QWidget`。
 
 ## 文件结构
 
@@ -76,7 +61,6 @@ materials/
 ├─ search.py       中文二元组/英文分词、打分、snippet
 ├─ service.py      MaterialsService：add/list/delete/search_docs/open/seed
 ├─ panel.py        PyQt5 资料库面板（可独立运行）
-├─ integrate.py    奶龙 + 资料库接入启动器
 └─ README.md
 tests/
 └─ test_materials.py

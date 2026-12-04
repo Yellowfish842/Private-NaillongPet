@@ -24,7 +24,7 @@ from PyQt5.QtWidgets import QApplication
 
 from nailongpet.dialogue import ai_client
 from nailongpet.dialogue import chat_window as cw
-from nailongpet.dialogue.ai_client import ChatClient, ChatError
+from nailongpet.dialogue.ai_client import ChatClient
 from nailongpet.dialogue.chat_window import ChatWindow
 from nailongpet.dialogue.tests.mock_llm import (
     MockLLM, sse_chunk, sse_done, tool_call_round, text_round,

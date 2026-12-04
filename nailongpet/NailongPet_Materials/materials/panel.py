@@ -3,7 +3,7 @@
 Two ways to run:
 
     python -m materials.panel          # standalone window, demo data
-    python -m materials.integrate      # desktop pet + panel via signals
+    cd .. && python launch.py --foreground   # unified desktop app
 
 The panel only knows ``MaterialsService`` and an optional ``notify`` callback.
 It never imports the pet or the AI module, so it can be embedded in the

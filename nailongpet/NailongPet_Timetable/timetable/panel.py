@@ -60,7 +60,7 @@ class TimetablePanel(QWidget):
     closed = Signal()
 
     def __init__(self, service: TimetableService, notify=None, parent=None,
-                 host_note: str = "", initial_source: str | None = None):
+                 host_note: str = ""):
         super().__init__(parent)
         self.service = service
         self._notify_callback = notify
@@ -68,11 +68,8 @@ class TimetablePanel(QWidget):
         self._board: Board = self.service.demo_board()
         self._revision = -1
         self._week = 1
-        # 课表只读本地库（可选演示数据），不再有"数据源"概念
-        self._request = "local"
         self._selected: Session | None = None
         self._warnings: list[str] = []
-        self._import_warnings: list[str] = []   # 上一次导入/同步带回来的提示
         self._closing = False
 
         self.setObjectName("TimetablePanel")
@@ -84,7 +81,7 @@ class TimetablePanel(QWidget):
         self._build_ui()
         self._apply_responsive_widths()
         self._apply_style()
-        self._load(prefer=self._request, reset_week=True)
+        self._load(reset_week=True)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -190,7 +187,7 @@ class TimetablePanel(QWidget):
 
         self.refresh_btn = QPushButton("刷新")
         self.refresh_btn.setToolTip("重新读取本地数据")
-        self.refresh_btn.clicked.connect(lambda: self._load(prefer=self._request, refresh=True))
+        self.refresh_btn.clicked.connect(lambda: self._load(refresh=True))
 
         actions.addStretch(1)
         actions.addWidget(self.new_session_btn)
@@ -354,14 +351,12 @@ class TimetablePanel(QWidget):
     # ==================================================================
     # 数据装载
     # ==================================================================
-    def _load(self, prefer: str | None = None, refresh: bool = True,
-              reset_week: bool = False, select: int | None = None) -> None:
+    def _load(self, refresh: bool = True, reset_week: bool = False,
+              select: int | None = None) -> None:
         if self._closing:
             return
-        if prefer:
-            self._request = prefer
         try:
-            board = self.service.board(prefer="local", refresh=refresh)
+            board = self.service.board(refresh=refresh)
         except Exception as exc:  # noqa: BLE001 - 读路径不该炸，但万一呢
             self._set_status("读取课表失败：{0}".format(exc))
             return
@@ -377,10 +372,7 @@ class TimetablePanel(QWidget):
     def _apply_board(self, select: int | None = None) -> None:
         board = self._board
         total = board.total_weeks()
-        # 数据源自己的 warning + 上一次导入/同步带回来的 warning（两者都别丢）
-        self._warnings = list(board.warnings) + [
-            item for item in self._import_warnings if item not in board.warnings
-        ]
+        self._warnings = list(board.warnings)
 
         self.grid.set_board(board, week=self._week)
         self.grid.set_show_weekend(self.weekend_check.isChecked())
@@ -770,7 +762,7 @@ class TimetablePanel(QWidget):
         if answer != QMessageBox.Yes:
             return
         count = self.service.seed_demo(reset_term=True)
-        self._load(prefer="local", refresh=True, reset_week=True)
+        self._load(refresh=True, reset_week=True)
         self._set_status("已重新生成演示数据（{0} 节课）".format(count))
 
     # ==================================================================
@@ -843,8 +835,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="奶龙课表（独立面板）")
     parser.add_argument("--data", default=None, help="数据目录，默认本包 data/")
     parser.add_argument("--db", default=None, help="SQLite 路径，默认 <data>/timetable.db")
-    parser.add_argument("--source", default=None,
-                        help="数据源：auto / local / demo / json / ics / canvas")
     parser.add_argument("--week", type=int, default=None, help="打开时显示的周次")
     parser.add_argument("--no-demo", action="store_true", help="不自动铺演示数据")
     parser.add_argument("--selftest", action="store_true",
@@ -863,7 +853,7 @@ def main(argv: list[str] | None = None) -> int:
         db_path=Path(args.db) if args.db else None,
         allow_demo=not args.no_demo,
     )
-    panel = TimetablePanel(service, initial_source=args.source)
+    panel = TimetablePanel(service)
     panel.center_on_screen()
     if args.week:
         panel.set_week(args.week)

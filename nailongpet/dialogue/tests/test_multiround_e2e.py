@@ -8,11 +8,11 @@ sys.path.insert(0, ".")
 
 from nailongpet.dialogue.tests import mock_llm
 from nailongpet.dialogue.tests.mock_llm import (
-    MockLLM, sse_chunk, sse_done, tool_call_fragment, text_round,
+    MockLLM, text_round,
 )
 from nailongpet.dialogue import ai_client
 
-from PyQt5.QtCore import QCoreApplication, QTimer
+from PyQt5.QtCore import QCoreApplication
 
 _app = None
 

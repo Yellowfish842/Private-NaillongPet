@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import QApplication
 from nailongpet.dialogue import ai_client
 from nailongpet.dialogue import chat_window as cw
 from nailongpet.dialogue.ai_client import (
-    ChatClient, ChatError, _extract_sources, build_system_prompt,
+    ChatClient, _extract_sources, build_system_prompt,
     filter_useful_sources, strip_answer_links,
 )
 from nailongpet.dialogue.ai_config import SERIOUS_RULES

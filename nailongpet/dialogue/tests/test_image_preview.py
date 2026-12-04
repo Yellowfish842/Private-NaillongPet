@@ -4,7 +4,6 @@
     QT_QPA_PLATFORM=offscreen python -m unittest \
         nailongpet.dialogue.tests.test_image_preview -v
 """
-import json
 import os
 import tempfile
 import unittest
@@ -13,7 +12,6 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
-from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor, QPixmap
 from PyQt5.QtWidgets import QApplication
 

@@ -350,7 +350,7 @@ class MarkdownTableTests(unittest.TestCase):
                 "assistant",
                 "对照表：\n\n| 名称 | 值 |\n| :--- | ---: |\n| 动能 | 12 |",
                 ghost=False)
-            from PyQt5.QtGui import QTextTableFormat, QTextFrame
+            from PyQt5.QtGui import QTextTableFormat
 
             def all_tables(frame):
                 found = []

@@ -28,7 +28,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from .qtcompat import (QApplication, QObject, QTimer, Qt, apply_ui_font,
+from .qtcompat import (QApplication, QObject, QTimer, apply_ui_font,
                        enable_high_dpi,
                        exec_app, is_deleted)
 from .service import TimetableService
@@ -260,8 +260,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="奶龙桌宠 + 课表（接入运行）")
     parser.add_argument("--data", default=None, help="数据目录，默认本包 data/")
     parser.add_argument("--db", default=None, help="SQLite 路径")
-    parser.add_argument("--source", default=None,
-                        help="数据源：auto / local / demo / json / ics / canvas")
     parser.add_argument("--no-demo", action="store_true", help="不自动铺演示数据")
     parser.add_argument("--no-announce", action="store_true", help="启动时不冒泡报课")
     parser.add_argument("--panel-only", action="store_true", help="只开面板，不启动桌宠")
@@ -290,8 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         pet_class, module_name = find_pet_class()
 
     if pet_class is None:
-        panel = TimetablePanel(service, initial_source=args.source,
-                               host_note="独立面板（没有找到桌宠）")
+        panel = TimetablePanel(service, host_note="独立面板（没有找到桌宠）")
         panel.center_on_screen()
         app.aboutToQuit.connect(panel.wait_for_worker)
         if args.selftest:
@@ -331,11 +328,6 @@ def main(argv: list[str] | None = None) -> int:
 
             def _open() -> None:
                 integration.open_panel()
-                if integration.panel is not None:
-                    if args.source:
-                        index = integration.panel.source_combo.findData(args.source)
-                        if index >= 0:
-                            integration.panel.source_combo.setCurrentIndex(index)
 
             def _shot() -> None:
                 if integration.panel is not None:

@@ -188,11 +188,18 @@ console.log(`\n清理后最终体积：${finalStat.n} 个文件，${Math.round(f
 
 console.log('\n压缩中…');
 rmSync(zipPath, { force: true });
-// 用 PowerShell 的 Compress-Archive，避免引入额外依赖
-execFileSync('powershell', [
-  '-NoProfile', '-Command',
-  `Compress-Archive -Path '${join(workspace, '.package-stage', stageName)}' -DestinationPath '${zipPath}' -Force`,
-], { stdio: 'inherit' });
+if (process.platform === 'win32') {
+  // Windows 自带 PowerShell，避免引入额外依赖。
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `Compress-Archive -Path '${join(workspace, '.package-stage', stageName)}' -DestinationPath '${zipPath}' -Force`,
+  ], { stdio: 'inherit' });
+} else {
+  // macOS/Linux 使用系统 zip，Windows 分支不受影响。
+  execFileSync('zip', ['-qr', zipPath, stageName], {
+    cwd: join(workspace, '.package-stage'), stdio: 'inherit',
+  });
+}
 
 const zipSize = statSync(zipPath).size;
 console.log(`\n完成：${zipPath}`);

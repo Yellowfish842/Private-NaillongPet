@@ -16,7 +16,6 @@ import argparse
 import json
 import shutil
 import sys
-import threading
 import time
 import tempfile
 from collections import Counter
@@ -107,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
           "工具栏 {0} 个控件都在窗口里、都可见（越界 {1} 个）".format(len(buttons), len(overflow)))
 
     print("\n[1b] 时间栏：字放得下、没被裁")
-    from PyQt5.QtGui import QFont, QFontMetrics
+    from PyQt5.QtGui import QFontMetrics
 
     grid = panel.grid
     # 用和 grid 完全相同的字体量（整数像素 + 全 hinting）。

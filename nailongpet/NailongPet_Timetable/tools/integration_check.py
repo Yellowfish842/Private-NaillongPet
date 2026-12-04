@@ -41,7 +41,7 @@ def check(condition: bool, message: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="课表接入自检（会真的开一次桌宠）")
     parser.add_argument("--keep", action="store_true", help="保留截图")
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
 
     # 新版桌宠的对话模块带 QtWebEngine，这个属性必须在 QApplication 之前设好，
     # 否则 PetWindow 一 import 就报 "initialized from a plugin"，找宿主直接失败。

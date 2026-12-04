@@ -196,7 +196,6 @@ class _SessionItem(QWidget):
     def eventFilter(self, obj, event):
         from PyQt5.QtCore import QEvent
         if obj is self._edit and event.type() == QEvent.KeyPress:
-            from PyQt5.QtGui import QKeyEvent
             if event.key() == Qt.Key_Escape:
                 self._cancel()
                 return True

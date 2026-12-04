@@ -29,10 +29,7 @@ ChatClient 的 user_text 传该数组即可；history 里同样存该结构。
 # 经 _facade_attr()/_rq() 回读 facade，`mock.patch.object(ai_client,
 # "web_search")`、`ac.requests = fake` 等既有注入方式不受拆分影响。
 
-import base64
-import hashlib
 import json
-import tempfile
 import threading
 import time
 from pathlib import Path

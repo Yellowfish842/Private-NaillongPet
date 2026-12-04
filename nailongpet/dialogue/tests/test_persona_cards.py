@@ -1,6 +1,5 @@
 """人设卡外置（方案九 9.2）单测：目录加载、坏卡兜底、导出回读。"""
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path

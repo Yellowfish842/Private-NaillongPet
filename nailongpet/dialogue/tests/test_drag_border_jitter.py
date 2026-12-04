@@ -32,7 +32,7 @@ import unittest.mock as mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
-from PyQt5.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QWindow
 from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
 

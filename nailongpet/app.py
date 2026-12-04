@@ -251,7 +251,7 @@ def main(argv=None):
     app.aboutToQuit.connect(ui.shutdown)
     ui.place_and_show()
     from .launch import BackgroundControl
-    control = BackgroundControl(app)
+    BackgroundControl(app)
     if args.selftest:
         ui.start_selftest()
     return app.exec_()

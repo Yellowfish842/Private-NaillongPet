@@ -29,8 +29,7 @@ NailongPet_Timetable/
 ├─ data/                   settings.json、timetable.db、backup/、自检截图
 ├─ requirements.txt        PyQt5（接入桌宠时还需要 PyQtWebEngine）
 ├─ run_panel.bat           独立面板
-├─ run_integrated.bat      奶龙 + 课表
-├─ run_all.bat             奶龙 + 课表 + 资料库 + 对话
+├─ run_integrated.bat      统一奶龙入口（含课表）
 ├─ run_checks.bat          测试 + 界面自检 + 接入自检
 └─ README.md               本说明
 ```
@@ -39,9 +38,7 @@ NailongPet_Timetable/
 
 双击 `run_panel.bat`：只开课表面板（第一次会铺一份演示课表，方便先看效果）。
 
-双击 `run_integrated.bat`：启动奶龙，**右键奶龙 → 📅 课表**。
-
-双击 `run_all.bat`：奶龙 + 课表 + 资料库 + 对话，一个入口（同 `run_all.py`）。
+双击 `run_integrated.bat`：启动统一奶龙，**右键奶龙 → 课表**。
 
 命令行：
 
@@ -104,7 +101,7 @@ integration = attach(pet)     # pet 就是项目里的 PetWindow 实例
 两条路同时触发也只会有一个面板。找不到宿主就退化成独立面板。
 
 新版桌宠的对话模块用 QtWebEngine，所以 `requirements.txt` 里带了 `PyQtWebEngine`；
-接入入口（`timetable/integrate.py`、`run_all.py`）都在 `QApplication` 之前设好
+接入入口（`timetable/integrate.py`、`nailongpet/app.py`）都在 `QApplication` 之前设好
 `AA_ShareOpenGLContexts` 与高分屏策略。
 
 ## 自检与测试

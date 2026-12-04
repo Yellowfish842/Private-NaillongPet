@@ -16,11 +16,11 @@
 import shutil
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QSize
+from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPixmap, QImage
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFileDialog,
-    QFrame, QStackedWidget, QScrollArea,
+    QFrame,
 )
 
 try:

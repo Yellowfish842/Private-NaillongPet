@@ -300,7 +300,6 @@ class AvatarDuringStreamTests(WindowCase):
     def test_avatar_change_keeps_reasoning_and_steps(self):
         win = self._win()
         client = self._launch(win)
-        sig_reasoning = getattr(client, "sig_reasoning", None)
         win._on_reasoning("先想想")            # 思考流先到
         win._on_client_status("🔍 正在搜索")   # 步骤行
         win._on_user_avatar_changed()

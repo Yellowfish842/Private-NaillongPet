@@ -20,21 +20,19 @@
 # 共享常量（PRESETS、认真横幅、蓝色锁定样式）仍在本模块，
 # mixin 运行时经 _main() 延迟读取；方法经 MRO 查找，self 上
 # 的控件与状态属性不区分归属。
-from PyQt5.QtCore import Qt, QSize, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QSlider, QSpinBox, QPlainTextEdit, QFrame,
-    QStackedWidget, QCheckBox, QMessageBox, QScrollArea,
+    QStackedWidget, QCheckBox, QScrollArea,
 )
 
 try:
     from . import ai_config
-    from .ai_client import normalize_base
     from .ui_kit import apply_chat_style
     from . import icons
 except ImportError:  # 被当成普通脚本运行
     import ai_config
-    from ai_client import normalize_base
     from ui_kit import apply_chat_style
     import icons
 
@@ -51,12 +49,10 @@ PRESETS = [
 
 
 try:
-    from .login_parts.login_flow_mixin import (
-        LoginFlowMixin, _ModelListWorker, _TestWorker)
+    from .login_parts.login_flow_mixin import LoginFlowMixin
     from .login_parts.settings_flow_mixin import SettingsFlowMixin
 except ImportError:  # 被当成普通脚本运行
-    from login_parts.login_flow_mixin import (
-        LoginFlowMixin, _ModelListWorker, _TestWorker)
+    from login_parts.login_flow_mixin import LoginFlowMixin
     from login_parts.settings_flow_mixin import SettingsFlowMixin
 
 

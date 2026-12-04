@@ -45,7 +45,7 @@ def _load_ax():
         return False
     try:
         import ctypes
-        from ctypes import POINTER, c_char_p, c_double, c_int, c_void_p
+        from ctypes import POINTER, c_double, c_int, c_void_p
         import Foundation  # noqa: F401  NSString（toll-free 传参用）
         import AppKit      # noqa: F401  NSWorkspace（取前台应用）
         ax = ctypes.CDLL("/System/Library/Frameworks/"
@@ -169,10 +169,9 @@ def _enable_ax_manual(libs, app_elem):
 
 def _read_frontmost_selected():
     """真正干活的一段（测试里整只替换）。失败一律返回 None。"""
-    import ctypes
     from ctypes import c_void_p
     libs = _STATE["libs"]
-    ax, cf = libs["ax"], libs["cf"]
+    ax = libs["ax"]
     pid = _frontmost_pid(libs)
     if pid is None or pid == os.getpid():
         return None            # 前台就是奶龙自己：选区早被采样缓存了

@@ -6,7 +6,7 @@
 
 ```text
 NailongPet_Materials/
-├─ materials/             资料库模块（搜索、导入、分类、删除、面板、接入器）
+├─ materials/             资料库模块（搜索、导入、分类、删除、面板）
 ├─ tests/                 20 个服务层与聊天接入测试
 ├─ data/                  演示资料、SQLite 数据库和界面截图
 ├─ requirements.txt       依赖清单
@@ -66,7 +66,7 @@ py -3 -m venv .venv
 - 独立资料库面板：科目筛选、搜索、添加、刷新、打开资料；
 - 导入文件时选择已有类别，或在同一个下拉框里新建类别；
 - 删除资料：确认后删除数据库行、资料副本和正文缓存，不删除最初的原文件；
-- 接入版：复用原 `PetWindow`，通过 `sig_open_materials` 信号连接，不改原 `pet_window.py`；
+- 接入版：由 `nailongpet/app.py` 直接装配，与课表、对话共用同一个桌宠窗口；
 - 中文/英文关键词搜索，`search_docs(q)` 严格返回 `{title, path, snippet}`；
 - PDF / DOCX / PPTX 解析依赖已在本机 Python 3.13 安装。
 

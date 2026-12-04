@@ -28,7 +28,7 @@ from .model import (                                 # noqa: E402,F401
     Session,
     Term,
 )
-from .service import ImportResult, TimetableService  # noqa: E402,F401
+from .service import TimetableService  # noqa: E402,F401
 from .settings import Settings                       # noqa: E402,F401
 
 __all__ = [
@@ -36,7 +36,6 @@ __all__ = [
     "COLOR_PALETTE",
     "Course",
     "DEFAULT_PERIODS",
-    "ImportResult",
     "Session",
     "Settings",
     "Term",
@@ -44,11 +43,8 @@ __all__ = [
     "__version__",
     "attach",
     "briefing",
-    "ics",
     "open_panel",
     "seed",
-    "sources",
-    "textract",
     "weeks",
 ]
 

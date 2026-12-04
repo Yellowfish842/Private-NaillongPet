@@ -18,7 +18,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from timetable import weeks as wk                 # noqa: E402
-from timetable.model import Term                  # noqa: E402
 from timetable.service import TimetableService    # noqa: E402
 
 
@@ -68,7 +67,7 @@ class ServiceTestCase(unittest.TestCase):
         self.assertIsNot(first, third)
 
     def test_local_source_reports_demo_label(self):
-        board = self.service.board(prefer="local")
+        board = self.service.board()
         self.assertEqual(board.source, "demo")
         self.assertEqual(board.source_label, "演示数据")
 

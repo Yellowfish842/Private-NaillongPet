@@ -348,16 +348,6 @@ class PetWindow(QWidget):
 
     # ================= 内部 =================
     def _on_menu(self, text, sig):
-        # 诊断日志：记录每次菜单点击的 text/信号/分支（排查"待接入"问题）
-        try:
-            from tempfile import gettempdir
-            with open(str(Path(gettempdir()) / "pet_menu_log.txt"), "a",
-                      encoding="utf-8") as f:
-                f.write("click text=%r sig=%s is_chat=%s\n" % (
-                    text, getattr(sig, "signal", "?"),
-                    getattr(sig, "signal", "") == self.sig_open_chat.signal))
-        except Exception:
-            pass
         # 公开入口信号是菜单点击的稳定契约：每次点击恰好发出一次。
         # 具体页面由 app.py 的旧式 menu_handler 或集成层负责打开。
         sig.emit()

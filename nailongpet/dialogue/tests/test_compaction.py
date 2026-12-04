@@ -2,8 +2,7 @@
 import unittest
 
 from nailongpet.dialogue.compaction import (
-    DEFAULT_CONTEXT_BUDGET, KEEP_RECENT_TOKENS, MEMO_TRIGGER_RATIO,
-    build_model_history, estimate_tokens,
+    DEFAULT_CONTEXT_BUDGET, KEEP_RECENT_TOKENS, build_model_history, estimate_tokens,
 )
 
 
@@ -59,7 +58,6 @@ class BuildModelHistoryTests(unittest.TestCase):
         big = [{"role": "user" if i % 2 == 0 else "assistant",
                 "content": "内容" * 580} for i in range(30)]
         memo1 = None
-        last_text = ""
 
         def summarize(texts):
             return "合并纪要（第%d次）" % len(texts)

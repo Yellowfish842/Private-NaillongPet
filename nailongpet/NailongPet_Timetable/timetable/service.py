@@ -17,40 +17,15 @@
 from __future__ import annotations
 
 import json
-import sys
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from . import seed, weeks as wk
-from .model import COLOR_PALETTE, Board, Course, Session, Term
+from .model import Board, Term
 from .settings import Settings
 from .store import Store
 
 BACKUP_KEEP = 12
-
-
-@dataclass
-class ImportResult:
-    ok: bool = False
-    source: str = ""
-    message: str = ""
-    courses: int = 0
-    sessions: int = 0
-    periods: int = 0               # 这次顺带换掉的作息有几节（0 = 没动作息）
-    warnings: list[str] = field(default_factory=list)
-
-    def summary(self) -> str:
-        if not self.ok:
-            return self.message or "导入失败"
-        text = "导入 {0} 门课、{1} 节课".format(self.courses, self.sessions)
-        if self.periods:
-            text += "，课节时间换成 {0} 节".format(self.periods)
-        if self.warnings:
-            text += "（{0} 条提示）".format(len(self.warnings))
-        return text
-
-
 
 
 def _time_minutes(value) -> int | None:
@@ -90,7 +65,6 @@ class TimetableService:
         self._settings_mtime = self._mtime(self.settings_path)
         self._board: Board | None = None
         self._board_revision = -1
-        self._board_request = ""
 
     # ------------------------------------------------------------------
     # 基础
@@ -135,41 +109,29 @@ class TimetableService:
         self._board_revision = -1
 
     # ------------------------------------------------------------------
-    # 接口探测
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
     # 读：组装 Board
     # ------------------------------------------------------------------
-    def board(self, prefer: str = "local", refresh: bool = False) -> Board:
+    def board(self, refresh: bool = False) -> Board:
         """组装只读快照。课表是手动维护的，所以这里只读本地库（可选铺演示数据）。"""
-        request = (prefer or "local").strip().lower()
         revision = self.store.revision()
         if (
             not refresh
             and self._board is not None
             and self._board_revision == revision
-            and self._board_request == request
         ):
             return self._board
 
         warnings: list[str] = []
-        key = "local"
-        if request == "demo" and self.allow_demo:
-            key = "demo"
-            self.seed_demo()
-        elif self.allow_demo and self.store.is_empty():
+        if self.allow_demo and self.store.is_empty():
             self.seed_demo()
             warnings.append("课表是空的，已铺一份演示数据（右键课程可以改，也可以全删了自己加）")
 
-        board = self._local_board(key, warnings)
+        board = self._local_board(warnings)
         self._board = board
         self._board_revision = self.store.revision()
-        self._board_request = request
         return board
 
-    def _local_board(self, key: str, warnings: list[str]) -> Board:
+    def _local_board(self, warnings: list[str]) -> Board:
         settings = self.settings()
         courses = self.store.courses()
         sessions = self.store.sessions()
@@ -190,7 +152,7 @@ class TimetableService:
             courses=courses,
             sessions=sessions,
             periods=list(settings.periods),
-            source=actual if key in ("local", "auto") else key,
+            source=actual,
             source_label=label,
             source_detail=detail,
             warnings=warnings,
@@ -265,22 +227,10 @@ class TimetableService:
         return deleted
 
     # ------------------------------------------------------------------
-    # 导入 / 导出
-    # ------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-    # ------------------------------------------------------------------
     # 导出 / 备份
     # ------------------------------------------------------------------
     def payload(self) -> dict:
-        board = self._local_board("local", [])
+        board = self._local_board([])
         courses = {course.id: course for course in board.courses}
         term = board.term
         return {

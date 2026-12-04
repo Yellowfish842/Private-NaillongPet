@@ -26,11 +26,9 @@ from .qtcompat import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     Qt,
-    QTextBrowser,
     QVBoxLayout,
     exec_dialog,
 )

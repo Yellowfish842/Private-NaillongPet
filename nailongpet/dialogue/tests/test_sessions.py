@@ -274,7 +274,6 @@ class LabelHelperTests(SessionsTestBase):
     def test_label_done_ignores_other_session(self):
         """AI 返回时用户已切走：标签只写回原会话，不污染当前会话。"""
         win = self._win()
-        sid = win._session["id"]
         win._on_label_done("s-other", "傲娇奶龙")
         # 当前会话是默认人设，只有自己的「经典奶龙」，绝不会被写入
         # 其他会话的「傲娇奶龙」

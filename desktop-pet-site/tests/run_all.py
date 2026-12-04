@@ -13,9 +13,9 @@ HERE = Path(__file__).resolve().parent
 SITE = HERE.parent
 
 STEPS = [
-    ("解释器差分测试（对照真实 Python）", ["python", "tests/run_diff.py"]),
+    ("解释器差分测试（对照真实 Python）", [sys.executable, "tests/run_diff.py"]),
     ("练习自检（可解 + 初始代码不解）", ["node", "tests/check_exercises.mjs"]),
-    ("练习判题标准复核（真实 Python）", ["python", "tests/verify_exercises.py"]),
+    ("练习判题标准复核（真实 Python）", [sys.executable, "tests/verify_exercises.py"]),
     ("课程内容自检（可运行示例 + 引用）", ["node", "tests/check_content.mjs"]),
     ("站点渲染自检（路由 + 判题链路）", ["node", "tests/check_site.mjs"]),
     ("打包（含包内自检）", ["node", "tests/package.mjs"]),

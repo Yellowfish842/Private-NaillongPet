@@ -683,3 +683,25 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **锁**：`tests/test_service.py` 只保留手动路径用例（33 个），
   `tests/test_app_routing.py` 锁住 `auto_attach=False` 的路由；
   `tools/gui_check.py` 的 [12] 用 `save_settings(periods=...)` 而不是导入来改作息。
+
+## 37. 仓库精简：删除未引用的旧骨架、探针和重复入口（2026-12-04）
+
+- **背景**：课程项目按四人分工保留 `dialogue/`、`NailongPet_Materials/`、
+  `NailongPet_Timetable/`、`desktop/`、`canvas/` 等目录，但根目录和若干
+  子目录仍残留早期原型。
+- **删除项**：根目录 `pet_core.py`、5 个 `dnd_*.py` 拖放探针、动画占位
+  标记文件；未被代码引用的 `ai_idle_*`、`idle_sheet_procedural*`、
+  `idle_sheet_before_origin_main.png` 备份素材；旧界面截图；资料库重复的
+  `materials/integrate.py` 与嵌套依赖清单；课表重复的 `run_all.py` /
+  `run_all.bat` 整套启动器。
+- **保留原则**：统一入口始终是 `nailongpet/app.py` 与 `nailongpet/launch.py`；
+  四个分工目录及其独立面板/测试入口保留。`timetable` 仍可用
+  `python -m timetable.panel` 单独调试，资料库仍可用
+  `python -m materials.panel` 单独调试。
+- **顺带简化**：课表去掉已失效的 `--source`、`initial_source`、导入结果类、
+  空导入代码段和重复数据源缓存字段；桌面入口去掉临时诊断文件写入；清理
+  生产代码与测试中的未使用导入/局部变量。网页自检改为使用
+  `sys.executable`，不再依赖系统里恰好存在 `python` 命令；打包脚本在
+  macOS/Linux 使用系统 `zip`，Windows 继续使用 PowerShell。
+- **验证**：最终以 `./run_tests.sh` 全量回归为准。后续若需要旧原型，从 Git
+  历史恢复，不要把旧副本重新放回仓库根目录。

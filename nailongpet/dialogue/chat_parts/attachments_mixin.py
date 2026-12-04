@@ -3,7 +3,7 @@
 import base64
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF, \
+from PyQt5.QtCore import Qt, QUrl, QBuffer, QIODevice, QRect, QRectF, \
     QPointF
 from PyQt5.QtGui import (QFont, QFontMetrics, QPixmap, QTextDocument,
                          QTextImageFormat, QTextCharFormat, QPainter, QPen,
@@ -13,12 +13,10 @@ from PyQt5.QtWidgets import (QFileDialog, QWidget, QGraphicsBlurEffect,
 
 try:
     from ..file_extract import describe_file
-    from ..markdown_render import _esc_html
     from .common import (MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS,
                          _input_capsule_label)
 except ImportError:
     from file_extract import describe_file
-    from markdown_render import _esc_html
     from chat_parts.common import (MAX_ATTACHMENTS, IMAGE_EXTS,
                                    _SUPPORTED_EXTS, _input_capsule_label)
 
