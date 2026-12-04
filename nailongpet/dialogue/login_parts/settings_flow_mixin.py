@@ -123,7 +123,7 @@ class SettingsFlowMixin(object):
         self._ck_web.setEnabled(not on)
         self._ck_web.setToolTip(
             "认真模式固定先联网查证再回答；关闭认真模式后恢复你的偏好"
-            if on else "允许 AI 自己决定要不要上网搜资料来回答")
+            if on else "允许智能助手自己决定要不要上网搜资料来回答")
         # 人设三件套交给 _sync_persona_widgets 统一裁决（叠加锁定）
         self._sync_persona_widgets()
 
@@ -203,7 +203,7 @@ class SettingsFlowMixin(object):
             else:
                 self._ck_persona.setToolTip(
                     "认真模式下人设卡不生效（奶龙停止角色扮演，"
-                    "化身强力 AI 助手）；关闭认真模式后恢复")
+                    "化身强力智能助手）；关闭认真模式后恢复")
         elif not self._persona_locked:
             self._ck_persona.setToolTip(
                 "开启后奶龙会完全扮演下面的人设角色；不开启则没有性格设定，"
@@ -228,7 +228,7 @@ class SettingsFlowMixin(object):
             if hit:
                 ret = QMessageBox.warning(
                     self, "人设可能无效",
-                    "人设描述里包含贬义词汇「%s」，AI 大概率会拒绝配合，\n"
+                    "人设描述里包含贬义词汇「%s」，模型大概率会拒绝配合，\n"
                     "扮演会退回默认奶龙。\n\n仍要保存吗？" % hit,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
                 if ret != QMessageBox.Yes:

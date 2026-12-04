@@ -22,34 +22,34 @@ def main():
     thread.start()
 
     try:
-        section("1) Courses (the mock returns 2 per page, so the client must paginate)")
+        section("1) 课程（模拟服务每页返回 2 门，客户端需要翻页）")
         client = CanvasClient(BASE, token=TOKEN, cache_path="canvas_cache.db")
         courses, meta = client.courses()
-        print("got {0} courses, {1} page(s), from cache: {2}".format(
+        print("读取到 {0} 门课程，{1} 页，来自缓存：{2}".format(
             len(courses), meta["pages"], meta["from_cache"]))
         for c in courses:
             print("  - [{0}] {1} ({2})".format(c["id"], c["name"], c["course_code"]))
 
-        section("2) Assignments (due date and submission state)")
+        section("2) 作业（截止时间与提交状态）")
         assignments, meta = client.assignments(101)
-        print("{0} assignments, {1} page(s)".format(len(assignments), meta["pages"]))
+        print("{0} 项作业，{1} 页".format(len(assignments), meta["pages"]))
 
-        mark_map = {"unsubmitted": "Not submitted", "submitted": "Submitted", "graded": "Graded"}
+        mark_map = {"unsubmitted": "未提交", "submitted": "已提交", "graded": "已评分"}
         for a in assignments:
             sub = a.get("submission") or {}
             state = sub.get("workflow_state")
             if state in mark_map:
                 mark = mark_map[state]
             else:
-                mark = "Unknown"
-            print("  - {0:26s} DDL {1}  [{2}]".format(
+                mark = "未知"
+            print("  - {0:26s} 截止 {1}  [{2}]".format(
                 a["name"], human_due(a.get("due_at")), mark))
 
         line()
-        print("3) Planner view (assignments and calendar events in one call)")
+        print("3) 日程视图（一次读取作业和日历事件）")
         line()
         items, meta = client.planner_items("2026-10-01", "2026-10-31")
-        print("{0} items, {1} page(s)".format(len(items), meta["pages"]))
+        print("{0} 项，{1} 页".format(len(items), meta["pages"]))
         for it in items:
             p = it.get("plannable", {})
             when = p.get("due_at") or p.get("start_at")
@@ -57,21 +57,21 @@ def main():
                 it.get("plannable_type", "?"), p.get("title", "?"), human_due(when)))
 
         line()
-        print("4) Error handling: a deliberately wrong token")
+        print("4) 错误处理：故意使用错误令牌")
         line()
         bad = CanvasClient(BASE, token="wrong-token", cache_path=None)
         try:
             bad.courses()
-            print("  unexpected: no error was raised")
+            print("  意外：没有抛出错误")
         except CanvasAuthError as e:
-            print("  caught CanvasAuthError:", e)
+            print("  捕获 CanvasAuthError：", e)
 
         line()
-        print("5) Offline fallback: read the cache only")
+        print("5) 离线兜底：只读取缓存")
         line()
         client.offline = True
         cached_courses, meta2 = client.courses()
-        print("offline still got {0} courses, from cache: {1}".format(
+        print("离线仍读取到 {0} 门课程，来自缓存：{1}".format(
             len(cached_courses), meta2["from_cache"]))
         client.close()
 
@@ -80,7 +80,7 @@ def main():
         server.server_close()
 
     print()
-    print("Demo finished. Point BASE at your school and use a real token for production.")
+    print("演示结束。正式使用时请把基础地址改成学校地址，并换用真实访问令牌。")
 
 
 if __name__ == "__main__":

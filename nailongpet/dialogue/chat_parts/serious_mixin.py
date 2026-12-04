@@ -39,7 +39,7 @@ class SeriousModeMixin(object):
         # 状态反馈：开启=明确告知奶龙已经「卸下人设、化身强力助手」
         # （状态栏 + 鼠标附近气泡双保险，确保用户看见）
         self._flash_feedback(
-            "奶龙停止角色扮演，化身强力AI助手：先联网查证再回答"
+            "奶龙停止角色扮演，化身强力智能助手：先联网查证再回答"
             if checked else "已切回闲聊模式，奶龙的人设回来啦")
 
     def _sync_serious_btn(self):
@@ -117,6 +117,6 @@ class SeriousModeMixin(object):
             except (TypeError, ValueError):
                 continue
         if total > 0:
-            self._lbl_tokens.setText("累计 %s tokens" % format(total, ","))
+            self._lbl_tokens.setText("累计 %s 令牌" % format(total, ","))
         else:
             self._lbl_tokens.setText("")

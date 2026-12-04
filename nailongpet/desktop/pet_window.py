@@ -101,7 +101,7 @@ class PetWindow(QWidget):
         if ai_config.is_logged_in():
             hello = self._persona_hello()
         else:
-            hello = "嗨！右键我 →「对话」登录 AI 就能聊天啦"
+            hello = "嗨！右键我 →「对话」登录智能助手就能聊天啦"
         QTimer.singleShot(400, lambda: self.show_bubble(hello, 4000))
 
     def _persona_hello(self):
@@ -314,7 +314,7 @@ class PetWindow(QWidget):
         """对话入口：未接入 API 时先弹「奶龙的智能大脑」API 接入界面。"""
         cfg = ai_config.load_config()
         if not ai_config.is_logged_in(cfg):
-            self.show_bubble("还没接入 API，打开设置…", 1500)
+            self.show_bubble("还没接入智能助手，打开设置…", 1500)
             self._open_brain(first_time=True)
             return
         self._ensure_chat().show_chat()
@@ -328,7 +328,7 @@ class PetWindow(QWidget):
         from ..dialogue import BrainDialog
         dlg = BrainDialog(self)
         if first_time:
-            dlg.setWindowTitle("奶龙的智能大脑 · API 接入")
+            dlg.setWindowTitle("奶龙的智能大脑 · 接口接入")
         dlg.exec_()
         if not dlg.config_changed:
             return

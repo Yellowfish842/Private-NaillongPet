@@ -10,9 +10,9 @@ __all__ = ["snapshot", "assignments", "upcoming", "materials",
 
 def _course_error(code, what, exc):
     if isinstance(exc, CanvasAuthError):
-        return "{0} {1}: no access (this course may be restricted; other courses are unaffected)".format(
+        return "{0} {1}：没有访问权限（这门课程可能受限，其他课程不受影响）".format(
             code, what)
-    return "{0} {1} failed: {2}".format(code, what, exc)
+    return "{0} {1}失败：{2}".format(code, what, exc)
 
 
 def _client(offline=False):
@@ -51,18 +51,18 @@ def _submission_state(assignment):
     raw = sub.get("workflow_state") or ""
 
     names = {
-        "unsubmitted": "Not submitted",
-        "submitted": "Submitted",
-        "graded": "Graded",
-        "pending_review": "Pending review",
+        "unsubmitted": "未提交",
+        "submitted": "已提交",
+        "graded": "已评分",
+        "pending_review": "待批阅",
     }
     if raw in names:
         if raw == "unsubmitted" and (sub.get("attempt") or sub.get("submitted_at")):
-            return "Submitted"          # Canvas 状态有时没跟上，但有提交记录就是交过了
+            return "已提交"          # Canvas 状态有时没跟上，但有提交记录就是交过了
         return names[raw]
     if sub.get("submitted_at"):
-        return "Submitted"
-    return "Unknown"
+        return "已提交"
+    return "未知"
 
 
 def _iso(dt):
@@ -72,16 +72,16 @@ def _iso(dt):
 
 
 SUBMIT_LABELS = {
-    "online_upload": "Online upload",
-    "online_text_entry": "Online upload",
-    "online_url": "Online upload",
-    "student_annotation": "Online annotation",
-    "media_recording": "Media recording",
-    "online_quiz": "Quiz",
-    "discussion_topic": "Discussion",
-    "external_tool": "External tool",
-    "on_paper": "Paper submission",
-    "none": "No submission needed",
+    "online_upload": "在线提交",
+    "online_text_entry": "在线提交",
+    "online_url": "在线提交",
+    "student_annotation": "在线批注",
+    "media_recording": "媒体录制",
+    "online_quiz": "测验",
+    "discussion_topic": "讨论",
+    "external_tool": "外部工具",
+    "on_paper": "纸质提交",
+    "none": "无需提交",
 }
 
 
@@ -94,15 +94,15 @@ def _submit_info(assignment):
         types.append(str(t))
 
     if sub.get("excused"):
-        return False, "Excused", types
+        return False, "已免交", types
     if assignment.get("published") is False:
-        return False, "Not published yet", types
+        return False, "尚未发布", types
     if assignment.get("grading_type") == "not_graded":
-        return False, "Not graded", types
+        return False, "不计分", types
     if raw_types is None:
-        return True, "Unknown method", types
+        return True, "未知方式", types
     if not types or types == ["none"]:
-        return False, "No submission needed", types
+        return False, "无需提交", types
 
     labels = []
     for t in types:
@@ -111,7 +111,7 @@ def _submit_info(assignment):
             labels.append(label)
     text = "/".join(labels)
     if not text:
-        text = "Unknown method"
+        text = "未知方式"
     return True, text, types
 
 
@@ -161,9 +161,9 @@ def _folder_index(folders):
 def _file_path(folder_id, index):
     info = index.get(folder_id)
     if info is None:
-        return ["(Uncategorized)"]
+        return ["（未分类）"]
     if not info["path"]:
-        return ["(Course root)"]
+        return ["（课程根目录）"]
     return info["path"]
 
 
@@ -237,9 +237,9 @@ def _assignment_row(client, info, a, rules):
     need, kind, types = _submit_info(a)
     unlock = parse_due(a.get("unlock_at"))
     if unlock is not None and unlock > datetime.now(timezone.utc):
-        need, kind = False, "Opens later"
+        need, kind = False, "稍后开放"
     elif _ignored(info["code"] or info["name"], a.get("name") or "", rules):
-        need, kind = False, "Ignored by rule"
+        need, kind = False, "已被规则忽略"
     return {
         "id": a.get("id"),
         "course_id": info["id"],
@@ -262,7 +262,7 @@ def _collect_assignments(client, courses, result):
         try:
             items, meta = client.assignments(info["id"])
         except CanvasError as e:
-            result["errors"].append(_course_error(info["code"] or info["name"], "Assignments", e))
+            result["errors"].append(_course_error(info["code"] or info["name"], "作业", e))
             continue
         result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
         for a in items:
@@ -280,10 +280,10 @@ def _collect_upcoming(client, result, days_ahead):
     result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
 
     names = {
-        "assignment": "Assignments",
-        "quiz": "Quiz",
-        "calendar_event": "Event",
-        "discussion_topic": "Discussion",
+        "assignment": "作业",
+        "quiz": "测验",
+        "calendar_event": "日程",
+        "discussion_topic": "讨论",
     }
     for it in items:
         p = it.get("plannable") or {}
@@ -324,7 +324,7 @@ def _collect_materials(client, courses, result):
         try:
             files, meta = client.files(info["id"])
         except CanvasError as e:
-            result["errors"].append(_course_error(info["code"] or info["name"], "Files", e))
+            result["errors"].append(_course_error(info["code"] or info["name"], "文件", e))
             continue
         result["from_cache"] = result["from_cache"] or meta.get("from_cache", False)
         try:
@@ -347,7 +347,7 @@ def assignments(offline=False):
         result["from_cache"] = cached
         _collect_assignments(client, courses, result)
     except CanvasError as e:
-        result["errors"].append("Course list failed: {0}".format(e))
+        result["errors"].append("课程列表读取失败：{0}".format(e))
     finally:
         client.close()
     return result
@@ -379,7 +379,7 @@ def materials(offline=False):
         result["from_cache"] = cached
         _collect_materials(client, courses, result)
     except CanvasError as e:
-        result["errors"].append("Course list failed: {0}".format(e))
+        result["errors"].append("课程列表读取失败：{0}".format(e))
     finally:
         client.close()
     return result
@@ -396,7 +396,7 @@ def snapshot(days_ahead=14, offline=False):
 
     client, err = _open(offline)
     if client is None:
-        data["errors"].append("Course list failed: " + err)
+        data["errors"].append("课程列表读取失败：" + err)
         return data
 
     errors = []
@@ -411,11 +411,11 @@ def snapshot(days_ahead=14, offline=False):
         _collect_assignments(client, courses, a)
         _collect_materials(client, courses, m)
     except CanvasError as e:
-        errors.append("Course list failed: {0}".format(e))
+        errors.append("课程列表读取失败：{0}".format(e))
     try:
         _collect_upcoming(client, u, days_ahead)
     except CanvasError as e:
-        u["errors"].append("Calendar failed: {0}".format(e))
+        u["errors"].append("日历读取失败：{0}".format(e))
     finally:
         client.close()
 
@@ -427,14 +427,14 @@ def snapshot(days_ahead=14, offline=False):
     return data
 
 
-SUBMITTED_STATES = set(["Submitted", "Graded", "Pending review"])
+SUBMITTED_STATES = set(["已提交", "已评分", "待批阅"])
 
 
 def group_assignments(items, now=None):
     if now is None:
         now = datetime.now(timezone.utc)
 
-    buckets = {"To hand in": [], "Handed in": [], "No submission needed": []}
+    buckets = {"待提交": [], "已提交": [], "无需提交": []}
     overdue = 0
     total = 0
 
@@ -468,17 +468,17 @@ def group_assignments(items, now=None):
             overdue = overdue + 1
 
         if not need:
-            buckets["No submission needed"].append(a)
+            buckets["无需提交"].append(a)
         elif submitted:
-            buckets["Handed in"].append(a)
+            buckets["已提交"].append(a)
         else:
-            buckets["To hand in"].append(a)
+            buckets["待提交"].append(a)
 
     groups = []
-    for section in ("To hand in", "Handed in", "No submission needed"):
+    for section in ("待提交", "已提交", "无需提交"):
         by_course = {}
         for a in buckets[section]:
-            code = a.get("course") or "(Unknown course)"
+            code = a.get("course") or "（未知课程）"
             by_course.setdefault(code, []).append(a)
 
         rows_of_course = []
@@ -489,9 +489,9 @@ def group_assignments(items, now=None):
 
     stats = {
         "total": total,
-        "unsubmitted": len(buckets["To hand in"]),
-        "submitted": len(buckets["Handed in"]),
-        "no_submit": len(buckets["No submission needed"]),
+        "unsubmitted": len(buckets["待提交"]),
+        "submitted": len(buckets["已提交"]),
+        "no_submit": len(buckets["无需提交"]),
         "overdue": overdue,
     }
     return groups, stats
@@ -515,7 +515,7 @@ def group_materials(items):
         path = tuple(raw_path)
         f["_folder"] = path
 
-        course = f.get("course") or "(Unknown course)"
+        course = f.get("course") or "（未知课程）"
         if course not in by_course:
             by_course[course] = {}
         if path not in by_course[course]:

@@ -74,7 +74,7 @@ def normalize_base(api_base):
     """把用户填的地址整理成 .../v1/chat/completions。容忍各种写法。"""
     base = (api_base or "").strip()
     if not base:
-        raise ChatError("API 地址为空，请在「奶龙的智能大脑」里填写")
+        raise ChatError("接口地址为空，请在「奶龙的智能大脑」里填写")
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
     base = base.rstrip("/")
@@ -101,7 +101,7 @@ def error_message(resp, status, text):
         pass
     detail = (detail or (text or "").strip()[:200]).strip()
     if status in (401, 403):
-        head = "API Key 无效或没有权限（%d）" % status
+        head = "接口密钥无效或没有权限（%d）" % status
     elif status == 402:
         head = "账户余额不足（402）"
     elif status == 429:
@@ -127,9 +127,9 @@ def list_models(cfg):
         resp = request_with_fallback(rq, "get", url, headers=headers,
                                      timeout=(8, 15))
     except rq.Timeout:
-        raise ChatError("连接超时，请检查 API 地址或网络")
+        raise ChatError("连接超时，请检查接口地址或网络")
     except rq.ConnectionError:
-        raise ChatError("网络连接失败，请检查 API 地址或网络")
+        raise ChatError("网络连接失败，请检查接口地址或网络")
     if resp.status_code != 200:
         raise ChatError(error_message(resp, resp.status_code, resp.text))
     try:
@@ -451,7 +451,7 @@ def _stream_round(payload, stop_event):
                 retried_same = True
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            raise ChatError("连接超时了，检查一下网络或 API 地址")
+            raise ChatError("连接超时了，检查一下网络或接口地址")
         except rq.exceptions.RequestException as e:
             raise ChatError("网络异常：%s" % e)
 

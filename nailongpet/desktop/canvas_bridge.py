@@ -112,7 +112,7 @@ class CanvasBridge(QObject):
         if data.get("_error"):
             text = data["_error"]
             if "401" in text or "revoked" in text.lower():
-                self._ask_token("Canvas token 失效了")
+                self._ask_token("Canvas 访问令牌失效了")
             elif self._kind != "auto":
                 self._say("Canvas 没连上：\n" + text[:70], 7000)
             return
@@ -153,7 +153,7 @@ class CanvasBridge(QObject):
         """
         groups, _stats = api.group_assignments(data.get("assignments") or [])
         rows = [(course, a)
-                for section, by_course in groups if section == "To hand in"
+                for section, by_course in groups if section == "待提交"
                 for course, items in by_course for a in items]
         rows.sort(key=lambda pair: pair[1].get("due_iso") or "9999")
 
@@ -188,9 +188,9 @@ class CanvasBridge(QObject):
             head += "（{0} 份已过期）".format(overdue)
         self.pet.show_bubble_lines(head, items, 12000)
 
-    def _ask_token(self, head="还没配 Canvas token"):
-        """引导填/更新 token：气泡里给一行可点的入口，点了直接开设置框。"""
-        self.pet.show_bubble_lines(head, [("· 点这里填写 Canvas token", {"action": "settings"})], 12000)
+    def _ask_token(self, head="还没配置 Canvas 访问令牌"):
+        """引导填写或更新访问令牌：气泡里给一行可点击入口，点了直接开设置框。"""
+        self.pet.show_bubble_lines(head, [("· 点这里填写 Canvas 访问令牌", {"action": "settings"})], 12000)
 
     def _say(self, text, msec=3000):
         self.pet.show_bubble(text, msec)
@@ -223,7 +223,7 @@ class CanvasBridge(QObject):
         """气泡里点了作业名 → 打开详情窗口并定位到这条。"""
         if isinstance(payload, dict):
             if payload.get("action") == "settings":
-                self.open_viewer("在详情窗口里点 Settings 填 token", settings=True)
+                self.open_viewer("在详情窗口里点“设置”填写访问令牌", settings=True)
                 return
             title = (payload.get("title") or "").strip()
             self.open_viewer("已打开详情窗口 · " + title[:18], focus=title)

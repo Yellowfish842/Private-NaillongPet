@@ -20,72 +20,72 @@ def section(title):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--days", type=int, default=14, help="how many days ahead (default 14)")
+    ap.add_argument("--days", type=int, default=14, help="向后查看多少天（默认 14）")
     args = ap.parse_args()
 
 
     line()
-    print("Config")
+    print("配置")
     line()
     print("  " + token_store.describe())
     if not token_store.get_token():
-        print("\n  No token yet. Run: python setup_token.py")
+        print("\n  还没有访问令牌，请先运行：python setup_token.py")
         return 2
 
     try:
         client = CanvasClient()
     except CanvasError as e:
         print()
-        print("  Client init failed: " + str(e))
+        print("  客户端初始化失败：" + str(e))
         return 2
 
-    print("  base : " + client.base_url)
+    print("  基础地址：" + client.base_url)
 
 
-    section("1. Whose token is this")
+    section("1. 当前令牌属于谁")
     try:
         me, _meta = client.me()
         print("  {0}  (id={1}, login={2})".format(
             me.get("name", "?"), me.get("id"), me.get("login_id")))
     except CanvasAuthError:
-        print("  401: invalid token. It may be revoked, or it belongs to another Canvas.\n  Regenerate: Canvas -> Account -> Settings -> New Access Token")
+        print("  401：令牌无效，可能已被撤销或属于另一个 Canvas。\n  请重新生成：Canvas -> 账户 -> 设置 -> 新建访问令牌")
         return 1
     except CanvasError as e:
-        print("  Cannot connect: {0}".format(e))
-        print("  Check base_url, and whether the campus network is required.")
+        print("  无法连接：{0}".format(e))
+        print("  请检查基础地址，以及是否需要校园网。")
         return 1
 
 
-    section("2. My courses")
+    section("2. 我的课程")
     try:
         courses, meta = client.courses()
     except CanvasError as e:
-        print("  Fetch failed: {0}".format(e))
+        print("  读取失败：{0}".format(e))
         return 1
 
     if not courses:
-        print("  (none. Either the token lacks permission, or no courses this term)")
+        print("  （没有课程：令牌可能没有权限，或本学期没有课程）")
         return 0
 
     for c in courses:
         print("  [{0}] {1}  ({2})".format(
             c.get("id"), c.get("name", "?"), c.get("course_code", "")))
-    print("  -- {0} courses, {1} page(s)".format(len(courses), meta["pages"]))
+    print("  -- 共 {0} 门课程，{1} 页".format(len(courses), meta["pages"]))
 
 
     today = date.today()
     start = (today - timedelta(days=1)).isoformat()
     end = (today + timedelta(days=args.days)).isoformat()
 
-    section("3. Deadlines and events from {0} to {1}".format(start, end))
+    section("3. {0} 到 {1} 的截止时间和日程".format(start, end))
     try:
         items, meta = client.planner_items(start, end)
     except CanvasError as e:
-        print("  Fetch failed: {0}".format(e))
+        print("  读取失败：{0}".format(e))
         items = []
 
     if not items:
-        print("  (nothing scheduled in this window)")
+        print("  （这个时间段没有安排）")
     else:
         def when_of(item):
             p = item.get("plannable") or {}
@@ -94,8 +94,8 @@ def main():
                 return t
             return "9999"
 
-        names = {"assignment": "Assignments", "calendar_event": "Event",
-                 "quiz": "Quiz", "discussion_topic": "Discussion"}
+        names = {"assignment": "作业", "calendar_event": "日程",
+                 "quiz": "测验", "discussion_topic": "讨论"}
 
         for it in sorted(items, key=when_of):
             p = it.get("plannable") or {}
@@ -108,15 +108,15 @@ def main():
 
             print("  [{0}] {1}".format(kind, p.get("title", "?")))
             print("          {0}".format(human_due(t)))
-        print("  -- {0} items, {1} page(s)".format(len(items), meta["pages"]))
+        print("  -- 共 {0} 项，{1} 页".format(len(items), meta["pages"]))
 
 
     first = courses[0]
-    section("4. Files of course \"{0}\"".format(first.get("name")))
+    section("4. 课程「{0}」的文件".format(first.get("name")))
     try:
         files, meta = client.files(first["id"])
         if not files:
-            print("  (no accessible files in this course)")
+            print("  （这门课程没有可访问的文件）")
 
         count = 0
         for f in files:
@@ -128,16 +128,16 @@ def main():
             count = count + 1
 
         if len(files) > 10:
-            print("  ... {0} more".format(len(files) - 10))
+            print("  ... 还有 {0} 个".format(len(files) - 10))
     except CanvasError as e:
-        print("  Fetch failed (possibly a permission issue): {0}".format(e))
+        print("  读取失败（可能是权限问题）：{0}".format(e))
 
 
-    section("5. Fetch statistics")
-    print("  Where the data came from and how many pages were read is in meta:\n    meta['pages']      pages read this time\n    meta['from_cache'] whether the local cache was used\n\n  Cache file: canvas_cache.db (delete it to refetch)")
+    section("5. 读取统计")
+    print("  数据来源和读取页数在 meta 中：\n    meta['pages']      本次读取页数\n    meta['from_cache'] 是否使用本地缓存\n\n  缓存文件：canvas_cache.db（删除后会重新抓取）")
 
-    section("Next steps")
-    print("  Data flows, so you can wire it into the UI:\n    assignment UI  <- client.assignments(course_id)\n    reminders      <- client.planner_items(start, end)\n    files UI       <- client.files(course_id)\n    chat           <- feed the three sets above as context to the model\n\n  With no network set client.offline = True to read the cache instead of failing.")
+    section("下一步")
+    print("  这些数据可以接入界面：\n    作业页面  <- client.assignments(course_id)\n    提醒      <- client.planner_items(start, end)\n    文件页面  <- client.files(course_id)\n    对话      <- 把以上内容作为上下文交给模型\n\n  没有网络时可设置 client.offline = True，改为读取缓存。")
     return 0
 
 

@@ -116,7 +116,7 @@ class LoginFlowMixin(object):
     def _test_connection(self):
         data = self._collect_login()
         if not data["api_key"]:
-            self._lbl_test.setText("⚠ 先填 API Key 再测试哦")
+            self._lbl_test.setText("先填接口密钥再测试哦")
             self._lbl_test.setStyleSheet("")
             return
         self._btn_test.setEnabled(False)
@@ -151,7 +151,7 @@ class LoginFlowMixin(object):
         data = self._collect_login()
         if not data["api_key"]:
             self._lbl_test.setStyleSheet("")
-            self._lbl_test.setText("⚠ 先填 API Key 再获取模型列表哦")
+            self._lbl_test.setText("先填接口密钥再获取模型列表哦")
             return
         self._btn_models.setEnabled(False)
         self._btn_models.setText("…")
@@ -186,7 +186,7 @@ class LoginFlowMixin(object):
     def _save_login(self):
         data = self._collect_login()
         if not data["api_key"]:
-            self._lbl_test.setText("⚠ API Key 不能为空")
+            self._lbl_test.setText("接口密钥不能为空")
             self._lbl_test.setStyleSheet("")
             return
         self._cfg.update(data)
@@ -197,12 +197,12 @@ class LoginFlowMixin(object):
         where = "系统钥匙串" if backend == "keyring" else "本机配置文件"
         QMessageBox.information(
             self, "登录成功",
-            "奶龙的大脑已经连上啦！\n（Key 保存在%s）" % where)
+            "奶龙的大脑已经连上啦！\n（接口密钥保存在%s）" % where)
 
     def _logout(self):
         ret = QMessageBox.question(
             self, "退出登录",
-            "要忘掉这把 API Key 吗？\n（对话细节设置会保留）",
+            "要忘掉这把接口密钥吗？\n（对话细节设置会保留）",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if ret != QMessageBox.Yes:
             return

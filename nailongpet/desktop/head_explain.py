@@ -237,7 +237,7 @@ class HeadExplainService(QObject):
             text = text[:MAX_SELECTION_CHARS] + "…（选区过长已截断）"
         cfg = ai_config.load_config()
         if not ai_config.is_logged_in(cfg):
-            self._pet.show_bubble("还没接入 API，右键我 →「对话」里登录～",
+            self._pet.show_bubble("还没接入智能助手，右键我 →「对话」里登录～",
                                   2400)
             return
         self._close_bubble()          # 上一个讲解先停干净（连点不叠）

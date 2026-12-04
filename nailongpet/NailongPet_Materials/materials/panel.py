@@ -506,7 +506,7 @@ class MaterialsPanel(QWidget):
             return
         material_id = str(row.get("id") or "")
         if not material_id:
-            QMessageBox.warning(self, "无法删除", "这条资料缺少 id，列表可能需要刷新。")
+            QMessageBox.warning(self, "无法删除", "这条资料缺少编号，列表可能需要刷新。")
             return
 
         title = str(row.get("title") or "这份资料")

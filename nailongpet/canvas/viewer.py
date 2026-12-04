@@ -116,21 +116,21 @@ class Loader(QThread):
 
 
 class SettingsDialog(QDialog):
-    """填 Canvas 地址和 token；可以先 Test 再 Save。"""
+    """填写 Canvas 地址和访问令牌；可以先测试再保存。"""
 
     def __init__(self, parent):
         QDialog.__init__(self, parent)
-        self.setWindowTitle("Canvas settings")
+        self.setWindowTitle("Canvas 设置")
         self.setMinimumWidth(600)
         self.viewer = parent
         box = QVBoxLayout(self)
 
         guide = QLabel(
-            "Create an access token in Canvas:\n"
-            "1. Sign in to your school's Canvas site.\n"
-            "2. Open Account > Settings > Approved Integrations.\n"
-            "3. Choose + New Access Token, give it a name, and generate it.\n"
-            "4. Copy the token right away, paste it below, then Test and Save."
+            "在 Canvas 中创建访问令牌：\n"
+            "1. 登录学校的 Canvas 网站。\n"
+            "2. 打开「账户 > 设置 > 已批准的集成」。\n"
+            "3. 选择「新建访问令牌」，填写名称并生成。\n"
+            "4. 立即复制令牌，粘贴到下方，然后测试并保存。"
         )
         guide.setObjectName("guideBody")
         guide.setWordWrap(True)
@@ -141,28 +141,28 @@ class SettingsDialog(QDialog):
         self.ed_base.setPlaceholderText("https://your-school.instructure.com")
         self.ed_token = QLineEdit(token_store.get_token())
         self.ed_token.setEchoMode(QLineEdit.Password)
-        self.ed_token.setPlaceholderText("Paste the Canvas access token")
-        form.addRow("Base URL", self.ed_base)
-        form.addRow("Token", self.ed_token)
+        self.ed_token.setPlaceholderText("粘贴 Canvas 访问令牌")
+        form.addRow("基础地址", self.ed_base)
+        form.addRow("访问令牌", self.ed_token)
         box.addLayout(form)
 
         link_row = QHBoxLayout()
-        self.open_canvas_btn = QPushButton("Open Canvas settings")
+        self.open_canvas_btn = QPushButton("打开 Canvas 设置")
         self.open_canvas_btn.setObjectName("secondary")
         self.open_canvas_btn.setCursor(Qt.PointingHandCursor)
         self.open_canvas_btn.clicked.connect(self._open_canvas_settings)
         link_row.addWidget(self.open_canvas_btn)
-        self.open_canvas_btn.setToolTip("Open Account > Settings in Canvas to create a token")
+        self.open_canvas_btn.setToolTip("打开 Canvas 账户设置页以创建访问令牌")
         link_row.addStretch(1)
         box.addLayout(link_row)
         self.ed_base.textChanged.connect(self._refresh_open_button)
 
-        self.msg = QLabel("The token is stored locally and can be revoked from Canvas at any time.")
+        self.msg = QLabel("访问令牌只保存在本机，可随时在 Canvas 中撤销。")
         self.msg.setObjectName("hint")
         self.msg.setWordWrap(True)
         box.addWidget(self.msg)
         row = QHBoxLayout()
-        for text, slot in (("Test", self._on_test), ("Cancel", self.reject), ("Save", self._on_save)):
+        for text, slot in (("测试", self._on_test), ("取消", self.reject), ("保存", self._on_save)):
             btn = QPushButton(text)
             btn.clicked.connect(slot)
             row.addWidget(btn)
@@ -175,11 +175,11 @@ class SettingsDialog(QDialog):
     def _open_canvas_settings(self):
         url = canvas_settings_url(self.ed_base.text())
         if not url:
-            self.msg.setText("Enter the Canvas base URL first, for example https://your-school.instructure.com")
+            self.msg.setText("请先填写 Canvas 基础地址，例如 https://your-school.instructure.com")
             return
         if not QDesktopServices.openUrl(QUrl(url)):
             QApplication.clipboard().setText(url)
-            self.msg.setText("Could not open a browser; the Canvas settings link was copied.")
+            self.msg.setText("无法打开浏览器，Canvas 设置链接已复制。")
 
     def _on_test(self):
         self.msg.setText(self.viewer.test_settings(self.ed_base.text(), self.ed_token.text())[1])
@@ -194,7 +194,7 @@ class SettingsDialog(QDialog):
 class Viewer(QWidget):
     def __init__(self, offline=False, focus=None, settings=False):
         QWidget.__init__(self)
-        self.setWindowTitle("NailongPet · Canvas")
+        self.setWindowTitle("奶龙学习资料 · Canvas")
         self.resize(1000, 620)
         self.setMinimumSize(760, 480)
         self.setObjectName("root")
@@ -218,19 +218,19 @@ class Viewer(QWidget):
 
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        for text, name in (("Canvas data", "title"),
-                           ("Assignments, schedule and files", "sub")):
+        for text, name in (("Canvas 数据", "title"),
+                           ("作业、日程和文件", "sub")):
             lbl = QLabel(text)
             lbl.setObjectName(name)
             titles.addWidget(lbl)
         head_box.addLayout(titles, 1)
 
-        self.btn = QPushButton("Refresh")
+        self.btn = QPushButton("刷新")
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self.reload)
         head_box.addWidget(self.btn)
 
-        self.btn_settings = QPushButton("Settings")
+        self.btn_settings = QPushButton("设置")
         self.btn_settings.setCursor(Qt.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings)
         head_box.addWidget(self.btn_settings)
@@ -251,15 +251,15 @@ class Viewer(QWidget):
         root.addWidget(self.connect_page, 1)
 
         self.tabs = QTabWidget()
-        self.t_courses = self._make_table(["ID", "Code", "Course name"])
-        self.tree_assign = self._make_tree(["Assignments", "Due", "Points"])
-        self.t_upcoming = self._make_table(["Type", "Title", "When"])
-        self.tree_materials = self._make_tree(["File / Folder", "Updated", "Size (KB)"])
+        self.t_courses = self._make_table(["编号", "课程代码", "课程名称"])
+        self.tree_assign = self._make_tree(["作业", "截止时间", "分数"])
+        self.t_upcoming = self._make_table(["类型", "标题", "时间"])
+        self.tree_materials = self._make_tree(["文件或文件夹", "更新时间", "大小（KB）"])
 
-        self.tabs.addTab(self.t_courses, "Courses")
-        self.tabs.addTab(self.tree_assign, "Assignments")
-        self.tabs.addTab(self.t_upcoming, "Upcoming")
-        self.tabs.addTab(self.tree_materials, "Files")
+        self.tabs.addTab(self.t_courses, "课程")
+        self.tabs.addTab(self.tree_assign, "作业")
+        self.tabs.addTab(self.t_upcoming, "近期")
+        self.tabs.addTab(self.tree_materials, "文件")
 
         self._wire_links()
         root.addWidget(self.tabs, 1)
@@ -271,16 +271,16 @@ class Viewer(QWidget):
         self.lbl_err.hide()
         root.addWidget(self.lbl_err)
 
-        # Keep only a short status and the low-frequency cache switch.
+        # 底部只保留简短状态和低频的离线缓存选项。
         self.footer_widget = QWidget()
         foot = QHBoxLayout(self.footer_widget)
         foot.setContentsMargins(0, 0, 0, 0)
-        self.lbl_status = QLabel("Ready.")
+        self.lbl_status = QLabel("准备就绪")
         self.lbl_status.setObjectName("status")
         foot.addWidget(self.lbl_status, 1)
-        self.chk_offline = QCheckBox("Use cached data")
+        self.chk_offline = QCheckBox("使用离线缓存")
         self.chk_offline.setChecked(offline)
-        self.chk_offline.setToolTip("Load Canvas data without connecting to the network")
+        self.chk_offline.setToolTip("不联网，只读取上一次缓存的 Canvas 数据")
         self.chk_offline.stateChanged.connect(self._on_offline_changed)
         foot.addWidget(self.chk_offline)
         root.addWidget(self.footer_widget)
@@ -326,7 +326,7 @@ class Viewer(QWidget):
 
 
     def open_settings(self):
-        """弹窗填 Canvas 地址和 token。"""
+        """弹窗填写 Canvas 地址和访问令牌。"""
         SettingsDialog(self).exec_()
 
     def _make_token_guide(self):
@@ -339,7 +339,7 @@ class Viewer(QWidget):
         box.setSpacing(10)
         box.setAlignment(Qt.AlignCenter)
 
-        self.guide_title = QLabel("Connect Canvas")
+        self.guide_title = QLabel("连接 Canvas")
         self.guide_title.setObjectName("guideTitle")
         self.guide_title.setAlignment(Qt.AlignCenter)
         title_font = self.guide_title.font()
@@ -355,7 +355,7 @@ class Viewer(QWidget):
         box.addWidget(self.guide_body)
 
         row = QHBoxLayout()
-        self.btn_guide_add = QPushButton("Connect Canvas")
+        self.btn_guide_add = QPushButton("连接 Canvas")
         self.btn_guide_add.setCursor(Qt.PointingHandCursor)
         self.btn_guide_add.setMinimumWidth(140)
         self.btn_guide_add.clicked.connect(self.open_settings)
@@ -368,17 +368,17 @@ class Viewer(QWidget):
 
     def _show_token_guide(self, state):
         if state == "invalid":
-            title = "Reconnect Canvas"
-            action = "Update token"
-            body = "Your access token is invalid or expired. Replace it to resume syncing."
+            title = "重新连接 Canvas"
+            action = "更新访问令牌"
+            body = "访问令牌无效或已过期。更新令牌后即可继续同步。"
         elif state == "missing_base":
-            title = "Finish Canvas setup"
-            action = "Finish setup"
-            body = "A token was found, but the Canvas site URL is missing."
+            title = "完成 Canvas 设置"
+            action = "完成设置"
+            body = "已找到访问令牌，但还缺少 Canvas 网站地址。"
         else:
-            title = "Connect Canvas"
-            action = "Connect Canvas"
-            body = "Add your Canvas site and access token to load courses, assignments and files."
+            title = "连接 Canvas"
+            action = "连接 Canvas"
+            body = "填写 Canvas 网站地址和访问令牌，即可查看课程、作业和文件。"
         self.guide_title.setText(title)
         self.guide_body.setText(body)
         self.btn_guide_add.setText(action)
@@ -404,7 +404,7 @@ class Viewer(QWidget):
                                   cache_path=None, timeout=8.0)
             courses, _meta = client.courses()
             client.close()
-            return True, "OK - can read {0} course(s)".format(len(courses))
+            return True, "连接成功，可读取 {0} 门课程".format(len(courses))
         except CanvasError as e:
             return False, str(e)[:120]
 
@@ -413,12 +413,12 @@ class Viewer(QWidget):
         token = (token or "").strip()
         base = normalise_canvas_base(base)
         if not token:
-            return False, "token is empty"
+            return False, "访问令牌为空"
         if not base:
-            return False, "Canvas base URL is empty or invalid"
+            return False, "Canvas 基础地址为空或格式不正确"
         token_store.save(base_url=base, token=token)
         self.reload()
-        return True, "saved to " + str(token_store.config_path())
+        return True, "已保存到 " + str(token_store.config_path())
 
     def _course_names(self, courses):
         """课程码 -> 课程全名，两个树共用。"""
@@ -476,10 +476,10 @@ class Viewer(QWidget):
             return
 
         if QDesktopServices.openUrl(QUrl(url)):
-            self.lbl_status.setText("Opened in the browser: " + url)
+            self.lbl_status.setText("已在浏览器中打开：" + url)
         else:
             QApplication.clipboard().setText(url)
-            self.lbl_status.setText("Could not open a browser; link copied: " + url)
+            self.lbl_status.setText("无法打开浏览器，链接已复制：" + url)
 
     def _on_item_double_clicked(self, item, column):
         url = self._url_of(item)
@@ -501,8 +501,8 @@ class Viewer(QWidget):
         url = self._url_of(item)
 
         menu = QMenu(view)
-        act_open = QAction("Open in browser", menu)
-        act_copy = QAction("Copy link", menu)
+        act_open = QAction("在浏览器中打开", menu)
+        act_copy = QAction("复制链接", menu)
         act_open.setEnabled(bool(url))
         act_copy.setEnabled(bool(url))
         menu.addAction(act_open)
@@ -513,7 +513,7 @@ class Viewer(QWidget):
             self._open(url)
         elif chosen is act_copy and url:
             QApplication.clipboard().setText(url)
-            self.lbl_status.setText("Link copied: " + url)
+            self.lbl_status.setText("链接已复制：" + url)
 
 
     def reload(self):
@@ -529,7 +529,7 @@ class Viewer(QWidget):
 
         self._hide_token_guide()
         self.btn.setEnabled(False)
-        self.lbl_status.setText("Loading...")
+        self.lbl_status.setText("正在加载…")
         self.lbl_err.hide()
 
 
@@ -584,19 +584,19 @@ class Viewer(QWidget):
         mat_stats = self._fill_material_tree(data.get("materials") or [], courses)
 
         if data.get("offline"):
-            src = "Offline"
+            src = "离线"
         else:
-            src = "Updated"
+            src = "已更新"
 
         errs = data.get("errors") or []
 
-        status = "{0} · {1} courses · {2} to hand in · {3} upcoming · {4} files".format(
+        status = "{0} · {1} 门课程 · {2} 项待提交 · {3} 项近期 · {4} 个文件".format(
             src, len(courses), stats["unsubmitted"], len(upcoming), mat_stats["total"])
         if stats["overdue"]:
-            status += " · {0} overdue".format(stats["overdue"])
+            status += " · {0} 项逾期".format(stats["overdue"])
 
         if errs:
-            status = status + " · {0} errors".format(len(errs))
+            status = status + " · {0} 个错误".format(len(errs))
         self.lbl_status.setText(status)
 
         if errs:
@@ -608,10 +608,10 @@ class Viewer(QWidget):
             self.lbl_err.hide()
             self._hide_token_guide()
 
-        self.tabs.setTabText(0, "Courses ({0})".format(len(courses)))
-        self.tabs.setTabText(1, "Assignments ({0})".format(stats["total"]))
-        self.tabs.setTabText(2, "Upcoming ({0})".format(self.t_upcoming.rowCount()))
-        self.tabs.setTabText(3, "Files ({0})".format(mat_stats["total"]))
+        self.tabs.setTabText(0, "课程（{0}）".format(len(courses)))
+        self.tabs.setTabText(1, "作业（{0}）".format(stats["total"]))
+        self.tabs.setTabText(2, "近期（{0}）".format(self.t_upcoming.rowCount()))
+        self.tabs.setTabText(3, "文件（{0}）".format(mat_stats["total"]))
 
         # Data is in place: jump to the requested assignment, if any.
         self._focus_done = False
@@ -653,28 +653,28 @@ class Viewer(QWidget):
 
         groups, stats = group_assignments(items)
         counts = {
-            "To hand in": stats["unsubmitted"],
-            "Handed in": stats["submitted"],
-            "No submission needed": stats["no_submit"],
+            "待提交": stats["unsubmitted"],
+            "已提交": stats["submitted"],
+            "无需提交": stats["no_submit"],
         }
 
         tree = self.tree_assign
         tree.clear()
 
         for section, courses_list in groups:
-            if not courses_list and section == "No submission needed":
+            if not courses_list and section == "无需提交":
                 continue
 
 
-            title = "{0} ({1})".format(section, counts[section])
+            title = "{0}（{1}）".format(section, counts[section])
             sec_item = QTreeWidgetItem([title, "", ""])
-            grey = "#888" if section == "No submission needed" else None
+            grey = "#888" if section == "无需提交" else None
             tree.addTopLevelItem(self._style_item(sec_item, grey, True, 1))
 
             for course_code, rows in courses_list:
                 full = name_of.get(course_code, "")
                 label = course_code + "  " + full if full else course_code
-                c_item = QTreeWidgetItem(["{0} ({1})".format(label, len(rows)), "", ""])
+                c_item = QTreeWidgetItem(["{0}（{1}）".format(label, len(rows)), "", ""])
                 c_item.setToolTip(0, full or course_code)
                 sec_item.addChild(c_item)
 
@@ -684,8 +684,8 @@ class Viewer(QWidget):
                     name = a.get("title", "")
 
                     if not need:
-                        kind = a.get("submit_kind") or "No submission needed"
-                        name = name + "  (" + kind + ")"
+                        kind = a.get("submit_kind") or "无需提交"
+                        name = name + "（" + kind + "）"
 
                     points = a.get("points")
                     points_text = "" if points is None else str(points)
@@ -696,18 +696,18 @@ class Viewer(QWidget):
 
                     if overdue:
                         self._style_item(leaf, "#c00", True)
-                        leaf.setText(1, (a.get("due") or "") + "  (overdue)")
+                        leaf.setText(1, (a.get("due") or "") + "（已逾期）")
                     elif not need:
                         self._style_item(leaf, "#888")
 
-                    tip = "{0}  [{1} · {2}]\nDouble-click to open it in the browser\n{3}".format(
+                    tip = "{0}  [{1} · {2}]\n双击在浏览器中打开\n{3}".format(
                         a.get("title", ""), a.get("state", ""),
                         a.get("submit_kind", ""), url)
                     leaf.setToolTip(0, tip)
                     c_item.addChild(leaf)
 
 
-            open_it = section == "To hand in"
+            open_it = section == "待提交"
             sec_item.setExpanded(open_it)
             for i in range(sec_item.childCount()):
                 sec_item.child(i).setExpanded(open_it)
@@ -728,7 +728,7 @@ class Viewer(QWidget):
 
                 if c == 0 and urls and r < len(urls) and urls[r]:
                     item.setData(Qt.UserRole, urls[r])
-                    item.setToolTip("Double-click to open it in the browser\n" + urls[r])
+                    item.setToolTip("双击在浏览器中打开\n" + urls[r])
 
                 table.setItem(i, c, item)
 
@@ -748,7 +748,7 @@ class Viewer(QWidget):
             for path, rows in folders:
                 total = total + len(rows)
 
-            c_item = QTreeWidgetItem(["{0} ({1})".format(label, total), "", ""])
+            c_item = QTreeWidgetItem(["{0}（{1}）".format(label, total), "", ""])
             c_item.setToolTip(0, full or code)
             tree.addTopLevelItem(self._style_item(c_item, None, True, 1))
 
@@ -770,7 +770,7 @@ class Viewer(QWidget):
                     key = path[:depth]
                     if key not in nodes:
                         count = counts.get(key, 0)
-                        child = QTreeWidgetItem(["{0}/  ({1})".format(key[-1], count), "", ""])
+                        child = QTreeWidgetItem(["{0}/  （{1}）".format(key[-1], count), "", ""])
                         child.setToolTip(0, "/".join(key))
                         self._style_item(child, "#444", False, 1)
                         nodes[key[:-1]].addChild(child)
@@ -785,7 +785,7 @@ class Viewer(QWidget):
                     leaf = QTreeWidgetItem([m.get("name", ""), updated, size_text])
                     url = m.get("url") or ""
                     leaf.setData(0, Qt.UserRole, url)
-                    leaf.setToolTip(0, "{0}\nDouble-click to open it in the browser\n{1}".format(
+                    leaf.setToolTip(0, "{0}\n双击在浏览器中打开\n{1}".format(
                         m.get("name", ""), url))
                     nodes[path].addChild(leaf)
 
@@ -840,7 +840,7 @@ def main():
     ap.add_argument("--offline", action="store_true", help="start in offline mode (cache only)")
     ap.add_argument("--shot", metavar="DIR", help="save a screenshot of every tab into DIR and then exit")
     ap.add_argument("--focus", metavar="TEXT",
-                    help="open on the Assignments tab and select the first title containing TEXT")
+                    help="打开作业页并选中标题包含指定文字的作业")
     ap.add_argument("--settings", action="store_true",
                     help="open the Canvas settings dialog as soon as the window is up")
     args = ap.parse_args()

@@ -233,7 +233,7 @@ class TokenTotalTests(WindowCase):
              "tokens": {"total": 12}},
         ]
         win._update_token_total()
-        self.assertEqual(win._lbl_tokens.text(), "累计 42 tokens")
+        self.assertEqual(win._lbl_tokens.text(), "累计 42 令牌")
         win.close()
 
     def test_empty_history_shows_nothing(self):
@@ -251,7 +251,7 @@ class TokenTotalTests(WindowCase):
              "tokens": {"total": "7"}},
         ]
         win._update_token_total()      # 不抛异常
-        self.assertEqual(win._lbl_tokens.text(), "累计 7 tokens")
+        self.assertEqual(win._lbl_tokens.text(), "累计 7 令牌")
         win.close()
 
     def test_refreshed_after_render(self):
@@ -262,7 +262,7 @@ class TokenTotalTests(WindowCase):
             {"role": "assistant", "content": "a", "tokens": {"total": 5}},
         ]
         win._render_native_history()
-        self.assertEqual(win._lbl_tokens.text(), "累计 5 tokens")
+        self.assertEqual(win._lbl_tokens.text(), "累计 5 令牌")
         win.close()
 
 

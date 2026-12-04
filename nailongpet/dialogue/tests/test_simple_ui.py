@@ -65,7 +65,7 @@ class SimpleWindowTests(unittest.TestCase):
             win.resize(500, 520)
             QApplication.processEvents()
             compact = win._input.placeholderText()
-            self.assertIn("Enter 发送", compact)
+            self.assertIn("回车发送", compact)
             self.assertNotIn("文件可直接拖进窗口", compact)
 
             win.resize(900, 640)

@@ -45,7 +45,7 @@ PRESETS = [
     ("OpenAI", "https://api.openai.com", "gpt-4o-mini"),
     ("智谱 GLM", "https://open.bigmodel.cn/api/paas", "glm-4-flash"),
     ("月之暗面 Kimi", "https://api.moonshot.cn", "moonshot-v1-8k"),
-    ("自定义 (OpenAI 兼容)", "", ""),
+    ("自定义（OpenAI 兼容）", "", ""),
 ]
 
 
@@ -65,7 +65,7 @@ except ImportError:  # 被当成普通脚本运行
 # 认真开关——开/关只在聊天窗口「🎯 认真模式」按钮操作，这里如实
 # 反映当前状态并解释本模式的含义。
 _SERIOUS_BANNER_TEXT = (
-    "正在认真中——奶龙已停止角色扮演，化身强力 AI 助手："
+    "正在认真中——奶龙已停止角色扮演，化身强力智能助手："
     "先联网查证再回答，人设口吻暂歇，来源编号见回答末尾。")
 _SERIOUS_BANNER_SS = ""
 _LOCK_SLIDER_SS = ""
@@ -150,7 +150,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        hint = QLabel("还没有登录 AI 账号。填好 API Key，奶龙的大脑就能转起来啦～")
+        hint = QLabel("还没有登录智能助手账号。填好接口密钥，奶龙的大脑就能转起来啦～")
         hint.setProperty("role", "hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -162,7 +162,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
 
         lab_provider = QLabel("服务商")
         self._cb_provider = QComboBox()
-        self._cb_provider.setToolTip("选择 AI 服务商，选中后会自动填入地址和默认模型")
+        self._cb_provider.setToolTip("选择智能助手服务商，选中后会自动填入地址和默认模型")
         for name, _, _ in PRESETS:
             self._cb_provider.addItem(name)
         self._cb_provider.currentIndexChanged.connect(self._on_provider_changed)
@@ -170,16 +170,16 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         grid.addWidget(self._cb_provider, row, 1, 1, 2)
         row += 1
 
-        lab_base = QLabel("API 地址")
+        lab_base = QLabel("接口地址")
         self._ed_base = QLineEdit()
         self._ed_base.setPlaceholderText("https://api.deepseek.com")
-        self._ed_base.setToolTip("AI 服务的接口地址，用服务商默认值即可；中转站可填自定义地址")
+        self._ed_base.setToolTip("智能助手服务的接口地址，用服务商默认值即可；中转站可填自定义地址")
         self._ed_base.textEdited.connect(self._on_base_edited)
         grid.addWidget(lab_base, row, 0)
         grid.addWidget(self._ed_base, row, 1, 1, 2)
         row += 1
 
-        lab_key = QLabel("API Key")
+        lab_key = QLabel("接口密钥")
         self._ed_key = QLineEdit()
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（保存后存在本机，不上传）")
@@ -189,7 +189,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         btn_eye.setIconSize(QSize(14, 14))
         btn_eye.setFixedSize(34, 28)
         btn_eye.setCursor(Qt.PointingHandCursor)
-        btn_eye.setToolTip("显示 / 隐藏 API Key")
+        btn_eye.setToolTip("显示或隐藏接口密钥")
         btn_eye.clicked.connect(self._toggle_key_visible)
         self._eye_btn = btn_eye          # 显隐切换时换图标用
         grid.addWidget(lab_key, row, 0)
@@ -234,7 +234,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         lay.addLayout(btns)
 
         # 底部小字
-        tip = QLabel("没有 Key？去服务商官网申请一个就行（OpenAI 兼容接口都可以）")
+        tip = QLabel("没有密钥？去服务商官网申请一个就行（兼容接口都可以）")
         tip.setProperty("role", "hint")
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -283,7 +283,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         acc_lay.addStretch(1)
         btn_logout = QPushButton("退出登录")
         btn_logout.setProperty("role", "ghost")
-        btn_logout.setToolTip("忘掉这把 API Key（对话细节设置会保留）")
+        btn_logout.setToolTip("忘掉这把接口密钥（对话细节设置会保留）")
         btn_logout.clicked.connect(self._logout)
         acc_lay.addWidget(btn_logout)
         lay.addWidget(acc)
@@ -340,9 +340,9 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         self._ck_persona.toggled.connect(self._on_persona_toggled)
 
         # 联网搜索
-        self._ck_web = QCheckBox("联网搜索（AI 自主决定是否搜索及搜什么关键词）")
+        self._ck_web = QCheckBox("联网搜索（由智能助手决定是否搜索及关键词）")
         self._ck_web.setChecked(bool(self._cfg.get("web_search", True)))
-        self._ck_web.setToolTip("允许 AI 自己决定要不要上网搜资料来回答")
+        self._ck_web.setToolTip("允许智能助手自己决定是否上网搜资料来回答")
         grid.addWidget(QLabel("联网"), row, 0)
         grid.addWidget(self._ck_web, row, 1)
         row += 1
@@ -354,15 +354,15 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         # 会话（奶龙）模式下隐藏（搜索服务账号所有奶龙共用）
         self._lab_search = QLabel("搜索引擎")
         self._cb_search = QComboBox()
-        self._cb_search.setToolTip("联网搜索用的后端；免费 Bing 不需要 Key")
-        self._cb_search.addItem("免费 Bing（无需 Key，质量一般）", "bing")
-        self._cb_search.addItem("博查 Bocha（国内直连，带 AI 摘要）", "bocha")
-        self._cb_search.addItem("智谱 web-search-pro（国内直连）", "zhipu")
+        self._cb_search.setToolTip("联网搜索用的后端；免费必应不需要密钥")
+        self._cb_search.addItem("免费必应（无需密钥，质量一般）", "bing")
+        self._cb_search.addItem("博查（国内直连，带智能摘要）", "bocha")
+        self._cb_search.addItem("智谱专业搜索（国内直连）", "zhipu")
         self._cb_search.addItem("Tavily（海外服务）", "tavily")
         self._ed_search_key = QLineEdit()
         self._ed_search_key.setPlaceholderText(
-            "搜索服务 API Key（选免费 Bing 可不填）")
-        self._ed_search_key.setToolTip("搜索服务的 API Key；选免费 Bing 时可不填")
+            "搜索服务接口密钥（选免费必应可不填）")
+        self._ed_search_key.setToolTip("搜索服务的接口密钥；选免费必应时可不填")
         se = QHBoxLayout()
         se.addWidget(self._cb_search, 1)
         se.addWidget(self._ed_search_key, 2)
@@ -380,15 +380,15 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
             "自动加大额度重试，不会出现「只思考不回答」。")
         self._cb_reasoning.addItem("关闭（默认，响应最快）", "none")
         self._cb_reasoning.addItem("跟随服务商默认", "")
-        self._cb_reasoning.addItem("低 low（简短思考）", "low")
-        self._cb_reasoning.addItem("中 medium（推荐）", "medium")
-        self._cb_reasoning.addItem("高 high（最深入，最慢）", "high")
+        self._cb_reasoning.addItem("低（简短思考）", "low")
+        self._cb_reasoning.addItem("中（推荐）", "medium")
+        self._cb_reasoning.addItem("高（最深入，最慢）", "high")
         grid.addWidget(self._lab_reasoning, row, 0)
         grid.addWidget(self._cb_reasoning, row, 1)
         row += 1
 
         # 随机度
-        lab_temp = QLabel("随机度 temperature")
+        lab_temp = QLabel("随机度")
         self._sl_temp = QSlider(Qt.Horizontal)
         self._sl_temp.setRange(1, 10)          # 0.1 ~ 1.0（实测更高会长回复漂移出乱码）
         self._sl_temp.setToolTip("回复的活泼程度：低=稳重准确，高=跳脱有创意")
@@ -415,7 +415,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         self._sp_tokens.setRange(64, 8192)
         self._sp_tokens.setSingleStep(64)
         self._sp_tokens.hide()
-        self._lbl_tokens_row = QLabel("单次回复上限 (tokens)")
+        self._lbl_tokens_row = QLabel("单次回复上限（令牌数）")
         self._lbl_tokens_row.hide()
 
         # 记住聊天记录（全局策略；会话模式下隐藏）
@@ -448,9 +448,9 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
 
         # 高级：换服务商 / 换 Key
         adv = QHBoxLayout()
-        self._btn_edit_account = QPushButton("更换服务商 / Key")
+        self._btn_edit_account = QPushButton("更换服务商或密钥")
         self._btn_edit_account.setProperty("role", "ghost")
-        self._btn_edit_account.setToolTip("回到登录页修改 API 地址或 Key")
+        self._btn_edit_account.setToolTip("回到登录页修改接口地址或密钥")
         self._btn_edit_account.clicked.connect(self._show_login_page)
         adv.addWidget(self._btn_edit_account)
         adv.addStretch(1)

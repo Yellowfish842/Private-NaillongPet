@@ -249,7 +249,7 @@ class WindowChromeMixin(object):
                 self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
             self._set_status("")
         else:
-            self._set_status("未登录：点「大脑设置」填 API Key 就能聊啦")
+            self._set_status("未登录：点「大脑设置」填接口密钥就能聊啦")
         # CapsLock 兜底模块的通知走本窗口状态栏（幂等注册）
         try:
             from ..capslock_fallback import set_notice_callback

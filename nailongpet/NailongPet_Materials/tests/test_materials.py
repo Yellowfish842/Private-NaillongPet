@@ -212,7 +212,7 @@ class MaterialsChatIntegrationTest(unittest.TestCase):
         self.attach(self.ui)
         self.service.search_hits.assert_called_once_with("关键词", limit=3)
         self.assertEqual(self.message.question.call_args.args[-1], self.message.No)
-        self.assertIn("传给配置的 AI 服务", self.message.question.call_args.args[2])
+        self.assertIn("传给配置的智能助手服务", self.message.question.call_args.args[2])
         self.pet.open_chat.assert_not_called()
         self.chat._input.setPlainText.assert_not_called()
 

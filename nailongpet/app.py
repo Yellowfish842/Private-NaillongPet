@@ -121,7 +121,7 @@ class UnifiedApp:
             return
         confirm = QMessageBox.question(
             self.pet, "确认附加资料",
-            "以下资料将附加到聊天输入框。发送时会随消息传给配置的 AI 服务，"
+            "以下资料将附加到聊天输入框。发送时会随消息传给配置的智能助手服务，"
             "也可能进入聊天记录和后续对话；请检查内容后自行决定是否发送。\n\n" + context,
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if confirm != QMessageBox.Yes:
@@ -133,7 +133,7 @@ class UnifiedApp:
             chat._input.setPlainText(current + ("\n\n" if current else "") + context)
             chat._input.setFocus()
         else:
-            self.pet.show_bubble("请先接入 AI，再重新附加资料", 4000)
+            self.pet.show_bubble("请先接入智能助手，再重新附加资料", 4000)
 
     def open_materials(self):
         if self.service is None or MaterialsPanel is None:

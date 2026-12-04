@@ -230,9 +230,9 @@ class BubbleRenderMixin(object):
                 total = 0
             if total > 0:
                 if tokens.get("estimated"):
-                    tip = "本次回复约消耗 %d tokens" % total
+                    tip = "本次回复约消耗 %d 令牌" % total
                 else:
-                    tip = ("本次消耗 %d tokens（提问 %d + 回复 %d）"
+                    tip = ("本次消耗 %d 令牌（提问 %d + 回复 %d）"
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
                 body += "<div>%s</div>" % tip

@@ -250,7 +250,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._btn_serious.setCheckable(True)
         self._btn_serious.setToolTip(
             "认真模式：先联网查证再回答，回答末尾附可点击的来源链接。\n"
-            "适合事实/时效性问题；闲聊建议切回普通模式（更活泼也省 token）")
+            "适合事实/时效性问题；闲聊建议切回普通模式（更活泼也省令牌）")
         self._btn_serious.clicked.connect(self._on_serious_clicked)
         tools.addWidget(self._btn_serious)
         self._sync_serious_btn()
@@ -262,7 +262,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         # 会话累计 token（常驻右侧；学 new-api 仪表盘的客户端微缩版）
         self._lbl_tokens = QLabel("")
         self._lbl_tokens.setProperty("role", "hint")
-        self._lbl_tokens.setToolTip("本会话所有回复累计消耗的 tokens")
+        self._lbl_tokens.setToolTip("本会话所有回复累计消耗的令牌数")
         tools.addWidget(self._lbl_tokens)
         body_lay.addLayout(tools)
         # 划词讲解：工具行插「讲解划词」按钮 + 启动后台选区采样线程
@@ -286,8 +286,8 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
 
     def _input_placeholder(self):
         if self.width() < 620:
-            return "输入消息… Enter 发送，Shift+Enter 换行"
-        return ("跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
+            return "输入消息… 回车发送，Shift+回车换行"
+        return ("跟奶龙说点什么…（回车发送，Shift+回车换行；"
                 "文件可直接拖进窗口）")
 
     def resizeEvent(self, event):

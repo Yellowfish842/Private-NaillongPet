@@ -204,7 +204,7 @@ class BubbleHtmlTests(unittest.TestCase):
             "assistant", "你好呀",
             tokens={"prompt": 10, "completion": 20, "total": 30,
                     "estimated": False})
-        self.assertIn("本次消耗 30 tokens（提问 10 + 回复 20）", html)
+        self.assertIn("本次消耗 30 令牌（提问 10 + 回复 20）", html)
         win.close()
 
     def test_token_line_estimated(self):
@@ -213,7 +213,7 @@ class BubbleHtmlTests(unittest.TestCase):
             "assistant", "你好呀",
             tokens={"prompt": 0, "completion": 5, "total": 5,
                     "estimated": True})
-        self.assertIn("本次回复约消耗 5 tokens", html)
+        self.assertIn("本次回复约消耗 5 令牌", html)
         win.close()
 
     def test_token_line_hidden_without_tokens(self):

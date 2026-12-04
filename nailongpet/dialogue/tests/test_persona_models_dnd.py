@@ -285,7 +285,7 @@ class ListModelsTests(unittest.TestCase):
         with self.assertRaises(ac.ChatError) as ctx:
             ac.list_models({"api_base": "https://api.x.com",
                             "api_key": "sk-bad"})
-        self.assertIn("Key", str(ctx.exception))
+        self.assertIn("接口密钥", str(ctx.exception))
 
     def test_list_models_timeout_raises(self):
         def fake_get(url, headers=None, timeout=None):

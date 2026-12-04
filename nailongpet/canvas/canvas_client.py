@@ -68,10 +68,10 @@ def resolve_token(explicit=None):
         pass
 
     raise CanvasAuthError(
-        "No Canvas token found. Pick one of these three ways:\n"
-        "  1. run python setup_token.py (recommended; it verifies what you paste)\n"
-        "  2. set the CANVAS_TOKEN environment variable\n"
-        "  3. pass it in: CanvasClient(base_url, token='...')")
+        "没有找到 Canvas 访问令牌，可以用下面三种方式之一：\n"
+        "  1. 运行 python setup_token.py（推荐，会校验粘贴内容）\n"
+        "  2. 设置环境变量 CANVAS_TOKEN\n"
+        "  3. 初始化时传入：CanvasClient(base_url, token='...')")
 
 
 class CanvasClient:
@@ -88,8 +88,8 @@ class CanvasClient:
 
         if not base_url:
             raise CanvasError(
-                "No Canvas base URL. Run python setup_token.py to configure it, "
-                "or pass CanvasClient('https://your-school.instructure.com').")
+                "缺少 Canvas 基础地址。请运行 python setup_token.py 配置，"
+                "或传入 CanvasClient('https://your-school.instructure.com')。")
 
         self.base_url = base_url.rstrip("/")
         self.token = resolve_token(token)
@@ -147,14 +147,14 @@ class CanvasClient:
                 body = ""
 
             if e.code == 401:
-                raise CanvasAuthError("Invalid or revoked token (401)")
+                raise CanvasAuthError("访问令牌无效或已被撤销（401）")
             if e.code == 403:
-                raise CanvasForbiddenError("Access denied, or too many requests (403)")
+                raise CanvasForbiddenError("访问被拒绝，或请求过于频繁（403）")
 
             message = body[:200] or str(e.reason)
             raise CanvasHTTPError(e.code, message)
         except urllib.error.URLError as e:
-            raise CanvasError("Network error: {0}".format(e.reason))
+            raise CanvasError("网络错误：{0}".format(e.reason))
 
 
     def get(self, path, params=None, use_cache=True):
@@ -176,7 +176,7 @@ class CanvasClient:
             if cached:
                 return cached[0], {"pages": 0, "from_cache": True,
                                    "fetched_at": cached[1]}
-            raise CanvasError("Offline mode with an empty cache")
+            raise CanvasError("离线模式下没有可用缓存")
 
         url = self.base_url + path + "?" + urllib.parse.urlencode(params)
         collected = []
@@ -259,5 +259,5 @@ def parse_due(iso):
 def human_due(iso):
     dt = parse_due(iso)
     if dt is None:
-        return "No due date"
+        return "无截止时间"
     return dt.strftime("%Y-%m-%d %H:%M")
