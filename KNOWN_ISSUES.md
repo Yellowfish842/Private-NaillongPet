@@ -256,6 +256,10 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   验证：`native-drag go (use-cached)` 出现、fallback `move-fb` 零次、
   用户确认「不抖了」。监视器随 apply_macos_native_titled（每次 Show）
   幂等安装；不拦截事件，对 Qt 分发零影响。
+- **2026-12-04 后续简化**：课堂展示版已改为 Qt 原生标题栏，`TitleBar`、
+  原生拖动监视器和重绘闸门等无边框旧路径已无生产调用，全部删除；旧的
+  `test_drag_border_jitter` 随之移除。当前锁改为 `test_simple_ui`：
+  窗口不得启用无边框，`apply_*_style` 只清空样式，缩放/移动后重绘保持开启。
 
 ## 15. AI 回复生成期间上下滚动消息区明显卡顿（2026-11-30 已修）
 
@@ -705,3 +709,18 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   macOS/Linux 使用系统 `zip`，Windows 继续使用 PowerShell。
 - **验证**：最终以 `./run_tests.sh` 全量回归为准。后续若需要旧原型，从 Git
   历史恢复，不要把旧副本重新放回仓库根目录。
+
+## 38. 第二轮代码精简：删除无调用的兼容状态与辅助函数（2026-12-04）
+
+- **删除项**：`ui_kit.py` 中仅供旧无边框窗口使用的 `TitleBar`、原生拖动
+  监视器和重绘闸门；聊天窗口若干从未读取的流式状态字段；未调用的
+  `_session_title_of`、`_update_streaming_bubble`、`_remove_pending_bubble`、
+  `_clear_pending_images`、`_callback_for`、`_xml_text`。
+- **资料库/课表**：删除未调用的 `open_material`、`reindex_all`、`is_busy`、
+  `week_overview`、`empty_reason`、`parse_weekday`、`Term.from_dict`、
+  `Store.touch` 等辅助入口；保留面板实际使用的打开、搜索、导出、增删改和
+  独立调试入口。
+- **聊天装配**：`chat_window.py` 不再复制导入几十个 common/markdown 名字；
+  旧脚本和测试仍可通过模块兼容层读取 common 工具函数、注入临时存储路径和
+  假 `ChatClient`。
+- **验证**：删除后对话、课表、资料库、Canvas、桌宠和启动链全量测试通过。

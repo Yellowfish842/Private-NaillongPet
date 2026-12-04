@@ -210,19 +210,6 @@ class WindowChromeMixin(object):
         except RuntimeError:
             pass
 
-    # ================= 聊天窗口拖动 =================
-    def _drag_chat_window(self, x, y):
-        """拖动标题栏；越过边界后立即按阻力返回，不使用慢动画。"""
-        bounds = self.screen().availableGeometry() if self.screen() else None
-        if bounds is None:
-            self.move(x, y)
-            return
-        max_x = bounds.right() - self.width() + 1
-        max_y = bounds.bottom() - self.height() + 1
-        clamped_x = max(bounds.left(), min(int(x), max_x))
-        clamped_y = max(bounds.top(), min(int(y), max_y))
-        # 严格钳制：不会把标题栏拖到屏幕外，也不会产生页面级过冲。
-        self.move(clamped_x, clamped_y)
 
 
     # ================= 打开 =================

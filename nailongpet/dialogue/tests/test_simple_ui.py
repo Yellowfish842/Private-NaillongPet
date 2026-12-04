@@ -14,13 +14,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QWidget
 
 from nailongpet.dialogue import ai_config
 from nailongpet.dialogue import chat_window as cw
 from nailongpet.dialogue.chat_window import ChatWindow
 from nailongpet.dialogue.login_dialog import BrainDialog
-from nailongpet.dialogue.ui_kit import TitleBar
+from nailongpet.dialogue.ui_kit import apply_chat_style
 from nailongpet.dialogue.user_profile_dialog import AvatarPickerDialog
 
 
@@ -46,7 +46,6 @@ class SimpleWindowTests(unittest.TestCase):
     def _assert_plain_window(self, win):
         self.assertFalse(bool(win.windowFlags() & Qt.FramelessWindowHint))
         self.assertEqual(win.styleSheet(), "")
-        self.assertIsNone(win.findChild(TitleBar))
 
     def test_chat_window_uses_native_title_bar(self):
         win = ChatWindow()
@@ -95,6 +94,18 @@ class SimpleWindowTests(unittest.TestCase):
             self._assert_plain_window(dlg)
         finally:
             dlg.close()
+
+    def test_style_helpers_are_noops_and_keep_repaint_enabled(self):
+        win = QWidget()
+        win.setStyleSheet("QWidget { color: red; }")
+        apply_chat_style(win)
+        self.assertEqual(win.styleSheet(), "")
+        win.show()
+        win.resize(420, 440)
+        win.move(120, 90)
+        QApplication.processEvents()
+        self.assertTrue(win.updatesEnabled())
+        win.close()
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@
 | `ai_parts/tools.py` | `tool_registry` `multiround_e2e` | |
 | `ai_parts/verify.py` | `verify` `quality_continuation` | |
 | `chat_window.py` / `chat_parts/*` | `sessions` `attachments_sessions` `serious_mode` `image_preview` `bubbles_tokens` `stream_scroll` | 流式增量渲染/整泡重画/滚轮暂停在 `render_mixin.py`+`window_mixin.py`（见 KNOWN_ISSUES #15） |
-| `ui_kit.py`（TitleBar 拖动 / `_WindowPolisher` 重绘闸门 / 原生 Titled 掩码） | `drag_border_jitter` | 无边框窗口的几何只有一个主人：系统接管后 Qt 不得再搬窗；缩放中整窗重绘必须被闸门压住（见 KNOWN_ISSUES #14） |
+| `ui_kit.py`（默认 Qt 样式 / tooltip） | `simple_ui` `persona_models_dnd` | 课堂版窗口使用系统标题栏；`apply_*_style` 只清空样式，不启自定义标题栏或透明重绘层 |
 | `compaction.py` | `compaction` | |
 | `markdown_render.py` / `math_render.py` | `markdown_render` `math_render` | 纯函数，跑得快，没有借口；`_md_html` 主循环对「# 开头却非标题」的行必须保证推进 i（裸 `#` 死循环锁，见 KNOWN_ISSUES #15 附带） |
 | `dnd_bridge.py`（原生拖放桥） | `persona_models_dnd` | `perform` 投递链：promise 多文件逐批转发、去重，别引入一次性闸门（见 KNOWN_ISSUES #31）；ObjC 回调全程 try/except，异常=qFatal |

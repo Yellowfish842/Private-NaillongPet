@@ -117,12 +117,6 @@ class Store:
         )
         return revision
 
-    def touch(self) -> int:
-        with closing(self._connect()) as conn:
-            revision = self._bump(conn)
-            conn.commit()
-            return revision
-
     def revision(self) -> int:
         try:
             return int(self.get_meta("revision", "1"))

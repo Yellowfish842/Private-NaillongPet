@@ -203,7 +203,6 @@ class Viewer(QWidget):
         self._pending_reload = False
         self._data = None
         self._focus = focus        # text to select on the Assignments tab
-        self._focus_done = False
         self._settings_pending = settings   # 打开后自动弹出设置框
 
         root = QVBoxLayout(self)
@@ -481,14 +480,14 @@ class Viewer(QWidget):
             QApplication.clipboard().setText(url)
             self.lbl_status.setText("无法打开浏览器，链接已复制：" + url)
 
-    def _on_item_double_clicked(self, item, column):
+    def _on_item_double_clicked(self, item, _column):
         url = self._url_of(item)
         if url:
             self._open(url)
         else:
             item.setExpanded(not item.isExpanded())
 
-    def _on_cell_double_clicked(self, row, column):
+    def _on_cell_double_clicked(self, row, _column):
         table = self.sender()
         if table is None:
             return
@@ -614,9 +613,8 @@ class Viewer(QWidget):
         self.tabs.setTabText(3, "文件（{0}）".format(mat_stats["total"]))
 
         # Data is in place: jump to the requested assignment, if any.
-        self._focus_done = False
         if self._focus:
-            self._focus_done = self._select_assignment(self._focus)
+            self._select_assignment(self._focus)
 
     def _select_assignment(self, needle):
         """Open the Assignments tab and select the first title containing needle.

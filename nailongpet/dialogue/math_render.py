@@ -369,22 +369,3 @@ def render_png(latex, color=COLOR_ASSISTANT, display=False):
             if evicted is not None and evicted[0] is not None:
                 _cache_bytes -= len(evicted[0])
     return result
-
-
-def prewarm(text, color=COLOR_ASSISTANT, limit=8):
-    """批量渲染文本中“已闭合”的未缓存公式（单公式仅数毫秒，通常一次做完）。"""
-    if not available():
-        return 0
-    rendered = 0
-    for kind, content in split_math(text or ""):
-        if kind == "text":
-            continue
-        with _cache_lock:
-            hit = cache_key(content, kind == "block", color) in _cache
-        if hit:
-            continue
-        render_png(content, color=color, display=(kind == "block"))
-        rendered += 1
-        if rendered >= limit:
-            break
-    return rendered

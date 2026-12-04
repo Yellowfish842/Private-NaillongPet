@@ -71,7 +71,6 @@ def install_for_window(qt_window, on_paths, on_state=None):
             _STATE_HOOKS[wnum] = on_state
         else:
             _STATE_HOOKS.pop(wnum, None)
-        qt_window._dnd_bridge_wnum = wnum
         if not _installed:
             _install_class_hooks()
             _installed = True
@@ -170,20 +169,6 @@ def _promise_paths(sender, deliver):
     except Exception as exc:
         _log("promise 处理异常: %s" % exc)
         return 0
-
-
-def _callback_for(self):
-    """dragging 回调（self=QNSView 实例）→ 按窗口号查回调；查不到返回 None。"""
-    try:
-        wnum = int(self.window().windowNumber())
-        cb = _BRIDGE.get(wnum)
-        if cb is None:
-            _log("桥回调查表失败 wnum=%s 已注册=%s"
-                 % (wnum, list(_BRIDGE.keys())))
-        return cb
-    except Exception as exc:
-        _log("桥回调查表异常: %s" % exc)
-        return None
 
 
 def _make_deliver(cb):

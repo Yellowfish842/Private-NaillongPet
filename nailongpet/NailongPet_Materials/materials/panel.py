@@ -708,10 +708,6 @@ class MaterialsPanel(QWidget):
             area.center().y() - self.height() // 2,
         )
 
-    def is_busy(self) -> bool:
-        """True while an add/delete worker is still running."""
-        return self._worker is not None and self._worker.isRunning()
-
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
         """Give a running operation worker a chance to finish during app quit."""
         if self._worker is not None and self._worker.isRunning():

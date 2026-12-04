@@ -14,27 +14,15 @@ except ImportError:  # dialogue 目录直接在 sys.path 上时（脚本/兜底�
     import ai_config
     from file_extract import describe_file, SUPPORTED_EXTS
 
-# 轻量 Markdown → HTML 渲染在 markdown_render 纯模块（方案九 9.1）。
-# 这里 re-import：mixin 们与 chat_window 装配层统一从这里取用，
-# cw._md_html 风格的外部引用保持不变。
 try:
-    from ..markdown_render import (
-        _md_html, _md_inline, _esc_html, _display_width,
-        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
-        _table_html, _math_html,
-    )
+    from ..markdown_render import _fit_display_width
 except ImportError:
-    from markdown_render import (
-        _md_html, _md_inline, _esc_html, _display_width,
-        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
-        _table_html, _math_html,
-    )
+    from markdown_render import _fit_display_width
 
 
 APP_NAME = ai_config.APP_NAME
 HISTORY_LIMIT = 200            # 界面最多保留的消息条数
 THINKING_TEXT = "生成中…"       # 回答上部显示的进行状态（完成后替换为用时）
-MAX_IMAGES_PER_MSG = 9         # 单条消息最多几张图
 MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 _SUPPORTED_EXTS = SUPPORTED_EXTS   # file_extract 支持的文档类型
@@ -165,24 +153,6 @@ def _history_save(messages):
         json.dumps(plain, ensure_ascii=False, indent=1),
         encoding="utf-8")
     temp_path.replace(_HISTORY_PATH)
-
-
-def _archive_session(messages):
-    """把当前对话存档到 sessions 目录，返回存档文件路径（无内容返回 None）。"""
-    plain = _plain_messages(messages)
-    if not plain:
-        return None
-    import time
-    _SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    path = _SESSIONS_DIR / ("chat-%s.json" % stamp)
-    n = 1
-    while path.exists():
-        n += 1
-        path = _SESSIONS_DIR / ("chat-%s-%d.json" % (stamp, n))
-    path.write_text(json.dumps(plain, ensure_ascii=False, indent=1),
-                    encoding="utf-8")
-    return path
 
 
 def _history_clear():

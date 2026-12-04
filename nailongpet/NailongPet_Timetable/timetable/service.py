@@ -28,21 +28,6 @@ from .store import Store
 BACKUP_KEEP = 12
 
 
-def _time_minutes(value) -> int | None:
-    """``"08:00"`` → 480；认不出来返回 None。"""
-    text = str(value or "").strip()
-    try:
-        hour, minute = text.split(":")[:2]
-        hour, minute = int(hour), int(minute)
-    except (ValueError, TypeError):
-        return None
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        return None
-    return hour * 60 + minute
-
-
-
-
 class TimetableService:
     def __init__(
         self,
@@ -314,15 +299,4 @@ class TimetableService:
         else:
             text += "；今天的课都上完了"
         return text
-
-    def week_overview(self, week: int | None = None) -> dict:
-        board = self.board()
-        week = week if week is not None else board.current_week()
-        stats = board.stats(week)
-        stats["week"] = week
-        stats["label"] = board.week_label(week)
-        return stats
-
-
-
 

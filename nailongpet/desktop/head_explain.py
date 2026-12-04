@@ -72,11 +72,10 @@ class HeadButton(QPushButton):
 
 
 class ExplainBubble(QWidget):
-    """钉在奶龙头顶的透明背景讲解气泡：自绘卡片+尾巴，流式正文。
+    """钉在奶龙头顶的透明背景讲解气泡：普通卡片 + 流式正文。
 
-    画法照搬 BubbleWindow（多层半透明圆角矩形近似投影），差别：
-      - 卡片填充半透明（235/255），窗外全透明——用户点名「背景透明」；
-      - 尾巴水平可偏移（气泡为避开右侧按钮整体左移，尾巴仍指回头顶）。
+    卡片按课堂版风格画成普通白底矩形，窗外保持透明；气泡避开右侧按钮，
+    整体向左移动。
     """
 
     sig_closed = pyqtSignal()     # 用户点 ✕ / 关闭时通知服务清请求
@@ -88,7 +87,6 @@ class ExplainBubble(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self._text = ""
-        self._tail_dx = 0
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(M_L + 6, M_T + 4, M_R + 6, M_B + 2)
@@ -134,7 +132,7 @@ class ExplainBubble(QWidget):
             self._text = "讲解失败：" + msg
             self._body.setPlainText(self._text)
 
-    # ---- 自绘：投影 + 半透明卡片 + 尾巴 -------------------------------
+    # ---- 自绘：普通卡片 -------------------------------------------------
     def _card_rect(self):
         return self.rect().adjusted(M_L, M_T, -M_R, -M_B)
 
@@ -155,8 +153,6 @@ class ExplainBubble(QWidget):
             area = screen.availableGeometry()
             x = max(area.left(), min(x, area.right() - self.width() + 1))
             y = max(area.top(), min(y, area.bottom() - self.height() + 1))
-        # 尾巴要指回宠物头顶：记下「宠物中线相对窗口中心」的偏差
-        self._tail_dx = pet_rect.center().x() - (x + self.width() // 2)
         self.move(x, y)
         self.update()
 

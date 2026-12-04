@@ -95,7 +95,6 @@ class AvatarPickerDialog(QDialog):
         self._first_time = bool(first_time)
         self.chosen_path = None        # 对外：确定后生效的头像文件路径
         self._cards = []
-        self._picked = None            # 当前选中的 _AvatarCard
 
         self.setWindowFlags(Qt.Window)
         self.setModal(True)
@@ -163,7 +162,6 @@ class AvatarPickerDialog(QDialog):
 
     # ---------- 交互 ----------
     def _on_card_picked(self, card):
-        self._picked = card
         for c in self._cards:
             c.set_selected(c is card)
         self._lbl_preview.setText("已选：%s" % card.name)
@@ -188,7 +186,6 @@ class AvatarPickerDialog(QDialog):
             dst = Path(path)   # 拷贝失败直接引用原文件
         for c in self._cards:
             c.set_selected(False)
-        self._picked = None
         self.chosen_path = str(dst)
         self._lbl_preview.setText("已选：本机图片 %s" % Path(path).name)
 

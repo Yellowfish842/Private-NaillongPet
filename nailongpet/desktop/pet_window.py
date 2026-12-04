@@ -215,9 +215,6 @@ class PetWindow(QWidget):
             max(bounds.top(), min(int(y), max_y)),
         )
 
-    def move_by(self, dx, dy):
-        self._move_clamped(self.x() + dx, self.y() + dy)
-
     def set_state(self, name, one_shot=False, seconds=None, next_state="idle"):
         """切换动画状态；缺少素材时使用已有的待机状态。"""
         if name not in self._sheets:

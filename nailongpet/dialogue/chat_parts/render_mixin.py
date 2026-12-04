@@ -25,9 +25,6 @@ except ImportError:
 
 class BubbleRenderMixin(object):
     # ================= 气泡渲染 =================
-    def _esc(self, s):
-        return _esc_html(s)
-
     def _reply_image_map(self, text):
         """回复文本里的图片直链 → 已缓存本地路径（未缓存的给占位链接）。
 
@@ -310,7 +307,6 @@ class BubbleRenderMixin(object):
             self._stream_end = end
             self._stream_start = end - len(
                 (text + "▍").encode("utf-16-le")) // 2
-            self._stream_placeholder = True
         self._scroll_bottom()
 
     def _append_html_region(self, html):
@@ -595,13 +591,6 @@ class BubbleRenderMixin(object):
         return self._stream_fin_html + self._math_markdown_html(
             tail, math_images=False)
 
-    def _update_streaming_bubble(self):
-        """兼容旧调用：把待刷新的增量排入定时器。"""
-        if not self._stream_pending_text:
-            return
-        if not self._stream_timer.isActive():
-            self._stream_timer.start(30)
-
     def _flush_streaming_bubble(self):
         """流式合批刷新（渲染式流式）：把自上次重画以来的增量先经过
         Markdown/公式渲染，再整泡重画上屏。
@@ -696,8 +685,6 @@ class BubbleRenderMixin(object):
         self._stream_end = end
         self._stream_start = end - len(
             (text + "▍").encode("utf-16-le")) // 2
-        self._stream_placeholder = placeholder
-        self._stream_trailing_cr = text.endswith("\r")
         self._stream_pending_text = ""   # 待落脏标记已随重画消费
         if at_bottom:
             sb.setValue(sb.maximum())
@@ -723,8 +710,6 @@ class BubbleRenderMixin(object):
         self._stream_view_index = None
         self._stream_end = None
         self._stream_bubble_start = None
-        self._stream_placeholder = False
-        self._stream_trailing_cr = False
 
     def _replace_pending_bubble(self, text, error=False, terminated=False,
                                 tokens=None, sources=None, reasoning=None,
@@ -779,20 +764,6 @@ class BubbleRenderMixin(object):
         finally:
             view.setUpdatesEnabled(True)
         sb.setValue(sb.maximum() if at_bottom else old_value)
-
-    def _remove_pending_bubble(self):
-        if self._stream_start is None:
-            return
-        self._user_scrolling = False   # 滚动暂停窗口作废
-        del self._history_view_messages[self._stream_view_index]
-        sb = self._view.verticalScrollBar()
-        old_value = sb.value()
-        cursor = QTextCursor(self._view.document())
-        cursor.setPosition(self._stream_bubble_start)
-        cursor.setPosition(self._stream_end, QTextCursor.KeepAnchor)
-        cursor.removeSelectedText()
-        self._reset_stream_pending()
-        sb.setValue(old_value)
 
     # ---------------- 思考过程展开/收起（think: 锚点） ----------------
     def _toggle_thinking(self, key):
@@ -979,7 +950,6 @@ class BubbleRenderMixin(object):
         self._stream_end = end
         self._stream_start = end - len(
             (text + "▍").encode("utf-16-le")) // 2
-        self._stream_placeholder = not text
         self._stream_view_index = snap.get("index")
         self._stream_steps = list(snap.get("steps") or [])
         self._stream_reasoning = snap.get("reasoning") or ""

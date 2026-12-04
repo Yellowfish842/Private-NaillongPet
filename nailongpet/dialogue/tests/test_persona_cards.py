@@ -61,22 +61,5 @@ class PersonaCardsTests(unittest.TestCase):
                          [(p, n) for n, p in cards])
         self.assertNotIn("冒牌货", [p for _n, p in cards])
 
-    def test_save_and_roundtrip(self):
-        path = ai_config.save_persona_card("我的卡:试/验", "正文内容")
-        self.assertTrue(Path(path).exists())
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        self.assertEqual(data["name"], "我的卡:试/验")
-        self.assertEqual(data["prompt"], "正文内容")
-        cards = ai_config.load_persona_cards()
-        self.assertIn(("我的卡:试/验", "正文内容"), cards)
-
-    def test_save_filename_sanitized(self):
-        path = ai_config.save_persona_card('a/b\\c:d*e?"<>|', "x" * 10)
-        name = Path(path).name
-        self.assertTrue(name.endswith(".json"))
-        for ch in '\\/:*?"<>|':
-            self.assertNotIn(ch, name)
-
-
 if __name__ == "__main__":
     unittest.main()

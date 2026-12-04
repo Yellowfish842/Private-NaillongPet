@@ -25,7 +25,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REQUIREMENTS = HERE / "NailongPet_Materials" / "requirements.txt"
 STATE_NAME = "nailongpet.instance.json"
-SOCKET_NAME = "nailongpet.control.sock"
 LOCK_NAME = "nailongpet.start.lock"
 IS_WINDOWS = os.name == "nt"
 PYTHON_VERSION_MIN = (3, 9)
@@ -256,8 +255,6 @@ class BackgroundControl:
         state_name = os.environ.pop("NAILONGPET_CONTROL_STATE", "")
         self.state_path = Path(state_name) if state_name else None
         self.server = None
-        self.stopping = False
-        self.ready = False
         self.socket_identity = None
         if not self.token and not socket_name and not state_name:
             return
@@ -280,7 +277,6 @@ class BackgroundControl:
             os.chmod(self.socket_path, 0o600)
             self.server.listen(8)
             self.server.setblocking(False)
-            self.ready = True
         except OSError as exc:
             print(f"[NailongPet] 后台控制启动失败：{exc}", file=sys.stderr, flush=True)
             self.close()
@@ -307,7 +303,6 @@ class BackgroundControl:
                     if command in ("ping", "stop"):
                         client.sendall(b"ok\n")
                         if command == "stop":
-                            self.stopping = True
                             self.app.quit()
                     else:
                         client.sendall(b"denied\n")

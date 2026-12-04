@@ -79,23 +79,6 @@ class Term:
             "weeks": int(self.weeks or 20),
         }
 
-    @classmethod
-    def from_dict(cls, data) -> "Term":
-        data = data or {}
-        start = None
-        raw = str(data.get("start") or "").strip()
-        if raw:
-            try:
-                start = date.fromisoformat(raw)
-            except ValueError:
-                start = None
-        try:
-            total = int(data.get("weeks") or 20)
-        except (TypeError, ValueError):
-            total = 20
-        return cls(name=str(data.get("name") or ""), start=start, weeks=max(1, min(60, total)))
-
-
 @dataclass
 class Course:
     id: int | None = None
@@ -310,13 +293,6 @@ class Board:
             "periods": periods,
             "hours": round(periods * 0.75, 1),
         }
-
-    def empty_reason(self) -> str:
-        if not self.sessions:
-            return "还没有任何课节"
-        if not self.courses:
-            return "有课节但找不到课程信息"
-        return ""
 
     def as_dict(self) -> dict:
         return {

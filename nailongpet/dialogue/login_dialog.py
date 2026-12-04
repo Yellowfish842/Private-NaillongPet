@@ -477,7 +477,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         key = cfg.get("api_key") or ""
         model = cfg.get("model") or ""
         idx = len(PRESETS) - 1
-        for i, (_name, p_base, p_model) in enumerate(PRESETS):
+        for i, (_name, p_base, _model) in enumerate(PRESETS):
             if base.rstrip("/") == p_base.rstrip("/") and p_base:
                 idx = i
                 break

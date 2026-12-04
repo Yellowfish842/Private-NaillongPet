@@ -275,9 +275,6 @@ class AttachmentsMixin(object):
             if path in self._pending_files:
                 self._pending_files.remove(path)
 
-    def _clear_pending_images(self):
-        self._pending_images = []
-
     def _clear_pending_attachments(self):
         self._pending_images = []
         self._pending_files = []

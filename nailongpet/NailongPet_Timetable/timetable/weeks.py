@@ -158,32 +158,6 @@ def week_label(term_start: date | None, week: int) -> str:
     )
 
 
-_WEEKDAY_ALIASES = {
-    "周一": 1, "星期一": 1, "礼拜一": 1, "一": 1, "mon": 1, "monday": 1, "1": 1,
-    "周二": 2, "星期二": 2, "礼拜二": 2, "二": 2, "tue": 2, "tuesday": 2, "2": 2,
-    "周三": 3, "星期三": 3, "礼拜三": 3, "三": 3, "wed": 3, "wednesday": 3, "3": 3,
-    "周四": 4, "星期四": 4, "礼拜四": 4, "四": 4, "thu": 4, "thursday": 4, "4": 4,
-    "周五": 5, "星期五": 5, "礼拜五": 5, "五": 5, "fri": 5, "friday": 5, "5": 5,
-    "周六": 6, "星期六": 6, "礼拜六": 6, "六": 6, "sat": 6, "saturday": 6, "6": 6,
-    "周日": 7, "周天": 7, "星期日": 7, "星期天": 7, "礼拜日": 7, "日": 7, "天": 7,
-    "sun": 7, "sunday": 7, "7": 7,
-}
-
-
-def parse_weekday(value) -> int | None:
-    """``周三`` / ``星期三`` / ``WED`` / ``3`` → 3；认不出来返回 None。"""
-    if isinstance(value, int):
-        return value if 1 <= value <= 7 else None
-    text = str(value or "").strip()
-    if not text:
-        return None
-    if text.isdigit():
-        number = int(text)
-        return number if 1 <= number <= 7 else None
-    lowered = text.lower()
-    return _WEEKDAY_ALIASES.get(lowered) or _WEEKDAY_ALIASES.get(text)
-
-
 def weekday_name(index: int) -> str:
     """1=周一 … 7=周日（越界夹紧，绝不抛 IndexError）。"""
     index = int(index or 1)

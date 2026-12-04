@@ -179,13 +179,6 @@ class ServiceTestCase(unittest.TestCase):
         board = service.board(refresh=True)
         self.assertEqual(board.sessions, [])
         self.assertTrue(any("空的" in w for w in board.warnings))
-        self.assertEqual(board.empty_reason(), "还没有任何课节")
-
-    def test_week_overview(self):
-        self.service.board()
-        overview = self.service.week_overview(1)
-        self.assertEqual(overview["week"], 1)
-        self.assertIn("label", overview)
 
     def test_payload_is_stable(self):
         self.service.board()

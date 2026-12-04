@@ -4,6 +4,7 @@
 """
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from PyQt5.QtWidgets import QApplication
@@ -93,7 +94,7 @@ class SpillSaveTests(unittest.TestCase):
         path, total = _spill_save(text)
         self.assertIsNotNone(path)
         self.assertEqual(total, len(text))
-        p = ai_client.Path(path)
+        p = Path(path)
         self.assertEqual(p.parent, SPILL_DIR)
         self.assertEqual(p.read_text(encoding="utf-8"), text)
 
@@ -106,13 +107,13 @@ class SpillSaveTests(unittest.TestCase):
     def test_ttl_cleanup_removes_old_files(self):
         text = "过期内容" * 2000
         path, _ = _spill_save(text)
-        old = ai_client.Path(path)
+        old = Path(path)
         import os
         past = time.time() - 25 * 3600          # 25 小时前 > TTL 24h
         os.utime(old, (past, past))
         other, _ = _spill_save("另一篇新长文" * 2000)
         self.assertFalse(old.exists())          # 旧文件被清理
-        self.assertTrue(ai_client.Path(other).exists())
+        self.assertTrue(Path(other).exists())
 
 
 class ReadSpillToolTests(unittest.TestCase):
@@ -148,7 +149,7 @@ class ReadSpillToolTests(unittest.TestCase):
 
     def test_escape_paths_rejected(self):
         for bad in ("/etc/passwd", "../outside.txt",
-                    str(ai_client.Path(SPILL_DIR) / ".." / "evil.txt")):
+                    str(Path(SPILL_DIR) / ".." / "evil.txt")):
             out = self.client._exec_tool(_tool_call(
                 "read_spill", '{"path": "%s"}' % bad))
             self.assertIn("路径无效", out)

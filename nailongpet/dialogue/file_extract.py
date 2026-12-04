@@ -116,10 +116,6 @@ def _extract_ipynb(path):
     return _clip("\n\n".join(parts), "")
 
 
-def _xml_text(xml):
-    return _html.unescape(re.sub(r"<[^>]+>", "", xml or ""))
-
-
 def _extract_docx(path):
     try:
         with zipfile.ZipFile(path) as zf:

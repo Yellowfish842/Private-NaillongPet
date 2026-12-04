@@ -266,19 +266,6 @@ def load_persona_cards():
     return cards
 
 
-def save_persona_card(name, prompt):
-    """把人设写成一张卡片 json（导出/分享用）；返回文件路径。"""
-    d = personas_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    safe = "".join(c for c in (name or "card")
-                   if c not in '\\/:*?"<>|').strip() or "card"
-    path = d / (safe + ".json")
-    path.write_text(json.dumps({"name": name, "prompt": prompt},
-                               ensure_ascii=False, indent=1),
-                    encoding="utf-8")
-    return path
-
-
 def sys_platform():
     import sys
     return sys.platform

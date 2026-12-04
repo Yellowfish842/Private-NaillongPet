@@ -21,72 +21,19 @@
     chat_parts/autotitle_mixin.py    前情纪要/自动标题/人设标签
 """
 
-import base64
-import json
-import uuid
-from pathlib import Path
-
-from PyQt5.QtCore import (
-    Qt, QTimer, QUrl, QBuffer, QIODevice, QRect, QRectF, pyqtSignal,
-    QEventLoop,
-)
-from PyQt5.QtGui import (
-    QFont, QFontMetrics, QTextCursor, QImage, QPixmap, QTextDocument,
-    QTextImageFormat, QPainter, QPen,
-    QDragEnterEvent, QDragMoveEvent, QDropEvent, QDesktopServices, QCursor,
-    QTextCharFormat, QColor, QBrush,
-)
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QBrush, QColor, QTextCharFormat
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QPlainTextEdit,
-    QTextEdit, QTextBrowser, QFileDialog, QFrame, QSizePolicy, QApplication,
-    QToolTip,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit,
+    QSizePolicy, QApplication,
 )
-
-try:
-    from .file_extract import extract_text, describe_file, SUPPORTED_EXTS
-    from . import math_render
-    from .compaction import build_model_history
-except ImportError:
-    from file_extract import extract_text, describe_file, SUPPORTED_EXTS
-    import math_render
-    from compaction import build_model_history
 
 try:
     from . import ai_config
-    from .ai_client import ChatClient, build_image_content, ChatError
     from .ui_kit import apply_chat_style
-    from . import avatar as avatar_mod
 except ImportError:  # 被当成普通脚本运行
     import ai_config
-    from ai_client import ChatClient, build_image_content, ChatError
     from ui_kit import apply_chat_style
-    import avatar as avatar_mod
-
-# ---- 拆分后的模块级工具与常量（名字与拆分前完全一致）----
-try:
-    from .chat_parts.common import (
-        APP_NAME, HISTORY_LIMIT, THINKING_TEXT, MAX_IMAGES_PER_MSG,
-        MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS, _input_capsule_label,
-        _HISTORY_PATH, _SESSIONS_DIR, _history_load, _plain_messages,
-        _history_save, _archive_session, _history_clear, _SESSIONS_PATH,
-        _new_session_dict, _sessions_load, _sessions_save, _clean_title,
-        _clean_label, _clean_desc, _estimate_tokens, _usage_to_tokens,
-        _flatten_for_model, _md_html, _md_inline, _esc_html, _display_width,
-        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
-        _table_html, _math_html,
-    )
-except ImportError:  # 被当成普通脚本运行
-    from chat_parts.common import (
-        APP_NAME, HISTORY_LIMIT, THINKING_TEXT, MAX_IMAGES_PER_MSG,
-        MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS, _input_capsule_label,
-        _HISTORY_PATH, _SESSIONS_DIR, _history_load, _plain_messages,
-        _history_save, _archive_session, _history_clear, _SESSIONS_PATH,
-        _new_session_dict, _sessions_load, _sessions_save, _clean_title,
-        _clean_label, _clean_desc, _estimate_tokens, _usage_to_tokens,
-        _flatten_for_model, _md_html, _md_inline, _esc_html, _display_width,
-        _fit_display_width, _is_table_sep, _split_row, _table_aligns,
-        _table_html, _math_html,
-    )
 
 # ---- 各职责 mixin ----
 try:
@@ -129,7 +76,6 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._session = None         # 当前会话 dict（见 _sessions_load 注释）
         self._sessions_data = None   # 会话表 {"version","active_id","sessions"}
         self._title_client = None    # 自动标题生成线程
-        self._memo_client = None     # 前情纪要生成线程（方案一 compaction）
         self._label_client = None    # 人设标签（傲娇奶龙）生成线程
         self._reply_history_indices = {}
         self._code_blocks = {}       # 消息 id -> [代码块文本]（供「复制代码」链接）
@@ -162,8 +108,6 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._stream_start = None
         self._stream_end = None
         self._stream_bubble_start = None
-        self._stream_placeholder = False
-        self._stream_trailing_cr = False
         self._stream_generation = 0
         self._stream_view_index = None   # 流式占位在 _history_view_messages 的下标
         self._stream_started_at = None   # 本轮生成开始时刻（算用时）
@@ -174,10 +118,8 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._stream_reasoning_shown = False  # 思考区是否已出现在气泡里
         self._stream_thinking_expanded = True  # 思考过程区块展开态（生成中展开）
         self._stream_mode = "content"    # 当前增量流的段落：reasoning/content
-        self._fmt_plain = QTextCharFormat()   # 空格式=文档默认外观（阻断继承）
         self._fmt_muted = QTextCharFormat()   # 思考过程=灰色小字
         self._fmt_muted.setForeground(QBrush(QColor("#8a97b0")))
-        self._chat_drag_offset = None
 
         # 外层：左侧对话历史侧栏（可收起为窄条） + 右侧聊天主体
         from .sessions_panel import SessionsSidebar
@@ -296,18 +238,15 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
             self._input.setPlaceholderText(self._input_placeholder())
 
 
-# ---- 兼容层：facade 属性写穿 -------------------------------------------
-# 拆分前，路径常量与 ChatClient 等名字由本模块直接持有；测试与脚本通过
-# `chat_window._HISTORY_PATH = tmp`、`mock.patch.object(chat_window,
-# "ChatClient", Fake)` 注入替身。拆分后这些名字的真正消费方在
-# chat_parts/*，若只在 facade 上赋值，消费方读到的仍是原值（且路径类
-# 注入会静默指向真实用户数据）。这里把模块对象换成可写穿的类型：
-# 登记的名字 setattr 时同步写进消费模块，getattr 在本地缺失时回读。
+# ---- 兼容层：旧导入与测试注入 ------------------------------------------
+# 拆分后的工具函数在 chat_parts.common，ChatClient 的消费方在 send/autotitle
+# mixin。保留少量写穿属性，使旧脚本和现有测试仍可从本模块注入临时路径或
+# 假客户端，同时不在生产装配层重复导入几十个内部函数。
 import importlib
 import sys
 import types
 
-_FORWARD_NAMES = {
+_WRITE_THROUGH = {
     "_HISTORY_PATH": ("nailongpet.dialogue.chat_parts.common",
                       "chat_parts.common"),
     "_SESSIONS_PATH": ("nailongpet.dialogue.chat_parts.common",
@@ -319,6 +258,10 @@ _FORWARD_NAMES = {
                    "nailongpet.dialogue.chat_parts.autotitle_mixin",
                    "chat_parts.autotitle_mixin"),
 }
+_COMMON_NAMES = ("nailongpet.dialogue.chat_parts.common",
+                 "chat_parts.common")
+_MARKDOWN_NAMES = ("nailongpet.dialogue.markdown_render",
+                   "markdown_render")
 
 
 class _ChatWindowModule(types.ModuleType):
@@ -329,11 +272,19 @@ class _ChatWindowModule(types.ModuleType):
     """
 
     _forward_map = {}
+    _common_module = None
+    _markdown_module = None
 
     def __getattr__(self, name):
         targets = type(self)._forward_map.get(name)
         if targets:
             return getattr(targets[0], name)
+        common = type(self)._common_module
+        if common is not None and name in common.__dict__:
+            return getattr(common, name)
+        markdown = type(self)._markdown_module
+        if markdown is not None and name in markdown.__dict__:
+            return getattr(markdown, name)
         raise AttributeError(
             "module %r has no attribute %r" % (__name__, name))
 
@@ -342,6 +293,9 @@ class _ChatWindowModule(types.ModuleType):
         if targets:
             for mod in targets:
                 setattr(mod, name, value)
+        elif type(self)._common_module is not None and \
+                name in type(self)._common_module.__dict__:
+            setattr(type(self)._common_module, name, value)
         super().__setattr__(name, value)
 
 
@@ -351,7 +305,7 @@ def _install_facade_forwarding():
     if type(current) is _ChatWindowModule:
         return
     resolved = {}
-    for name, candidates in _FORWARD_NAMES.items():
+    for name, candidates in _WRITE_THROUGH.items():
         mods = []
         for mod_name in candidates:
             try:
@@ -361,6 +315,18 @@ def _install_facade_forwarding():
         if mods:
             resolved[name] = tuple(mods)
     _ChatWindowModule._forward_map = resolved
+    for mod_name in _COMMON_NAMES:
+        try:
+            _ChatWindowModule._common_module = importlib.import_module(mod_name)
+            break
+        except ImportError:
+            continue
+    for mod_name in _MARKDOWN_NAMES:
+        try:
+            _ChatWindowModule._markdown_module = importlib.import_module(mod_name)
+            break
+        except ImportError:
+            continue
     facade = _ChatWindowModule(__name__)
     facade.__dict__.update(current.__dict__)
     sys.modules[__name__] = facade

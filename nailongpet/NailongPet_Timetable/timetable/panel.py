@@ -751,20 +751,6 @@ class TimetablePanel(QWidget):
         self._set_status("已导出到 {0}".format(target))
         self._bubble("课表已导出")
 
-    def _reset_demo(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "重新铺演示数据",
-            "会用演示课表替换当前课表。\n（替换前会自动备份到 data/backup/）\n\n继续吗？",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
-            return
-        count = self.service.seed_demo(reset_term=True)
-        self._load(refresh=True, reset_week=True)
-        self._set_status("已重新生成演示数据（{0} 节课）".format(count))
-
     # ==================================================================
     # 计时器 / 生命周期
     # ==================================================================
@@ -791,10 +777,6 @@ class TimetablePanel(QWidget):
         self._timer.stop()
         self.closed.emit()
         super().closeEvent(event)
-
-    def is_busy(self) -> bool:
-        """纯手动课表没有后台任务；保留这个方法，宿主（接入器）不必改。"""
-        return False
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
         """同上：没有后台任务，等不到东西，直接返回。"""

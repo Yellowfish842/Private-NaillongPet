@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 
 from PyQt5.QtCore import QThread, pyqtSignal, QUrl
+from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QApplication
 
 from nailongpet.dialogue import ai_client
@@ -648,9 +649,9 @@ class BubbleSourcesTests(unittest.TestCase):
 
     def test_anchor_http_opens_browser(self):
         opened = []
-        with mock.patch.object(cw.QDesktopServices, "openUrl",
+        with mock.patch.object(QDesktopServices, "openUrl",
                                side_effect=lambda u: opened.append(u)):
-            self.win._on_anchor_clicked(cw.QUrl("https://example.com/x"))
+            self.win._on_anchor_clicked(QUrl("https://example.com/x"))
         self.assertEqual(len(opened), 1)
         self.assertEqual(opened[0].toString(), "https://example.com/x")
 

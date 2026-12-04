@@ -9,9 +9,7 @@
     bub.line_clicked                        # 点击行时发出(数据)
     bub.follow(pet_rect)                    # 贴到宠物头顶（每次移动后调用）
 
-绘制分层（paintEvent，从下到上）：
-    投影（多层半透明圆角矩形近似高斯模糊）→ 卡片 → 尾巴；
-    QLabel 透明背景叠在卡片中央，只负责文字、富文本和链接。
+绘制方式：普通白底矩形 + 透明 QLabel，文字、富文本和链接都交给 QLabel。
 """
 from html import escape
 
@@ -22,11 +20,8 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 MAX_W = 560
-# 窗口四周留出的透明边距：左右给投影，底部给尾巴+投影，顶部给投影
+# 窗口四周留出的透明边距
 M_L, M_T, M_R, M_B = 4, 4, 4, 4
-TAIL_W, TAIL_H = 0, 0
-RADIUS = 0
-SHADOW_LAYERS = 0
 
 CARD_FILL = QColor("#ffffff")
 CARD_LINE = QColor("#808080")
@@ -61,7 +56,6 @@ class BubbleWindow(QWidget):
         box.addWidget(self.label)
 
         self._text = ""
-        self._header = ""
         self._items = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -91,7 +85,7 @@ class BubbleWindow(QWidget):
 
     # ================= 内容 =================
     def show_text(self, text, msec=3000):
-        self._text, self._header, self._items = text, "", []
+        self._text, self._items = text, []
         self.label.setTextFormat(Qt.PlainText)
         self.label.setText(text)
         self._clickable(False)
@@ -99,7 +93,7 @@ class BubbleWindow(QWidget):
 
     def show_lines(self, header, items, msec=12000):
         """显示列表；数据为 None 的行不提供链接。"""
-        self._header, self._items = header, list(items)
+        self._items = list(items)
         self._text = header + "\n" + "\n".join(text for text, _data in self._items)
         fm = QFontMetrics(self.label.font())
         rows = []

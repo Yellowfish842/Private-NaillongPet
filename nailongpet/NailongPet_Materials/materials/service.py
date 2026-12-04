@@ -318,15 +318,6 @@ class MaterialsService:
     # ------------------------------------------------------------------
     # open / demo / maintenance
     # ------------------------------------------------------------------
-    def open_material(self, material_id: str) -> None:
-        with open_db(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT path, kind FROM material WHERE id = ?", (material_id,)
-            ).fetchone()
-        if row is None:
-            raise KeyError(f"资料不存在：{material_id}")
-        self.open_path(row["path"], row["kind"])
-
     @staticmethod
     def open_path(path: str, kind: str | None = None) -> None:
         if kind == "link" or re.match(r"^https?://", path or "", re.I):
@@ -398,37 +389,6 @@ class MaterialsService:
             except Exception:  # noqa: BLE001
                 _log.exception("seed demo failed: %s", filename)
         return added
-
-    def reindex_all(self) -> int:
-        """Re-extract every local file whose sidecar is missing or stale."""
-        rows = self.list()
-        changed = 0
-        for row in rows:
-            if row.get("kind") == "link":
-                continue
-            path = Path(row["path"])
-            if not path.exists():
-                continue
-            text, error = extract_text(path)
-            text_path = self.text_dir / f"{row['id']}.txt"
-            error_path = self.text_dir / f"{row['id']}.error"
-            if text:
-                text_path.write_text(text, encoding="utf-8")
-            else:
-                _unlink(text_path)
-            if error:
-                error_path.write_text(error, encoding="utf-8")
-            else:
-                _unlink(error_path)
-            with open_db(self.db_path, write=True) as conn:
-                conn.execute(
-                    "UPDATE material SET mtime = ?, indexed_at = ? WHERE id = ?",
-                    (_mtime(path), _now(), row["id"]),
-                )
-            changed += 1
-        if changed:
-            self._invalidate_cache()
-        return changed
 
     # ------------------------------------------------------------------
     # internals

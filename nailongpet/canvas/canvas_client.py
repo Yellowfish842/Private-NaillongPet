@@ -226,9 +226,6 @@ class CanvasClient:
             params["include[]"] = "submission"
         return self.get("/api/v1/courses/{0}/assignments".format(course_id), params)
 
-    def todo(self):
-        return self.get("/api/v1/users/self/todo")
-
     def planner_items(self, start_date, end_date):
         return self.get("/api/v1/planner/items",
                         {"start_date": start_date, "end_date": end_date})

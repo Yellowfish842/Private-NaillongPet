@@ -34,7 +34,6 @@ from .qtcompat import (
 )
 
 NEW_COURSE = "__new_course__"
-TOTAL_WEEKS = 20
 
 
 class CourseDialog(QDialog):

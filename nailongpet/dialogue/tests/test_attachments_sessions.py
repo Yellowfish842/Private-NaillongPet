@@ -22,7 +22,7 @@ from PyQt5.QtGui import QColor, QPixmap, QTextCursor
 from PyQt5.QtWidgets import QApplication
 
 from nailongpet.dialogue import chat_window as cw
-from nailongpet.dialogue.chat_window import ChatWindow, _archive_session
+from nailongpet.dialogue.chat_window import ChatWindow
 from nailongpet.dialogue.file_extract import describe_file, extract_text
 
 
@@ -380,7 +380,6 @@ class ChipPreviewTests(unittest.TestCase):
 
     def test_limits_raised(self):
         self.assertEqual(cw.MAX_ATTACHMENTS, 9)
-        self.assertEqual(cw.MAX_IMAGES_PER_MSG, 9)
 
     def test_file_chip_in_bubble(self):
         doc = _make_docx(self.tmp / "lab.docx", "内容")
@@ -553,16 +552,6 @@ class NewChatTests(unittest.TestCase):
                          ["旧问题", "旧回答"])
         # 界面回到欢迎语
         self.assertTrue(self.win._history_view_messages[0].get("ghost"))
-
-    def test_archive_session_roundtrip(self):
-        path = _archive_session([
-            {"role": "user", "content": "q",
-             "files": [{"name": "a.docx"}]}])
-        self.assertIsNotNone(path)
-        saved = json.loads(Path(path).read_text(encoding="utf-8"))
-        self.assertEqual(saved, [{"role": "user", "content": "q"}])
-        self.assertIsNone(_archive_session([]))
-
 
 class RememberMigrationTests(unittest.TestCase):
     """remember 默认开启 + 一次性迁移标记（mock 存储，不碰真实配置）。"""

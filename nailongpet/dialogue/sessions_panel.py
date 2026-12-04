@@ -313,7 +313,6 @@ class SessionsSidebar(QStackedWidget):
         col.addWidget(lab_tip)
         u.addLayout(col, 1)
         lay.addWidget(user_card)
-        self._user_card = user_card
         self.addWidget(page)
 
     # ---------- 用户头像 ----------

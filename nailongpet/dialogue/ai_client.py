@@ -32,7 +32,6 @@ ChatClient 的 user_text 传该数组即可；history 里同样存该结构。
 import json
 import threading
 import time
-from pathlib import Path
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
@@ -67,7 +66,7 @@ try:
     )
     from .ai_parts.verify import (
         DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
-        collect_problems, is_complex_question, is_self_check_ok,
+        collect_problems, is_complex_question,
         parse_review_reply, strip_out_of_range_citations,
         PLAN_PROMPT, parse_plan, build_plan_instruction,
     )
@@ -97,7 +96,7 @@ except ImportError:  # 被当成普通脚本运行
     )
     from ai_parts.verify import (
         DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
-        collect_problems, is_complex_question, is_self_check_ok,
+        collect_problems, is_complex_question,
         parse_review_reply, strip_out_of_range_citations,
         PLAN_PROMPT, parse_plan, build_plan_instruction,
     )

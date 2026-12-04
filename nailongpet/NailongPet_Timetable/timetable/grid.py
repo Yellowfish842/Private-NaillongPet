@@ -63,11 +63,6 @@ CARD_TITLE_PX = 14    # 课程名
 CARD_SMALL_PX = 12    # 教室 / 节次 / 「进行中」
 GRID_FONT_PX = 13     # 网格的基础字体（crisp_font 在它基础上改字号）
 
-# 旧名字留着，外部脚本可能还在 import（gui_check 就用到）
-TIME_FONT_PT = TIME_FONT_PX / 1.333
-PERIOD_FONT_PT = PERIOD_FONT_PX / 1.333
-
-
 def _sharpen(font):
     """让字形尽量落在整像素上：全像素 hinting + 抗锯齿。"""
     try:

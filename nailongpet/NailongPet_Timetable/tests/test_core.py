@@ -65,9 +65,6 @@ class WeeksTest(unittest.TestCase):
         self.assertEqual(len(wk.week_dates(start, 2)), 7)
         self.assertEqual(wk.week_label(start, 1), "09-07 ~ 09-13")
         self.assertEqual(wk.weekday_name(9), "周日")
-        self.assertEqual(wk.parse_weekday("周三"), 3)
-        self.assertEqual(wk.parse_weekday("SUN"), 7)
-        self.assertIsNone(wk.parse_weekday("周八"))
 
     def test_parse_time(self):
         self.assertEqual(parse_hhmm("08:05", datetime.min.time()).hour, 8)

@@ -204,11 +204,6 @@ class SessionsMixin(object):
         if self._session and self._session.get("id") == sid:
             self._set_status("对话已改名" if name else "已恢复自动命名")
 
-    def _session_title_of(self, sid):
-        target = next((s for s in self._sessions_data.get("sessions", [])
-                       if s.get("id") == sid), None)
-        return (target or {}).get("title") or ""
-
     def _sidebar_delete(self, sid):
         # 确认改在侧栏按钮上做两段式点击（本项目真机弹窗不可靠）；
         # 这里直接删除并给出反馈。

@@ -112,15 +112,6 @@ class MathJaxRenderTests(unittest.TestCase):
         self.assertIsNone(math_render.render_png(r"\badcommandx{\frac}"))
 
     @needs_engine
-    def test_prewarm_renders_uncached_only(self):
-        math_render.render_png("pw-known")
-        n = math_render.prewarm("已知 $pw-known$ 未知 $pw-new$ 未知2 $pw-new2$",
-                                limit=8)
-        self.assertEqual(n, 2)
-        self.assertIsNotNone(math_render.render_png("pw-new"))
-        self.assertIsNotNone(math_render.render_png("pw-new2"))
-
-    @needs_engine
     def test_display_formula_is_bigger_than_inline(self):
         _p, wi, hi = math_render.render_png("x^2", display=False)
         _p2, wb, hb = math_render.render_png("x^2", display=True)
