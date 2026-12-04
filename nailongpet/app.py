@@ -216,7 +216,9 @@ def main(argv=None):
         pass
     # 悬停简介：原生 tooltip 触发链，唤起延迟调到 1.5s（上一版方案）
     from .dialogue.ui_kit import NailongTooltipStyle
-    app.setStyle(NailongTooltipStyle(app.style()))
+    # 不传 app.style()：QProxyStyle 会接管传入对象的所有权，
+    # 直接传应用现有样式可能造成重复释放。
+    app.setStyle(NailongTooltipStyle())
 
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
     db_path = (Path(args.db) if args.db else
