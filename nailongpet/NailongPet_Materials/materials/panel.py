@@ -260,8 +260,8 @@ class MaterialsPanel(QWidget):
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(12, 12, 12, 10)
+        root.setSpacing(8)
 
         header = QHBoxLayout()
         header.setSpacing(10)
@@ -277,17 +277,17 @@ class MaterialsPanel(QWidget):
         toolbar = QFrame()
         toolbar.setObjectName("Toolbar")
         tools = QHBoxLayout(toolbar)
-        tools.setContentsMargins(12, 9, 12, 9)
-        tools.setSpacing(8)
+        tools.setContentsMargins(8, 6, 8, 6)
+        tools.setSpacing(6)
 
         course_label = QLabel("科目")
         course_label.setObjectName("FieldLabel")
         self.course_combo = QComboBox()
-        self.course_combo.setMinimumWidth(130)
+        self.course_combo.setMinimumWidth(110)
         self.course_combo.currentIndexChanged.connect(self._on_course_changed)
 
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("搜索标题或正文，例如：极限、Python 列表")
+        self.search_edit.setPlaceholderText("搜索标题或正文")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(self._on_search)
 
@@ -322,8 +322,9 @@ class MaterialsPanel(QWidget):
         self.table.setColumnWidth(0, 250)
         self.table.setColumnWidth(1, 120)
         header_view = self.table.horizontalHeader()
-        header_view.setSectionResizeMode(0, QHeaderView.Interactive)
-        header_view.setSectionResizeMode(1, QHeaderView.Interactive)
+        header_view.setMinimumSectionSize(80)
+        header_view.setSectionResizeMode(0, QHeaderView.Stretch)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header_view.setSectionResizeMode(2, QHeaderView.Stretch)
         header_view.setHighlightSections(False)
         self.table.verticalHeader().setDefaultSectionSize(52)

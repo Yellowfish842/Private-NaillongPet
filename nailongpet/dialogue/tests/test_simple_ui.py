@@ -52,6 +52,26 @@ class SimpleWindowTests(unittest.TestCase):
         win = ChatWindow()
         try:
             self._assert_plain_window(win)
+            self.assertGreaterEqual(win.width(), win.minimumWidth())
+            self.assertGreaterEqual(win.height(), win.minimumHeight())
+        finally:
+            win.close()
+
+    def test_chat_placeholder_adapts_to_narrow_width(self):
+        win = ChatWindow()
+        try:
+            win.show()
+            QApplication.processEvents()
+            win.resize(500, 520)
+            QApplication.processEvents()
+            compact = win._input.placeholderText()
+            self.assertIn("Enter 发送", compact)
+            self.assertNotIn("文件可直接拖进窗口", compact)
+
+            win.resize(900, 640)
+            QApplication.processEvents()
+            wide = win._input.placeholderText()
+            self.assertIn("文件可直接拖进窗口", wide)
         finally:
             win.close()
 

@@ -82,6 +82,7 @@ class TimetablePanel(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose, True)
 
         self._build_ui()
+        self._apply_responsive_widths()
         self._apply_style()
         self._load(prefer=self._request, reset_week=True)
 
@@ -124,9 +125,14 @@ class TimetablePanel(QWidget):
         # ---------- 工具栏 ----------
         toolbar = QFrame()
         toolbar.setObjectName("Toolbar")
-        tools = QHBoxLayout(toolbar)
-        tools.setContentsMargins(10, 8, 10, 8)
-        tools.setSpacing(6)
+        tools = QVBoxLayout(toolbar)
+        tools.setContentsMargins(8, 6, 8, 6)
+        tools.setSpacing(4)
+
+        nav = QHBoxLayout()
+        nav.setSpacing(6)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
 
         self.prev_btn = QPushButton("上一周")
         self.prev_btn.setObjectName("Nav")
@@ -136,7 +142,7 @@ class TimetablePanel(QWidget):
         self.week_label = QLabel("第 1 周")
         self.week_label.setObjectName("WeekLabel")
         self.week_label.setAlignment(Qt.AlignCenter)
-        self.week_label.setMinimumWidth(150)
+        self.week_label.setMinimumWidth(84)
 
         self.next_btn = QPushButton("下一周")
         self.next_btn.setObjectName("Nav")
@@ -157,14 +163,14 @@ class TimetablePanel(QWidget):
         self.weekend_check.setChecked(True)
         self.weekend_check.stateChanged.connect(self._on_weekend_changed)
 
-        tools.addWidget(self.prev_btn)
-        tools.addWidget(self.week_label)
-        tools.addWidget(self.next_btn)
-        tools.addWidget(self.today_btn)
-        tools.addWidget(self.week_combo)
-        tools.addSpacing(6)
-        tools.addWidget(self.weekend_check)
-        tools.addStretch(1)
+        nav.addWidget(self.prev_btn)
+        nav.addWidget(self.week_label)
+        nav.addWidget(self.next_btn)
+        nav.addWidget(self.today_btn)
+        nav.addWidget(self.week_combo)
+        nav.addSpacing(6)
+        nav.addWidget(self.weekend_check)
+        nav.addStretch(1)
 
         self.new_session_btn = QPushButton("新增课节")
         self.new_session_btn.setObjectName("Primary")
@@ -186,11 +192,14 @@ class TimetablePanel(QWidget):
         self.refresh_btn.setToolTip("重新读取本地数据")
         self.refresh_btn.clicked.connect(lambda: self._load(prefer=self._request, refresh=True))
 
-        tools.addWidget(self.new_session_btn)
-        tools.addWidget(self.new_course_btn)
-        tools.addWidget(self.term_btn)
-        tools.addWidget(self.export_btn)
-        tools.addWidget(self.refresh_btn)
+        actions.addStretch(1)
+        actions.addWidget(self.new_session_btn)
+        actions.addWidget(self.new_course_btn)
+        actions.addWidget(self.term_btn)
+        actions.addWidget(self.export_btn)
+        actions.addWidget(self.refresh_btn)
+        tools.addLayout(nav)
+        tools.addLayout(actions)
         root.addWidget(toolbar)
 
         # ---------- 主体：左边周视图，右边信息栏 ----------
@@ -330,6 +339,17 @@ class TimetablePanel(QWidget):
 
     def _apply_style(self) -> None:
         self.setStyleSheet("")
+
+    def _apply_responsive_widths(self) -> None:
+        if not hasattr(self, "sidebar_scroll"):
+            return
+        target = 300 if self.width() >= 1100 else 260
+        if self.sidebar_scroll.width() != target:
+            self.sidebar_scroll.setFixedWidth(target)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._apply_responsive_widths()
 
     # ==================================================================
     # 数据装载

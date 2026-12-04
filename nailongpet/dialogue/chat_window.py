@@ -118,8 +118,8 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self.setWindowTitle("和奶龙聊天")
         # 使用系统原生标题栏和窗口边框，保持普通桌面窗口外观。
         self.setWindowFlags(Qt.Window)
-        self.setMinimumSize(470, 520)
-        self.resize(460, 560)
+        self.setMinimumSize(440, 500)
+        self._apply_initial_geometry()
         self.setAcceptDrops(True)     # 支持拖图片进窗口
 
         self._sidebar = None         # 对话历史侧栏（布局阶段创建）
@@ -219,9 +219,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         # 附件胶囊就是文档里的一个图片字符，跟随文本换行/删除。
         self._input = QTextEdit()
         self._input.setAcceptRichText(False)   # 粘贴降级为纯文本
-        self._input.setPlaceholderText(
-            "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
-            "拖入的文件会以胶囊嵌在这里）")
+        self._input.setPlaceholderText(self._input_placeholder())
         self._input.setFixedHeight(64)
         # 输入框同样拒收拖放（同 _view）：QTextEdit 也是
         # QAbstractScrollArea，外壳和 viewport 都要关，拖到输入框上的
@@ -272,6 +270,30 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
 
         # 会话初始化：载入上次对话（或迁移旧数据/新建），渲染欢迎语。
         self._session_init()
+
+    def _apply_initial_geometry(self):
+        """Choose a readable initial size without exceeding the current screen."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(760, 680)
+            return
+        area = screen.availableGeometry()
+        width = min(820, max(520, int(area.width() * 0.58)))
+        height = min(760, max(560, int(area.height() * 0.72)))
+        width = min(width, max(self.minimumWidth(), area.width() - 48))
+        height = min(height, max(self.minimumHeight(), area.height() - 72))
+        self.resize(width, height)
+
+    def _input_placeholder(self):
+        if self.width() < 620:
+            return "输入消息… Enter 发送，Shift+Enter 换行"
+        return ("跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
+                "文件可直接拖进窗口）")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "_input", None) is not None:
+            self._input.setPlaceholderText(self._input_placeholder())
 
 
 # ---- 兼容层：facade 属性写穿 -------------------------------------------
