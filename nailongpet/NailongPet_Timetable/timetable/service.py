@@ -148,6 +148,7 @@ class TimetableService:
         self._invalidate()
 
     def delete_course(self, course_id: int) -> int:
+        self._backup("before-delete-course")
         removed = self.store.delete_course(course_id)
         self._invalidate()
         return removed
@@ -162,6 +163,7 @@ class TimetableService:
         self._invalidate()
 
     def delete_session(self, session_id: int) -> bool:
+        self._backup("before-delete-session")
         deleted = self.store.delete_session(session_id)
         self._invalidate()
         return deleted

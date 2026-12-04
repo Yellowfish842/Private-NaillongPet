@@ -88,7 +88,6 @@ class Course:
     color: str = ""
     credit: float = 0.0
     note: str = ""
-    source: str = "local"
 
     def as_dict(self) -> dict:
         return {
@@ -99,7 +98,6 @@ class Course:
             "color": self.color or DEFAULT_COLOR,
             "credit": float(self.credit or 0.0),
             "note": self.note,
-            "source": self.source,
         }
 
     @classmethod
@@ -113,7 +111,6 @@ class Course:
             color=str(data.get("color") or ""),
             credit=float(data.get("credit") or 0.0),
             note=str(data.get("note") or ""),
-            source=str(data.get("source") or "local"),
         )
 
 
@@ -133,21 +130,6 @@ class Session:
     location: str = ""
     teacher: str = ""
     note: str = ""
-    source: str = "local"
-
-    def as_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "course_id": self.course_id,
-            "weekday": int(self.weekday),
-            "start_period": int(self.start_period),
-            "end_period": int(self.end_period),
-            "weeks": self.weeks,
-            "location": self.location,
-            "teacher": self.teacher,
-            "note": self.note,
-            "source": self.source,
-        }
 
     @classmethod
     def from_row(cls, row) -> "Session":
@@ -162,7 +144,6 @@ class Session:
             location=str(data.get("location") or ""),
             teacher=str(data.get("teacher") or ""),
             note=str(data.get("note") or ""),
-            source=str(data.get("source") or "local"),
         )
 
 
@@ -287,13 +268,4 @@ class Board:
             "courses": len(courses),
             "periods": periods,
             "hours": round(periods * 0.75, 1),
-        }
-
-    def as_dict(self) -> dict:
-        return {
-            "term": self.term.as_dict(),
-            "courses": [c.as_dict() for c in self.courses],
-            "sessions": [s.as_dict() for s in self.sessions],
-            "periods": [list(p) for p in self.periods],
-            "warnings": list(self.warnings),
         }
