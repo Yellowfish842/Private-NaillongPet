@@ -117,11 +117,11 @@ class LoginFlowMixin(object):
         data = self._collect_login()
         if not data["api_key"]:
             self._lbl_test.setText("⚠ 先填 API Key 再测试哦")
-            self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+            self._lbl_test.setStyleSheet("")
             return
         self._btn_test.setEnabled(False)
         self._btn_test.setText("测试中…")
-        self._lbl_test.setStyleSheet("color:#b08d4f; font-size:12px;")
+        self._lbl_test.setStyleSheet("")
         self._lbl_test.setText("正在敲奶龙的大脑门……")
         self._test_worker = _TestWorker({
             "api_key": data["api_key"],
@@ -137,20 +137,20 @@ class LoginFlowMixin(object):
     def _on_test_ok(self, reply):
         self._btn_test.setEnabled(True)
         self._btn_test.setText("测试连接")
-        self._lbl_test.setStyleSheet("color:#2e7d32; font-size:12px;")
+        self._lbl_test.setStyleSheet("")
         self._lbl_test.setText("✓ 连接成功！奶龙说：%s" % (reply or "……"))
 
     def _on_test_fail(self, msg):
         self._btn_test.setEnabled(True)
         self._btn_test.setText("测试连接")
-        self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+        self._lbl_test.setStyleSheet("")
         self._lbl_test.setText("✕ %s" % msg)
 
     # ================= 模型列表 =================
     def _fetch_models(self):
         data = self._collect_login()
         if not data["api_key"]:
-            self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+            self._lbl_test.setStyleSheet("")
             self._lbl_test.setText("⚠ 先填 API Key 再获取模型列表哦")
             return
         self._btn_models.setEnabled(False)
@@ -172,7 +172,7 @@ class LoginFlowMixin(object):
             self._cb_model.setCurrentText(current)
         else:
             self._cb_model.setCurrentIndex(0)
-        self._lbl_test.setStyleSheet("color:#2e7d32; font-size:12px;")
+        self._lbl_test.setStyleSheet("")
         self._lbl_test.setText(
             "✓ 已拉取 %d 个可用模型，点模型框选择（也可手动输入）"
             % len(models))
@@ -180,14 +180,14 @@ class LoginFlowMixin(object):
     def _on_models_fail(self, msg):
         self._btn_models.setEnabled(True)
         self._btn_models.setText("⟳")
-        self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+        self._lbl_test.setStyleSheet("")
         self._lbl_test.setText("✕ 获取模型失败：%s" % msg)
 
     def _save_login(self):
         data = self._collect_login()
         if not data["api_key"]:
             self._lbl_test.setText("⚠ API Key 不能为空")
-            self._lbl_test.setStyleSheet("color:#c0392b; font-size:12px;")
+            self._lbl_test.setStyleSheet("")
             return
         self._cfg.update(data)
         backend = ai_config.save_config(self._cfg)

@@ -37,8 +37,7 @@ class WindowChromeMixin(object):
         # 真机实测仍拖不进文件）——两层都要关，事件才能上抛到窗口。
         self._view.setAcceptDrops(False)
         self._view.viewport().setAcceptDrops(False)
-        self._view.setStyleSheet(
-            "QTextBrowser{background:transparent; border:none;}")
+        self._view.setStyleSheet("")
         self._body_lay.addWidget(self._view, 1)
         self._view.anchorClicked.connect(self._on_anchor_clicked)
         # 悬停在附件 chip 上弹浮动预览（highlighted：进链接发 href、
@@ -156,11 +155,10 @@ class WindowChromeMixin(object):
         """在鼠标附近弹出无边框小窗：图片显示大图，文件显示信息卡。"""
         p = Path(path)
         if self._hover_preview is None:
-            lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
-                         | Qt.WindowStaysOnTopHint)
-            lbl.setStyleSheet(
-                "QLabel{background:#fffdf5; border:1px solid #f0dca6;"
-                " border-radius:8px; padding:8px; color:#4a3b22;}")
+            lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
+            lbl.setWindowTitle("附件预览")
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setMargin(4)
             self._hover_preview = lbl
         lbl = self._hover_preview
         if p.suffix.lower() in IMAGE_EXTS:
@@ -171,7 +169,7 @@ class WindowChromeMixin(object):
             pm = pm.scaled(280, 280, Qt.KeepAspectRatio,
                            Qt.SmoothTransformation)
             lbl.setPixmap(pm)
-            lbl.resize(pm.size() + QSize(16, 16))   # QSS padding 8px 四周
+            lbl.resize(pm.size() + QSize(12, 12))
         else:
             try:
                 meta = describe_file(str(p))

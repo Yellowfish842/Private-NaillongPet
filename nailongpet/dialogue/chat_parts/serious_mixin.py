@@ -1,10 +1,9 @@
 """认真模式与大脑设置 mixin：会话级认真开关、对话框入口、状态与 token 统计。"""
 
 try:
-    from .. import ai_config, icons
+    from .. import ai_config
 except ImportError:
     import ai_config
-    import icons
 
 
 class SeriousModeMixin(object):
@@ -48,14 +47,8 @@ class SeriousModeMixin(object):
         on = bool(self._cfg.get("serious_mode"))
         self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
         self._btn_serious.setText("认真中" if on else "认真模式")
-        # 激活态橙底白字胶囊（奶龙黄主题的点缀橙）→ 图标同步换白色版本
-        self._btn_serious.setIcon(icons.icon(
-            "target", "#ffffff" if on else "#c8860d", 15))
-        self._btn_serious.setStyleSheet(
-            "QPushButton{background:#e8862e; color:#ffffff;"
-            " border:1px solid #d97a2b;"
-            " border-radius:6px; padding:0 10px; font-weight:600;}"
-            if on else "")
+        # 勾选状态本身已经足够表达开关，保持系统默认按钮外观。
+        self._btn_serious.setStyleSheet("")
 
     # 测试可替换的大脑对话框类（None=用真实的 BrainDialog）
     _brain_dialog_cls = None

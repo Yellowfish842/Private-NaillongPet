@@ -175,8 +175,8 @@ class UnifiedApp:
 
     def start_selftest(self):
         def open_pages():
-            self._on_menu("📅  课表")
-            self._on_menu("📚  资料")
+            self._on_menu("课表")
+            self._on_menu("资料")
 
         QTimer.singleShot(500, open_pages)
         QTimer.singleShot(1200, lambda: print(

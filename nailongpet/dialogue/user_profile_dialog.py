@@ -25,19 +25,13 @@ from PyQt5.QtWidgets import (
 
 try:
     from . import avatar as avatar_mod
-    from .ui_kit import apply_chat_style, TitleBar
+    from .ui_kit import apply_chat_style
 except ImportError:  # 被当成普通脚本运行
     import avatar as avatar_mod
-    from ui_kit import apply_chat_style, TitleBar
-
-# 选中卡片的高亮（金褐描边 + 淡金底），未选中为奶白底
-_CARD_SS = (
-    "QFrame#avatarCard{{background:{}; border:{} solid {}; border-radius:12px;}}"
-).format
-
+    from ui_kit import apply_chat_style
 
 class _AvatarCard(QFrame):
-    """一张可选头像卡：圆角照片 + 名字，点选高亮。"""
+    """一张可选头像卡：照片 + 名字，点选时用系统边框提示。"""
 
     def __init__(self, name, photo_path, on_pick, parent=None):
         super().__init__(parent)
@@ -60,15 +54,9 @@ class _AvatarCard(QFrame):
         pic.setPixmap(pm)
         pic.setFixedSize(96, 96)
         pic.setAlignment(Qt.AlignCenter)
-        pic.setStyleSheet(
-            "border:1px solid #f0e2b6; border-radius:14px;"
-            "background:#ffffff;")
         lay.addWidget(pic, 0, Qt.AlignCenter)
         lab = QLabel(name)
         lab.setAlignment(Qt.AlignCenter)
-        lab.setStyleSheet(
-            "font-size:12px; font-weight:600; color:#8a5a12;"
-            "border:none; background:transparent;")
         lay.addWidget(lab, 0, Qt.AlignCenter)
         self._apply_style()
 
@@ -91,9 +79,11 @@ class _AvatarCard(QFrame):
 
     def _apply_style(self):
         if self._selected:
-            self.setStyleSheet(_CARD_SS("#fff3cf", "2px", "#e0a92f"))
+            self.setFrameShape(QFrame.Box)
+            self.setLineWidth(2)
         else:
-            self.setStyleSheet(_CARD_SS("#fffdf5", "1px", "#e8dcb8"))
+            self.setFrameShape(QFrame.StyledPanel)
+            self.setLineWidth(1)
 
 
 class AvatarPickerDialog(QDialog):
@@ -107,26 +97,17 @@ class AvatarPickerDialog(QDialog):
         self._cards = []
         self._picked = None            # 当前选中的 _AvatarCard
 
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setWindowFlags(Qt.Window)
         self.setModal(True)
         self.setMinimumWidth(380)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(2, 2, 2, 10)
-        root.setSpacing(0)
-
-        bar = TitleBar("挑一张初始头像" if self._first_time else "换个头像")
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(28, 28)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setToolTip("关闭窗口")
-        btn_close.clicked.connect(self.close)
-        bar.add_button(btn_close)
-        root.addWidget(bar)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
         body = QFrame()
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(18, 8, 18, 6)
+        lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(10)
         root.addWidget(body, 1)
 

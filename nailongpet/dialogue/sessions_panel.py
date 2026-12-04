@@ -1,4 +1,4 @@
-"""对话历史侧栏：豆包式左侧栏，可收起为窄条（奶龙黄主题）。
+"""对话历史侧栏：可收起为窄条，使用 Qt 默认控件外观。
 
 - 展开页：「＋新建对话」按钮 + 对话列表（当前对话高亮）+ 底部用户卡
   （头像 + 我，点击头像可换头像）；
@@ -17,20 +17,8 @@ import time
 
 try:
     from . import avatar as avatar_mod
-    from . import icons
 except ImportError:  # 被当成普通脚本运行
     import avatar as avatar_mod
-    import icons
-
-# 悬停小按钮的统一图标色（浅棕，hover 时靠背景衬托）
-_BTN_INK = "#b08d4f"
-# 主题色（与 ui_kit 奶龙黄主题同源）
-_INK_ACTIVE = "#a16207"     # 选中标题·琥珀
-_INK_TITLE = "#33415e"      # 普通标题·蓝灰深（浅底上可读性优先）
-_INK_SUB = "#b09a70"        # 副文本·浅棕
-_HOVER_BG = "#fff4d6"       # 悬停底·淡奶黄
-_ACTIVE_BG = "#ffedb3"      # 选中底·奶油黄
-
 
 def _fmt_time(ts):
     try:
@@ -63,7 +51,7 @@ class _ClickableLabel(QLabel):
 
 
 class _SessionItem(QWidget):
-    """对话卡：奶龙头像 + 标题 / 人设标签 + 副文本。
+    """对话卡：标题 / 人设标签 + 副文本。
 
     悬停交互（用户需求）：鼠标进入时整卡背景加深、副文本从
     「N 条消息 · 时间」换成 AI 生成的 6 字左右人设简介、✏️ 重命名
@@ -85,25 +73,15 @@ class _SessionItem(QWidget):
         self._sub_time = sub
         self._sub_desc = (desc or "").strip() or "人设简介生成中…"
         self._serious = bool(serious)
-        self.setAttribute(Qt.WA_StyledBackground, True)  # 让 hover 背景生效
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 3, 2, 3)
         lay.setSpacing(1)
 
-        # 第一行：圆角头像 + 标题
+        # 第一行：标题
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
         row1.setSpacing(5)
-        icon = QLabel()
-        icon.setPixmap(avatar_mod.rounded_pixmap(26))
-        icon.setFixedSize(26, 26)
-        icon.setStyleSheet("border:none; background:transparent;")
-        row1.addWidget(icon)
-        row1.addSpacing(1)
         self._lbl_title = QLabel(("● " if active else "") + _short(title))
-        self._lbl_title.setStyleSheet(
-            "font-weight:600; font-size:12px; border:none; color:%s;"
-            % (_INK_ACTIVE if active else _INK_TITLE))
         row1.addWidget(self._lbl_title, 1)
         lay.addLayout(row1)
 
@@ -113,51 +91,33 @@ class _SessionItem(QWidget):
         row2.setSpacing(3)
         if (label or "").strip():
             lbl = QLabel(_short(label, 10))
-            # 人设标签：橙色点缀（奶龙黄主题的橙色眉标/胶囊同源）
-            lbl.setStyleSheet(
-                "color:#d97a2b; font-size:9px; background:#fdf1e2;"
-                "border:1px solid #f3d9b6; border-radius:6px; padding:0 4px;")
             row2.addWidget(lbl)
         if self._serious:
-            # 认真模式徽标：紧跟人设标签右侧（用户指定位置），橙色系
-            # 与聊天窗口「认真模式」按钮同源（#e8862e），一眼区分闲聊。
             serious_lbl = QLabel("认真中")
-            serious_lbl.setStyleSheet(
-                "color:#ffffff; font-size:9px; background:#e8862e;"
-                "border:1px solid #d97a2b; border-radius:6px; padding:0 4px;")
             serious_lbl.setToolTip(
                 "认真模式已开启：这个对话回答前会先联网查证，语气专业")
             row2.addWidget(serious_lbl)
         self._lbl_sub = QLabel(sub)
-        self._lbl_sub.setStyleSheet(
-            "color:%s; font-size:10px; border:none;"
-            "background:transparent;" % _INK_SUB)
         row2.addWidget(self._lbl_sub, 1)
         self._btn_rename = QToolButton()
-        self._btn_rename.setIcon(icons.icon("pencil", _BTN_INK, 13))
-        self._btn_rename.setIconSize(QSize(13, 13))
+        self._btn_rename.setText("改名")
         self._btn_rename.setAutoRaise(True)
-        self._btn_rename.setCursor(Qt.PointingHandCursor)
-        self._btn_rename.setFixedSize(20, 20)
+        self._btn_rename.setFixedSize(36, 20)
         self._btn_rename.setToolTip("重命名这个对话（回车确认，Esc 取消）")
         self._btn_rename.clicked.connect(self.start_edit)
         row2.addWidget(self._btn_rename)
         self._btn_delete = QToolButton()
-        self._btn_delete.setIcon(icons.icon("trash", _BTN_INK, 13))
-        self._btn_delete.setIconSize(QSize(13, 13))
+        self._btn_delete.setText("删除")
         self._btn_delete.setAutoRaise(True)
-        self._btn_delete.setCursor(Qt.PointingHandCursor)
-        self._btn_delete.setFixedSize(20, 20)
+        self._btn_delete.setFixedSize(36, 20)
         self._btn_delete.setToolTip("删除这个对话（点一次后 3 秒内再点确认）")
         self._btn_delete.clicked.connect(self._on_delete_clicked)
         row2.addWidget(self._btn_delete)
         # 方案九 9.4：导出该对话为 Markdown 文件（hover 浮现，同上两个）
         self._btn_export = QToolButton()
-        self._btn_export.setIcon(icons.icon("download", _BTN_INK, 13))
-        self._btn_export.setIconSize(QSize(13, 13))
+        self._btn_export.setText("导出")
         self._btn_export.setAutoRaise(True)
-        self._btn_export.setCursor(Qt.PointingHandCursor)
-        self._btn_export.setFixedSize(20, 20)
+        self._btn_export.setFixedSize(36, 20)
         self._btn_export.setToolTip("把这个对话导出成 Markdown 文件（下载目录）")
         self._btn_export.setVisible(False)
         self._btn_export.clicked.connect(self._on_export_clicked)
@@ -166,9 +126,6 @@ class _SessionItem(QWidget):
 
         # 行内编辑框：默认隐藏
         self._edit = QLineEdit(self._title_raw)
-        self._edit.setStyleSheet(
-            "font-size:12px; border:1px solid #e0a92f; border-radius:4px;"
-            "padding:1px 3px; background:white;")
         self._edit.setMaxLength(30)
         self._edit.hide()
         self._edit.returnPressed.connect(self._commit)
@@ -193,13 +150,6 @@ class _SessionItem(QWidget):
         super().leaveEvent(event)
 
     def _set_hover(self, on):
-        if on:
-            self.setStyleSheet(
-                "background:%s; border-radius:8px;" % _ACTIVE_BG
-                if self._active else
-                "background:%s; border-radius:8px;" % _HOVER_BG)
-        else:
-            self.setStyleSheet("background:transparent;")
         # 编辑中不翻转文案/按钮可见性，避免打断行内编辑。
         # 副文本只换文案不隐藏：隐藏会让第二行塌掉、卡片高度跳动。
         if not self.editing:
@@ -218,13 +168,9 @@ class _SessionItem(QWidget):
     def _on_delete_clicked(self):
         if not self._delete_armed:
             self._delete_armed = True
-            self._btn_delete.setIcon(QIcon())   # 两段确认：图标让位给文字
             self._btn_delete.setText("确认?")
             self._btn_delete.setFixedWidth(38)
-            self._btn_delete.setStyleSheet(
-                "QToolButton{color:#a2402c; font-size:9px;"
-                "background:#f6e2dc; border:1px solid #e0b9ae;"
-                "border-radius:6px; padding:0 2px;}")
+            self._btn_delete.setStyleSheet("")
             QTimer.singleShot(3000, self._reset_delete_arm)
             return
         self._delete_armed = False
@@ -241,9 +187,8 @@ class _SessionItem(QWidget):
             if not self._delete_armed:
                 return
             self._delete_armed = False
-            self._btn_delete.setText("")
-            self._btn_delete.setIcon(icons.icon("trash", _BTN_INK, 13))
-            self._btn_delete.setFixedWidth(20)
+            self._btn_delete.setText("删除")
+            self._btn_delete.setFixedWidth(36)
             self._btn_delete.setStyleSheet("")
         except RuntimeError:
             pass
@@ -302,28 +247,19 @@ class SessionsSidebar(QStackedWidget):
     def _build_collapsed(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(4, 8, 4, 8)
+        lay.setContentsMargins(2, 6, 2, 6)
         lay.setSpacing(6)
         # 用户头像（点击换头像）：窄条顶部
         self._btn_user_mini = QToolButton()
         self._btn_user_mini.setToolTip("我 · 点击换个头像")
-        self._btn_user_mini.setCursor(Qt.PointingHandCursor)
         self._btn_user_mini.setFixedSize(36, 36)
-        self._btn_user_mini.setStyleSheet(
-            "QToolButton{background:#fffdf5; border:1px solid #e8c96a;"
-            "border-radius:18px; padding:1px;}")
         self._btn_user_mini.clicked.connect(self._change_avatar)
         lay.addWidget(self._btn_user_mini, 0, Qt.AlignHCenter)
         self._refresh_user_mini()
         btn = QToolButton()
         btn.setText("历史")
-        btn.setIcon(icons.icon("clock", "#c8860d", 18))
-        btn.setIconSize(QSize(18, 18))
-        btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        btn.setProperty("role", "ghost")
-        btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip("展开对话历史")
-        btn.setFixedSize(36, 64)
+        btn.setFixedSize(36, 32)
         btn.clicked.connect(self.set_expanded_on)
         lay.addWidget(btn)
         lay.addStretch(1)
@@ -338,19 +274,11 @@ class SessionsSidebar(QStackedWidget):
 
         head = QHBoxLayout()
         head.setSpacing(5)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap("clock", "#c8860d", 14))
-        ic.setFixedSize(14, 14)
-        ic.setStyleSheet("border:none; background:transparent;")
-        head.addWidget(ic)
         title = QLabel("对话历史")
-        title.setStyleSheet("font-weight:700; font-size:13px; border:none;"
-                            "color:#8a5a12;")
         head.addWidget(title, 1)
         btn_fold = QToolButton()
         btn_fold.setText("⟨")
         btn_fold.setAutoRaise(True)
-        btn_fold.setCursor(Qt.PointingHandCursor)
         btn_fold.setFixedSize(20, 20)
         btn_fold.setToolTip("收起侧栏")
         btn_fold.clicked.connect(self.set_expanded_off)
@@ -358,25 +286,18 @@ class SessionsSidebar(QStackedWidget):
         lay.addLayout(head)
 
         btn_new = QPushButton("＋ 新建对话")
-        btn_new.setCursor(Qt.PointingHandCursor)
         btn_new.setToolTip("创建一个新对话（先选人设）")
         btn_new.clicked.connect(lambda: self._chat._sidebar_new())
         lay.addWidget(btn_new)
 
         self._list = QListWidget()
-        self._list.setStyleSheet(
-            "QListWidget{background:transparent; border:none;}"
-            "QListWidget::item{padding:2px; border-radius:8px;}"
-            "QListWidget::item:selected{background:#ffedb3;}")
         self._list.itemClicked.connect(self._on_item_clicked)
         lay.addWidget(self._list, 1)
 
         # 用户卡：头像 + 「我」+ 换头像提示（点击头像弹出更换对话框）
         user_card = QFrame()
         user_card.setObjectName("userCard")
-        user_card.setStyleSheet(
-            "QFrame#userCard{background:#fffdf5;"
-            "border:1px solid #f0e2b6; border-radius:10px;}")
+        user_card.setFrameShape(QFrame.StyledPanel)
         u = QHBoxLayout(user_card)
         u.setContentsMargins(8, 6, 8, 6)
         u.setSpacing(8)
@@ -388,13 +309,7 @@ class SessionsSidebar(QStackedWidget):
         col = QVBoxLayout()
         col.setSpacing(0)
         lab_me = QLabel("我")
-        lab_me.setStyleSheet(
-            "font-weight:700; font-size:12px; border:none; color:#6b4a00;"
-            "background:transparent;")
         lab_tip = QLabel("点头像换一换")
-        lab_tip.setStyleSheet(
-            "font-size:9px; border:none; color:#b08d4f;"
-            "background:transparent;")
         col.addWidget(lab_me)
         col.addWidget(lab_tip)
         u.addLayout(col, 1)
@@ -421,9 +336,7 @@ class SessionsSidebar(QStackedWidget):
         if not pm.isNull():
             self._btn_user.setPixmap(pm)
             self._btn_user.setFixedSize(30, 30)
-            self._btn_user.setStyleSheet(
-                "border:1px solid #e0a92f; border-radius:15px;"
-                "background:#ffffff;")
+            self._btn_user.setStyleSheet("")
 
     def _refresh_user_mini(self):
         """收起条小头像。"""

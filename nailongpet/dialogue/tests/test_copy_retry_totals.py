@@ -72,7 +72,7 @@ class CopyMsgTests(WindowCase):
         win = self._win()
         html = win._bubble_html("assistant", "正文内容", message_id="mid1")
         self.assertIn('href="copymsg:mid1"', html)
-        self.assertIn("⧉ 复制", html)                 # 独立复制按钮
+        self.assertIn(">复制</a>", html)              # 独立复制按钮
         self.assertIn('href="delmsg:mid1"', html)     # 独立删除按钮
         self.assertNotIn("select:", html)             # 多选模式已移除
         win.close()
@@ -119,7 +119,7 @@ class RetryLinkTests(WindowCase):
         err = win._bubble_html("assistant", "⚠️ 连接超时", error=True,
                                message_id="midE")
         self.assertIn('href="retry:midE"', err)
-        self.assertIn("↻ 重试", err)
+        self.assertIn(">重试</a>", err)
         ok = win._bubble_html("assistant", "正常回复", message_id="midK")
         self.assertNotIn("retry:", ok)
         win.close()

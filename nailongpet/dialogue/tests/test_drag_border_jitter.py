@@ -177,88 +177,8 @@ class TitleBarSystemMoveTests(unittest.TestCase):
         self.assertFalse(ui_kit._native_perform_window_drag(win))
 
 
-class ResizeRepaintGateTests(unittest.TestCase):
-    """拖边缘缩放：连续 Resize 期间关整窗重绘，松手后恢复。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _wait(self, ms):
-        loop = QEventLoop()
-        QTimer.singleShot(ms, loop.quit)
-        loop.exec_()
-
-    def _make_styled(self):
-        win = QWidget()
-        win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        apply_chat_style(win)          # 装背景板 + _WindowPolisher
-        win.resize(400, 420)
-        win.show()
-        QApplication.processEvents()
-        return win
-
-    def test_single_resize_keeps_repaint_on(self):
-        win = self._make_styled()
-        # 先让上一轮的缩放闸门彻底收尾
-        self._wait(400)
-        win.resize(430, 450)
-        QApplication.processEvents()
-        self.assertTrue(win.updatesEnabled(),
-                        "单次 resize（布局/显示）不得关掉重绘")
-        self.assertEqual(win._ui_kit_backdrop.size(), win.size(),
-                        "背景板必须跟着窗口尺寸走")
-
-    def test_resize_burst_gates_repaint_and_recovers(self):
-        win = self._make_styled()
-        self._wait(400)
-        for i in range(6):                    # 模拟拖动边缘的连续 Resize
-            win.resize(420 + i * 8, 440 + i * 8)
-            QApplication.processEvents()
-        self.assertFalse(win.updatesEnabled(),
-                         "连续 resize（拖边框缩放）期间应暂停整窗重绘")
-        # 缩放中背景板几何仍要跟到位（恢复重绘后第一帧就是对的）
-        self.assertEqual(win._ui_kit_backdrop.size(), win.size())
-        self._wait(600)                       # 超过 RESIZE_IDLE_MS
-        self.assertTrue(win.updatesEnabled(), "松手后必须恢复重绘")
-
-    def test_move_burst_does_not_gate_repaint(self):
-        """连续 Move（拖标题栏）**不得**冻结整窗重绘——2026-11-30 反面教材。
-
-        曾把缩放重绘闸门推广到移动手势（拖动期间 setUpdatesEnabled
-        (False)，松手收尾 update()），真机立刻反馈「拖动剧烈抖动」：
-        半透明层窗口被窗口服务器搬动时依赖持续内容呈现，冻结 + 周期性
-        收尾重绘在断续拖动下形成冻结↔重绘循环，观感即抖动。缩放闸门
-        保留（live resize 由系统按快照缩放过渡，冻结有效且被用户验证
-        「顺滑」），移动闸门必须保持关闭。
-        """
-        win = self._make_styled()
-        self._wait(400)
-        for i in range(6):                    # 模拟拖标题栏的连续 Move
-            win.move(120 + i * 10, 90 + i * 4)
-            QApplication.processEvents()
-        self.assertTrue(win.updatesEnabled(),
-                        "连续 move（拖标题栏）期间不得冻结整窗重绘")
-
-    def test_single_move_keeps_repaint_on(self):
-        """单次 move（程序摆位/贴边吸附）同样不冻结重绘。"""
-        win = self._make_styled()
-        self._wait(400)
-        win.move(150, 110)
-        QApplication.processEvents()
-        self.assertTrue(win.updatesEnabled(),
-                        "单次 move 不得关掉整窗重绘")
-
-
-class OpaqueMacOSWindowTests(unittest.TestCase):
-    """macOS 真机顶层窗口 = 不透明 + 背景板去圆角（圆角交给系统）。
-
-    2026-12-01 四宫格二分实验（P=透明+改造 Q=透明+无边框 R=不透明+改造
-    S=都不）：只有 P 抖——WA_TranslucentBackground 与 Titled 改造**组合**
-    时拖动窗口位置来回跳。修法 = macOS 真机 GUI 上所有 apply_*_style
-    顶层窗口改走 R 组配置。此处用 monkeypatch 模拟真机会话锁住该配置，
-    防止日后“美化圆角”时误把透明属性加回来（flip-flop）。
-    """
+class DefaultWindowStyleTests(unittest.TestCase):
+    """窗口样式回到 Qt 默认外观：不装自绘背景、不拦截重绘。"""
 
     @classmethod
     def setUpClass(cls):
@@ -266,55 +186,34 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
 
     def _make(self, apply_fn):
         win = QWidget()
-        win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        win.setStyleSheet("QWidget { color: red; }")
         apply_fn(win)
         win.resize(380, 400)
         win.show()
         QApplication.processEvents()
         return win
 
-    def test_macos_native_session_windows_are_opaque(self):
-        for apply_fn, root in ((apply_chat_style, "chatRoot"),
-                               (apply_nailong_style, "nailongRoot")):
+    def test_apply_styles_clear_custom_theme(self):
+        for apply_fn in (apply_chat_style, apply_nailong_style):
             with self.subTest(apply_fn=apply_fn.__name__):
                 with mock.patch.object(ui_kit, "_macos_native_gui",
                                        return_value=True):
                     win = self._make(apply_fn)
-                self.assertFalse(
-                    win.testAttribute(Qt.WA_TranslucentBackground),
-                    "macOS 真机顶层窗口不得设 WA_TranslucentBackground"
-                    "（透明×Titled 组合 = 拖动位置回弹）")
-                self.assertEqual(
-                    win._ui_kit_backdrop._radius, 0,
-                    "macOS 上背景板应直角全幅铺满，圆角由系统绘制")
-                self.assertIn(
-                    "QWidget#%s { border-radius: 0px; }" % root,
-                    win.styleSheet(),
-                    "不透明根控件必须用平角覆盖样式清掉 stylesheet 圆角"
-                    "（留 border-radius = 非矩形窗口逐帧纠偏，2026-12-01 "
-                    "「更抖」的直接嫌疑之一）")
+                self.assertEqual(win.styleSheet(), "")
+                self.assertFalse(win.testAttribute(Qt.WA_TranslucentBackground))
+                self.assertFalse(hasattr(win, "_ui_kit_backdrop"))
+                self.assertFalse(hasattr(win, "_ui_kit_polisher"))
 
-    def test_other_platforms_keep_translucent_round_corners(self):
-        for apply_fn, root in ((apply_chat_style, "chatRoot"),
-                               (apply_nailong_style, "nailongRoot")):
-            with self.subTest(apply_fn=apply_fn.__name__):
-                with mock.patch.object(ui_kit, "_macos_native_gui",
-                                       return_value=False):
-                    win = self._make(apply_fn)
-                self.assertTrue(
-                    win.testAttribute(Qt.WA_TranslucentBackground),
-                    "非 macOS 仍需半透明透出四角")
-                self.assertEqual(
-                    win._ui_kit_backdrop._radius, 12,
-                    "非 macOS 保持自绘 12px 圆角")
-                self.assertNotIn(
-                    "QWidget#%s { border-radius: 0px; }" % root,
-                    win.styleSheet(),
-                    "非 macOS 不得追加平角覆盖（stylesheet 圆角照常生效）")
+    def test_resize_and_move_keep_repaint_enabled(self):
+        win = self._make(apply_chat_style)
+        for i in range(6):
+            win.resize(420 + i * 8, 440 + i * 8)
+            win.move(120 + i * 10, 90 + i * 4)
+            QApplication.processEvents()
+            self.assertTrue(win.updatesEnabled())
 
     def test_apply_style_on_child_widget_is_safe(self):
-        """非顶层控件走 apply_*_style 不得碰 mac 分支（mac 只在顶层分支
-        赋值，2026-12-01 曾在尾部误引用炸过 NameError）。"""
+        """非顶层控件走 apply_*_style 只清空样式，不改变父子关系。"""
         host = QWidget()
         child = QWidget(host)          # 有父 → 非顶层
         self.assertFalse(child.isWindow())
@@ -324,10 +223,8 @@ class OpaqueMacOSWindowTests(unittest.TestCase):
                 apply_fn(child)        # 不得抛异常
                 self.assertFalse(child.isWindow())
 
-    def test_offscreen_default_is_translucent(self):
-        """测试环境（offscreen）不加 mock 时默认走透明路径——
-        _macos_native_gui 必须把 offscreen/minimal 判为 False，
-        否则上面所有依赖真实几何的测试都会串扰。"""
+    def test_offscreen_default_is_not_native_macos(self):
+        """测试环境（offscreen）不得被判成 macOS 真机会话。"""
         self.assertFalse(ui_kit._macos_native_gui(),
                          "offscreen 平台不得被判成 macOS 真机会话")
 

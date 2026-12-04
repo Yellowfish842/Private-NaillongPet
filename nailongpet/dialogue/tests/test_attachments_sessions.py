@@ -388,7 +388,7 @@ class ChipPreviewTests(unittest.TestCase):
                                      files=[describe_file(doc)])
         self.assertIn("attach:", html)
         self.assertIn("lab.docx", html)
-        self.assertIn("background-color:#fdf6e3", html)
+        self.assertIn("[DOCX]", html)
         # 旧版独立卡片（大写类型徽标）不再出现
         self.assertNotIn("<b>DOCX</b>", html)
 
@@ -396,7 +396,7 @@ class ChipPreviewTests(unittest.TestCase):
         img = self._make_png(self.tmp / "pic.png")
         html = self.win._bubble_html("user", "看图", image_paths=[str(img)])
         self.assertIn("attach:", html)
-        self.assertIn('width="16"', html)   # chip 内 16px 小缩略图
+        self.assertIn("[PNG]", html)
         self.assertIn("pic.png", html)
 
     def test_chip_shows_type_suffix(self):

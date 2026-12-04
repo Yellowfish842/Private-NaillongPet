@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 from PyQt5.QtCore import (
-    Qt, QTimer, QUrl, QBuffer, QIODevice, QSize, QRect, QRectF, pyqtSignal,
+    Qt, QTimer, QUrl, QBuffer, QIODevice, QRect, QRectF, pyqtSignal,
     QEventLoop,
 )
 from PyQt5.QtGui import (
@@ -45,23 +45,21 @@ from PyQt5.QtWidgets import (
 try:
     from .file_extract import extract_text, describe_file, SUPPORTED_EXTS
     from . import math_render
-    from . import icons
     from .compaction import build_model_history
 except ImportError:
     from file_extract import extract_text, describe_file, SUPPORTED_EXTS
     import math_render
-    import icons
     from compaction import build_model_history
 
 try:
     from . import ai_config
     from .ai_client import ChatClient, build_image_content, ChatError
-    from .ui_kit import apply_chat_style, TitleBar
+    from .ui_kit import apply_chat_style
     from . import avatar as avatar_mod
 except ImportError:  # 被当成普通脚本运行
     import ai_config
     from ai_client import ChatClient, build_image_content, ChatError
-    from ui_kit import apply_chat_style, TitleBar
+    from ui_kit import apply_chat_style
     import avatar as avatar_mod
 
 # ---- 拆分后的模块级工具与常量（名字与拆分前完全一致）----
@@ -118,11 +116,8 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         super().__init__(parent)
         apply_chat_style(self)
         self.setWindowTitle("和奶龙聊天")
-        # 必须用 Qt.Window 而非 Qt.Dialog：macOS 上 Qt.Dialog 会实例化为
-        # QNSPanel（NSPanel），而系统的「大写锁定键切换中/英」只对普通
-        # NSWindow 生效——NSPanel 聚焦时按 CapsLock 会被当成大写锁定，
-        # 打出的英文全变大写（2026-11-28 实测 probe 结论）。Qt.Tool 同理。
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        # 使用系统原生标题栏和窗口边框，保持普通桌面窗口外观。
+        self.setWindowFlags(Qt.Window)
         self.setMinimumSize(470, 520)
         self.resize(460, 560)
         self.setAcceptDrops(True)     # 支持拖图片进窗口
@@ -199,27 +194,10 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         root.setSpacing(0)
         outer.addWidget(right, 1)
 
-        # 标题栏（奶龙黄主题：标题右侧一枚橙色小徽标，呼应奶龙的胶囊 tag）
-        bar = TitleBar("和奶龙聊天")
-        tag = QLabel("AI 对话")
-        tag.setStyleSheet(
-            "QLabel{color:#e8862e; background:#fdf1e2;"
-            "border:1px solid #f3d9b6; border-radius:8px;"
-            "font-size:10px; font-weight:600; padding:1px 8px;}")
-        tag.setToolTip("奶龙 AI 对话 · 奶黄新装")
-        bar.layout().insertWidget(2, tag)
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(28, 28)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setToolTip("关闭聊天窗口")
-        btn_close.clicked.connect(self.close)
-        bar.add_button(btn_close)
-        root.addWidget(bar)
-
         body = QWidget()
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(14, 6, 14, 4)
-        body_lay.setSpacing(8)
+        body_lay.setContentsMargins(8, 8, 8, 8)
+        body_lay.setSpacing(6)
         root.addWidget(body, 1)
 
         # 消息区：Qt 原生 QTextBrowser（公式以高清图片内嵌，单一显示模式）
@@ -227,22 +205,14 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._body_lay = body_lay
         self._build_view()
 
-        # 输入区：白色圆角卡片套壳（AI Life OS 卡片风），内含附件按钮 +
-        # 输入框 + 发送按钮；附件以胶囊形式直接嵌入输入文本之中
-        # （见 _insert_capsules）。卡片样式见 QSS_CHAT 的 #inputCard。
+        # 输入区：普通控件横排，保持 Qt 默认外观。
         input_card = QWidget()
-        input_card.setObjectName("inputCard")
         input_row = QHBoxLayout(input_card)
-        input_row.setContentsMargins(8, 8, 8, 8)
-        input_row.setSpacing(8)
-        self._btn_image = QPushButton()
-        self._btn_image.setProperty("role", "soft")
-        self._btn_image.setIcon(icons.icon("plus", "#c8860d", 18))
-        self._btn_image.setIconSize(QSize(18, 18))
-        self._btn_image.setFixedSize(48, 48)
+        input_row.setContentsMargins(0, 0, 0, 0)
+        input_row.setSpacing(6)
+        self._btn_image = QPushButton("附件")
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
-        self._btn_image.setCursor(Qt.PointingHandCursor)
         self._btn_image.clicked.connect(self._pick_files)
         input_row.addWidget(self._btn_image)
         # QTextEdit（而非 QPlainTextEdit）：只有它能内嵌图片字符——
@@ -252,7 +222,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._input.setPlaceholderText(
             "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
             "拖入的文件会以胶囊嵌在这里）")
-        self._input.setFixedHeight(48)
+        self._input.setFixedHeight(64)
         # 输入框同样拒收拖放（同 _view）：QTextEdit 也是
         # QAbstractScrollArea，外壳和 viewport 都要关，拖到输入框上的
         # 文件才能上抛到窗口 dropEvent → _add_attachments。
@@ -263,31 +233,20 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._input.textChanged.connect(self._sync_chips_with_document)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
-        self._btn_send.setFixedSize(72, 48)
         self._btn_send.setToolTip("发送消息；生成中点它可停止回复")
         self._btn_send.clicked.connect(self.send)
         input_row.addWidget(self._btn_send)
         body_lay.addWidget(input_card)
 
-        # 工具行（新建对话入口在侧栏；按钮固定高度防垂直挤压。
-        # 高度 28：QSS padding 上下各 6px + 13px 字体行高 ≈27px，24 会裁掉文字底部）
+        # 工具行：只保留普通按钮，不使用主题图标和自定义高度。
         tools = QHBoxLayout()
         tools.setSpacing(6)
         self._btn_brain = QPushButton("大脑设置")
-        self._btn_brain.setProperty("role", "ghost")
-        self._btn_brain.setIcon(icons.icon("gear", "#c8860d", 15))
-        self._btn_brain.setIconSize(QSize(15, 15))
-        self._btn_brain.setFixedHeight(28)
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
         self._btn_brain.clicked.connect(self.open_brain)
         tools.addWidget(self._btn_brain)
         # 认真模式开关：先联网查证再回答，回复带 [n] 编号来源（技术栈方案）
         self._btn_serious = QPushButton("认真模式")
-        self._btn_serious.setProperty("role", "ghost")
-        self._btn_serious.setIcon(icons.icon("target", "#c8860d", 15))
-        self._btn_serious.setIconSize(QSize(15, 15))
-        self._btn_serious.setFixedHeight(28)
-        self._btn_serious.setCursor(Qt.PointingHandCursor)
         # 必须可点选：clicked 信号靠 checked 在开/关间切换；
         # 非 checkable 按钮恒发 checked=False，认真模式将永远开不起来。
         self._btn_serious.setCheckable(True)
@@ -299,7 +258,6 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._sync_serious_btn()
         tools.addStretch(1)
         self._lbl_status = QLabel("")
-        self._lbl_status.setProperty("role", "hint")
         # 状态长文本不参与宽度分配，避免挤压截断左侧按钮；全文放 tooltip
         self._lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         tools.addWidget(self._lbl_status)

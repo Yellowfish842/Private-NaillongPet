@@ -1,8 +1,4 @@
-"""气泡渲染 mixin：HTML 组装、Markdown/公式渲染、流式整泡重画、历史重建。
-
-配色（奶龙黄主题）：奶龙回复=白卡金细边靠左；我=奶油黄卡靠右；
-链接/强调=琥珀 #a16207；点缀橙 #e8862e（眉标/生成中/认真模式）。
-"""
+"""气泡渲染 mixin：普通文本气泡、Markdown/公式渲染、流式重画、历史重建。"""
 
 import uuid
 from pathlib import Path
@@ -85,16 +81,14 @@ class BubbleRenderMixin(object):
 
     def _attachment_chip_html(self, path, is_image=False, meta=None,
                               openable=False):
-        """附件 chip：浅灰小胶囊（图标 + 文件名 + 类型），内嵌在消息
-        文字流里，视觉宽度基本固定（约三分之一对话区）。
+        """附件链接：普通文本链接（类型 + 文件名），内嵌在消息文字流里。
 
         文件名按显示宽度（全角=2 半角=1）截断出固定预算，末尾固定
         带「[类型]」后缀。悬停弹预览：包在 <a href="attach:N"> 里，
         highlighted 信号拿到 href 后查 _attach_hrefs 找到本地路径。
         openable=True（奶龙的输出文件）：href 直接用 file:// 本地路径，
         点击用系统默认程序打开（悬停预览对 file: 链接不生效，可接受）。
-        QTextBrowser 的 HTML 子集不支持圆角/内边距，用 &nbsp; 撑出
-        胶囊感。
+        课堂展示版不再绘制胶囊和缩略图，避免消息区出现额外装饰。
         """
         path = str(path or "")
         meta = meta or {}
@@ -104,11 +98,6 @@ class BubbleRenderMixin(object):
         body_budget = 14                       # 显示宽度预算（半角单位）
         shown = _fit_display_width(name, body_budget)
         shown = "%s[%s]" % (shown, kind[:6])   # 末尾固定显示类型
-        if is_image and path:
-            icon = ('<img src="%s" width="16" height="16">'
-                    % Path(path).as_posix())
-        else:
-            icon = meta.get("icon") or ("🖼" if is_image else "📄")
         if openable and path:
             import urllib.parse
             href = "file://" + urllib.parse.quote(Path(path).as_posix())
@@ -116,27 +105,12 @@ class BubbleRenderMixin(object):
             href = "attach:%d" % self._attach_hrefs_seq
             self._attach_hrefs[href] = path
             self._attach_hrefs_seq += 1
-        return ('<a href="%s" style="color:#8a5a12; '
-                'background-color:#fdf6e3;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
-                % (href, icon, _esc_html(shown)))
+        return '<a href="%s">%s</a>' % (href, _esc_html(shown))
 
     def _greeting_hero_html(self, text):
-        """空会话问候：奶龙式 hero 卡——顶部金色细条 + 橙色眉标
-        + 焦糖大标题 + 浅棕副行，替代普通欢迎气泡。"""
+        """空会话问候：普通文本欢迎语。"""
         title = _esc_html(text or "嗨！有什么想聊的尽管说～")
-        return (
-            '<table width="100%%" cellspacing="0" cellpadding="0" '
-            'border="1" bordercolor="#f0e2b6" bgcolor="#ffffff">'
-            '<tr><td bgcolor="#f7c948">'
-            '<div style="font-size:4px;">&nbsp;</div></td></tr>'
-            '<tr><td style="padding:16px;">'
-            '<div style="color:#e8862e; font-size:10px; font-weight:600;">'
-            'WITH NAILONG · EVERY DAY</div>'
-            '<div style="font-size:20px; font-weight:700; color:#8a5a12;'
-            ' margin:6px 0 4px 0;">%s</div>'
-            '<div style="font-size:12px; color:#b08d4f;">'
-            '随手聊天 · 发图片 · 丢文档进来问</div>'
-            '</td></tr></table>') % title
+        return '<div><b>奶龙</b><br>%s</div>' % title
 
     def _bubble_html(self, role, text, pending=False, error=False,
                      terminated=False, image_paths=None, files=None,
@@ -148,15 +122,8 @@ class BubbleRenderMixin(object):
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
-        # 发送者行：奶龙用圆角头像图；「我」右侧显示用户头像照片
-        if role == "assistant":
-            who = ('<img src="nailong-avatar" width="28" height="28">'
-                   ' <span style="vertical-align:middle;">奶龙</span>')
-            color = "#c0392b" if error else "#4a3b22"
-        else:
-            who = ('<img src="user-avatar" width="28" height="28">'
-                   ' <span style="vertical-align:middle;">我</span>')
-            color = "#6b4a00"
+        # 发送者只用普通文字标签，不使用头像和彩色气泡。
+        who = "<b>%s</b>" % ("奶龙" if role == "assistant" else "我")
         # 流式期间同样走渲染（用户要求「先渲染再流式输出」）：每个
         # 批次到达后整泡重画 Markdown/公式渲染结果，而非先吐纯文本
         # 最后一次性渲染。复制代码登记与「复制代码」链接留到完成后。
@@ -190,19 +157,17 @@ class BubbleRenderMixin(object):
             # 错误提示：纯文本 + 换行
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
-            shown += '<span style="color:#e8a020;">▍</span>'
+            shown += "▍"
         # 气泡顶部状态区（生成中/已终止/已完成），思考过程区块随后追加
         pre = []
         if pending and role == "assistant":
             # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
-            pre.append('<div style="color:#e8862e; font-size:11px;'
-                       ' font-weight:600;">生成中…</div>')
+            pre.append("<div><b>生成中…</b></div>")
         elif (role == "assistant" and not error and not pending
                 and terminated):
             # 用户点「■ 停止」中止：顶部标「已终止」（替代完成态），
             # 动作行以「继续」替代「复制」（2026-11-30 用户要求）
-            pre.append('<div style="color:#b09a70; font-size:11px;'
-                       ' font-weight:600;">⏹ 已终止</div>')
+            pre.append("<div><b>已终止</b></div>")
         elif (role == "assistant" and not error and not pending
                 and elapsed):
             # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
@@ -210,8 +175,7 @@ class BubbleRenderMixin(object):
                 secs = max(0.0, float(elapsed))
             except (TypeError, ValueError):
                 secs = 0.0
-            pre.append('<div style="color:#b09a70; font-size:11px;">'
-                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
+            pre.append("<div>已完成 · 用时 %.1f 秒</div>" % secs)
         # 思考过程区块（流式与完成后同款）：标题行「▸/▾ 思考过程（共 N 步）」
         # 是 think: 锚点，点一下整块展开/收起；展开后逐行展示 agent 每一步
         # 做了什么（🔍搜索/📖读网页/💭思考…）+ 思考流全文。流式中默认展开
@@ -225,20 +189,16 @@ class BubbleRenderMixin(object):
                       else "think:%s" % (message_id or "-"))
             n = len(steps) + (1 if has_reasoning else 0)
             arrow = "▾" if thinking_expanded else "▸"
-            out = ['<div style="color:#a8946a; font-size:11px;">'
-                   '<a href="%s" style="color:#8a7a55; '
-                   'text-decoration:none;">%s 思考过程（共 %d 步·%s）</a></div>'
+            out = ['<div><a href="%s">%s 思考过程（共 %d 步·%s）</a></div>'
                    % (anchor, arrow, n,
                       "点击收起" if thinking_expanded else "点击展开")]
             if thinking_expanded:
                 for s in steps:
-                    out.append('<div style="color:#a8946a; font-size:11px;">'
-                               '%s</div>' % _esc_html(s))
+                    out.append("<div>%s</div>" % _esc_html(s))
                 if has_reasoning:
                     r = (reasoning if len(reasoning) <= 600
                          else reasoning[:600] + "……")
-                    out.append('<div style="color:#a8946a; font-size:11px;">'
-                               '💭 思考过程：%s</div>'
+                    out.append('<div>思考过程：%s</div>'
                                % _esc_html(r).replace("\n", "<br>"))
             block = "".join(out)
             if pending:
@@ -258,26 +218,10 @@ class BubbleRenderMixin(object):
                 f.get("path") or "", is_image=False, meta=f,
                 openable=(role == "assistant")))
         chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
-        # 气泡：奶龙回复=白色卡片容器靠左；我=奶油黄卡片容器靠右
-        # （豆包式；表格 align="right" 实证生效 → QTextTableFormat 对齐）。
-        # 流式/错误=色块（流式受 UTF-16 位置追踪限制，不能包表格）。
-        if role == "assistant" and not error and not pending:
-            body = ('<table width="100%%" cellspacing="0" cellpadding="8" '
-                    'border="1" bordercolor="#f0e2b6" bgcolor="#ffffff">'
-                    '<tr><td>%s%s</td></tr></table>') % (chip_html, shown)
-        elif role == "user" and not error:
-            body = ('<table align="right" width="72%%" cellspacing="0" '
-                    'cellpadding="8" border="1" bordercolor="#f2d78f" '
-                    'bgcolor="#fff3c9"><tr><td><span style="color:%s;">'
-                    '%s%s</span></td></tr></table>') % (color, chip_html,
-                                                        shown)
-        else:
-            bg = "#fdecec" if error else "#fff7e0"
-            body = ('<span style="background-color:%s; color:%s;">%s%s</span>'
-                    ) % (bg, color, chip_html, shown)
+        # 消息正文保持普通文档排版，不套卡片、底色或右对齐表格。
+        body = "<div>%s%s</div>" % (chip_html, shown)
         if not body.strip():
-            body = ('<span style="background-color:#fff7e0; color:%s;">'
-                    '（图片）</span>') % (color,)
+            body = "<div>（图片）</div>"
         # 本次回复的 token 消耗（气泡下方小字）
         if role == "assistant" and not pending and not error and tokens:
             try:
@@ -291,8 +235,7 @@ class BubbleRenderMixin(object):
                     tip = ("本次消耗 %d tokens（提问 %d + 回复 %d）"
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
-                body += ('<div style="font-size:10px; color:#b3a066;'
-                         ' margin-top:2px;">%s</div>' % tip)
+                body += "<div>%s</div>" % tip
         # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开。
         # 编号用来源自带的 n（模型回答里 [n] 对应的全局序号），保持
         # 正文引用与链接区一一对应；旧数据/无 n 时按展示顺序编号。
@@ -308,14 +251,11 @@ class BubbleRenderMixin(object):
                     num = int(s.get("n") or (i + 1))
                 except (TypeError, ValueError):
                     num = i + 1
-                cite.append('<a href="%s" style="color:#a16207;'
-                            ' font-size:11px;">[%d] %s</a>'
+                cite.append('<a href="%s">[%d] %s</a>'
                             % (_esc_html(str(s.get("url"))), num,
                                _esc_html(t)))
             if cite:
-                body += ('<div style="margin-top:4px; color:#b3a066;'
-                         ' font-size:11px;">来源：%s</div>'
-                         % "&nbsp;".join(cite))
+                body += "<div>来源：%s</div>" % " ".join(cite)
         # 动作行：独立小按钮（复制 / 删除 / 失败重试）。
         # 删除=连着上面的提问一起删（一对）；多选模式已按需求移除。
         if message_id:
@@ -324,39 +264,14 @@ class BubbleRenderMixin(object):
                 if terminated:
                     # 已终止：不显示「复制」，改为「继续」——点了从
                     # 半截回答处接着生成（见 _continue_terminated）
-                    links.append('<a href="cont:%s" style="color:#8a5a12;'
-                                 ' background:#fdf6e3; border:1px solid #ecd9a0;'
-                                 ' font-size:11px; text-decoration:none;">'
-                                 '▶ 继续</a>' % message_id)
+                    links.append('<a href="cont:%s">继续</a>' % message_id)
                 else:
-                    links.append('<a href="copymsg:%s" style="color:#8a5a12;'
-                                 ' background:#fdf6e3; border:1px solid #ecd9a0;'
-                                 ' font-size:11px; text-decoration:none;">'
-                                 '⧉ 复制</a>' % message_id)
+                    links.append('<a href="copymsg:%s">复制</a>' % message_id)
             if role == "assistant" and error:
-                links.append('<a href="retry:%s" style="color:#c0392b;'
-                             ' background:#fdf0ee; border:1px solid #ecc8c2;'
-                             ' font-size:11px; text-decoration:none;">'
-                             '↻ 重试</a>' % message_id)
-            links.append('<a href="delmsg:%s" style="color:#a2402c;'
-                         ' background:#faf1ee; border:1px solid #e8cfc6;'
-                         ' font-size:11px; text-decoration:none;">'
-                         '删除</a>' % message_id)
-            body += ('<div style="margin-top:3px;">%s</div>'
-                     % '&nbsp;&nbsp;'.join(links))
-        # 发送者行：奶龙靠左（名字=点缀橙）；我靠右（名字=浅棕）。注意
-        # append() 会丢弃 div 的 align/text-align（实验实证），所以右
-        # 对齐用无边框小表格实现。
-        name_color = "#e8862e" if role == "assistant" else "#b08d4f"
-        if role == "assistant":
-            head = ('<div><span style="font-size:11px; color:%s;">'
-                    '%s</span></div>') % (name_color, who)
-        else:
-            head = ('<table align="right" border="0" cellspacing="0" '
-                    'cellpadding="0"><tr><td><span style="font-size:11px; '
-                    'color:%s;">%s</span></td></tr></table>') % (name_color,
-                                                                 who)
-        return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
+                links.append('<a href="retry:%s">重试</a>' % message_id)
+            links.append('<a href="delmsg:%s">删除</a>' % message_id)
+            body += "<div>%s</div>" % " | ".join(links)
+        return "<div>%s</div>%s" % (who, body)
 
     def _append_bubble(self, role, text, pending=False, error=False,
                        image_paths=None, files=None, ghost=False):

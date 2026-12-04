@@ -139,21 +139,12 @@ class PetWindow(QWidget):
         """弹出功能菜单（右键 / 双击都能调）。"""
         self._mark_active()
         menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu{background:#fffdf5;border:1px solid #e3c878;border-radius:12px;padding:6px;}"
-            "QMenu::item{padding:7px 26px 7px 12px;border-radius:8px;font-size:13px;"
-            "  color:#4a3212;}"
-            "QMenu::item:selected{background:#ffe9a8;}"
-            "QMenu::item:pressed{background:#f7c948;}"
-            "QMenu::separator{height:1px;background:#f0e2b6;margin:5px 10px;}"
-            "QMenu::icon{padding-left:8px;}"
-        )
         acts = [
-            ("📅  课表", self.sig_open_schedule),
-            ("📝  作业", self.sig_open_assignments),
-            ("📚  资料", self.sig_open_materials),
-            ("💬  对话", self.sig_open_chat),
-            ("🔍  查看详情", self.sig_open_details),
+            ("课表", self.sig_open_schedule),
+            ("作业", self.sig_open_assignments),
+            ("资料", self.sig_open_materials),
+            ("对话", self.sig_open_chat),
+            ("查看详情", self.sig_open_details),
         ]
         for text, sig in acts:
             act = QAction(text, menu)
@@ -164,29 +155,29 @@ class PetWindow(QWidget):
             act.triggered.connect(self.attach_materials_to_chat)
             menu.addAction(act)
         menu.addSeparator()
-        act = QAction("👋  打招呼", menu)
+        act = QAction("打招呼", menu)
         act.triggered.connect(lambda _checked=False: self.greet())
         menu.addAction(act)
-        act = QAction("🍪  吃东西", menu)
+        act = QAction("吃东西", menu)
         act.triggered.connect(lambda _checked=False: self.eat())
         menu.addAction(act)
-        act = QAction("🎉  欢呼", menu)
+        act = QAction("欢呼", menu)
         act.triggered.connect(lambda _checked=False: self.cheer())
         menu.addAction(act)
-        act = QAction("🐾  走两步", menu)
+        act = QAction("走两步", menu)
         act.triggered.connect(lambda _checked=False: self.walk())
         menu.addAction(act)
-        act = QAction("🎵  摇摆", menu)
+        act = QAction("摇摆", menu)
         act.triggered.connect(lambda _checked=False: self.dance())
         menu.addAction(act)
-        act = QAction("😴  睡觉", menu)
+        act = QAction("睡觉", menu)
         act.triggered.connect(lambda _checked=False: self.sleep())
         menu.addAction(act)
-        act = QAction("😊  害羞", menu)
+        act = QAction("害羞", menu)
         act.triggered.connect(lambda _checked=False: self.shy())
         menu.addAction(act)
         menu.addSeparator()
-        act = QAction("✖  退出", menu)
+        act = QAction("退出", menu)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
         menu.exec_(self.mapToGlobal(QPoint(PET_SIZE // 2, 0)))
@@ -377,7 +368,7 @@ class PetWindow(QWidget):
         if is_chat:
             self.open_chat()
             return
-        self.show_bubble("（待接入）" + text.strip("📅📝📚💬🔍 "), 1800)
+        self.show_bubble("（待接入）" + text.strip(), 1800)
 
     def _tick(self):
         dt = 1.0 / FPS

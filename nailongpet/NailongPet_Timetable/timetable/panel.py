@@ -106,9 +106,9 @@ class TimetablePanel(QWidget):
         # ---------- 标题 ----------
         header = QHBoxLayout()
         header.setSpacing(10)
-        title = QLabel("📅  课表")
+        title = QLabel("课表")
         title.setObjectName("Title")
-        subtitle = QLabel("周视图 · 支持周次/单双周 · 双击格子直接改")
+        subtitle = QLabel("周视图")
         self.subtitle_label = subtitle
         subtitle.setObjectName("Subtitle")
         self.source_badge = QLabel("数据源")
@@ -128,9 +128,8 @@ class TimetablePanel(QWidget):
         tools.setContentsMargins(10, 8, 10, 8)
         tools.setSpacing(6)
 
-        self.prev_btn = QPushButton("◀")
+        self.prev_btn = QPushButton("上一周")
         self.prev_btn.setObjectName("Nav")
-        self.prev_btn.setFixedWidth(34)
         self.prev_btn.setToolTip("上一周（Ctrl+←）")
         self.prev_btn.clicked.connect(self._prev_week)
 
@@ -139,9 +138,8 @@ class TimetablePanel(QWidget):
         self.week_label.setAlignment(Qt.AlignCenter)
         self.week_label.setMinimumWidth(150)
 
-        self.next_btn = QPushButton("▶")
+        self.next_btn = QPushButton("下一周")
         self.next_btn.setObjectName("Nav")
-        self.next_btn.setFixedWidth(34)
         self.next_btn.setToolTip("下一周（Ctrl+→）")
         self.next_btn.clicked.connect(self._next_week)
 
@@ -168,12 +166,12 @@ class TimetablePanel(QWidget):
         tools.addWidget(self.weekend_check)
         tools.addStretch(1)
 
-        self.new_session_btn = QPushButton("＋ 课节")
+        self.new_session_btn = QPushButton("新增课节")
         self.new_session_btn.setObjectName("Primary")
         self.new_session_btn.setToolTip("新增一节课（Ctrl+N）")
         self.new_session_btn.clicked.connect(lambda: self._new_session())
 
-        self.new_course_btn = QPushButton("＋ 课程")
+        self.new_course_btn = QPushButton("新增课程")
         self.new_course_btn.clicked.connect(lambda: self._new_course())
 
         self.term_btn = QPushButton("学期")
@@ -321,6 +319,7 @@ class TimetablePanel(QWidget):
     def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
         card.setObjectName("Card")
+        card.setFrameShape(QFrame.StyledPanel)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 9, 12, 11)
         layout.setSpacing(5)
@@ -330,117 +329,7 @@ class TimetablePanel(QWidget):
         return card, layout
 
     def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QWidget#TimetablePanel {
-                background: #fffdf5;
-                color: #3f3427;
-                font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-                font-size: 14px;
-            }
-            QLabel { color: #3f3427; background: transparent; }
-            QLabel#Title { font-size: 21px; font-weight: 700; }
-            QLabel#Subtitle { color: #8a7a5c; }
-            QLabel#Status { color: #8a7a5c; }
-            QLabel#Badge {
-                background: #fff1bf;
-                color: #6b5a3a;
-                border: 1px solid #e8c96a;
-                border-radius: 10px;
-                padding: 3px 10px;
-                font-size: 12px;
-            }
-            QLabel#WeekLabel { font-size: 13px; font-weight: 700; color: #3f3427; }
-            QLabel#Stat { font-size: 15px; font-weight: 700; }
-            QLabel#NextName { font-size: 12px; font-weight: 700; }
-            QLabel#Countdown { color: #b4801c; font-weight: 600; }
-            QLabel#Detail { color: #4a3f2f; line-height: 150%; }
-            QLabel#Preview { color: #6b5a3a; background: #fff8e0; border-radius: 6px; padding: 6px 8px; }
-            QLabel#DialogTitle { font-size: 15px; font-weight: 700; }
-            QLabel#Error { color: #a94435; }
-            QDialog { background: #fffdf5; }
-            QFrame#Toolbar {
-                background: #fff7dd;
-                border: 1px solid #f0dfae;
-                border-radius: 12px;
-            }
-            QFrame#Sidebar { background: transparent; }
-            QFrame#Card {
-                background: #ffffff;
-                border: 1px solid #eadfbf;
-                border-radius: 12px;
-            }
-            QLabel#CardTitle {
-                color: #8a7a5c;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QComboBox, QLineEdit {
-                background: #ffffff;
-                color: #3f3427;
-                border: 1px solid #e8c96a;
-                border-radius: 8px;
-                padding: 5px 9px;
-                min-height: 20px;
-                selection-background-color: #ffe9a8;
-                selection-color: #3f3427;
-            }
-            QComboBox::drop-down { border: none; width: 20px; }
-            QComboBox QAbstractItemView {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid #e8c96a;
-                selection-background-color: #ffe9a8;
-                selection-color: #3f3427;
-            }
-            QPushButton {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid #e8c96a;
-                border-radius: 8px;
-                padding: 5px 12px;
-                min-height: 20px;
-            }
-            QPushButton:hover { background: #fff1bf; }
-            QPushButton:pressed { background: #ffe08a; }
-            QPushButton:disabled { color: #b9ad95; border-color: #eadfc8; background: #faf6e9; }
-            QPushButton#Primary { background: #ffd86b; border: 1px solid #dfb84a; font-weight: 600; }
-            QPushButton#Primary:hover { background: #ffca45; }
-            QPushButton#Chip { padding: 4px 10px; font-size: 13px; background: #fffaf0; }
-            QPushButton#Nav { padding: 4px 0; font-size: 15px; }
-            QPushButton#Danger {
-                background: #fff8f4; color: #a94435; border: 1px solid #e3b2a8;
-                padding: 4px 10px; font-size: 13px;
-            }
-            QPushButton#Danger:hover { background: #ffe3dc; }
-            QPushButton#Danger:disabled { color: #c9b5ad; border-color: #eadfd9; background: #fbf6f2; }
-            QPushButton#Warn {
-                background: #fff4d6; color: #8a6a1a; border: 1px solid #e8c96a;
-                padding: 2px 10px; font-size: 12px;
-            }
-            QListWidget#TodayList {
-                background: #fffdf5;
-                border: 1px solid #f2e8cc;
-                border-radius: 8px;
-                padding: 2px;
-            }
-            QListWidget#TodayList::item {
-                padding: 5px 6px;
-                border-radius: 5px;
-                color: #4a3f2f;
-            }
-            QListWidget#TodayList::item:selected { background: #ffe9a8; color: #3f3427; }
-            QScrollArea#GridArea { background: #fffdf5; border: none; }
-            QScrollArea#SidebarArea { background: transparent; border: none; }
-            QCheckBox { color: #6b5a3a; }
-            QScrollBar:vertical { background: #fffdf5; width: 10px; margin: 4px 2px; }
-            QScrollBar::handle:vertical { background: #e8d7a8; min-height: 28px; border-radius: 5px; }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-            QScrollBar:horizontal { background: #fffdf5; height: 10px; margin: 2px 4px; }
-            QScrollBar::handle:horizontal { background: #e8d7a8; min-width: 28px; border-radius: 5px; }
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-            """
-        )
+        self.setStyleSheet("")
 
     # ==================================================================
     # 数据装载
@@ -569,7 +458,7 @@ class TimetablePanel(QWidget):
 
     def _update_warnings(self) -> None:
         if self._warnings:
-            self.warn_btn.setText("⚠ {0} 条提示".format(len(self._warnings)))
+            self.warn_btn.setText("{0} 条提示".format(len(self._warnings)))
             self.warn_btn.setVisible(True)
         else:
             self.warn_btn.setText("")

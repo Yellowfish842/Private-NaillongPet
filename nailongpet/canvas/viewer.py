@@ -60,6 +60,9 @@ QLineEdit { background: #fffdf7; border: 1px solid #d7cdb8; border-radius: 8px; 
 QLineEdit:focus { border-color: #e0ad2b; }
 """
 
+# 使用系统默认 Qt 控件外观。
+STYLE = ""
+
 
 def current_canvas_base():
     """Canvas URL from the environment or the shared local config."""

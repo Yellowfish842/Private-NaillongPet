@@ -30,12 +30,12 @@ from PyQt5.QtWidgets import (
 try:
     from . import ai_config
     from .ai_client import normalize_base
-    from .ui_kit import apply_chat_style, TitleBar
+    from .ui_kit import apply_chat_style
     from . import icons
 except ImportError:  # 被当成普通脚本运行
     import ai_config
     from ai_client import normalize_base
-    from ui_kit import apply_chat_style, TitleBar
+    from ui_kit import apply_chat_style
     import icons
 
 
@@ -67,21 +67,11 @@ except ImportError:  # 被当成普通脚本运行
 _SERIOUS_BANNER_TEXT = (
     "正在认真中——奶龙已停止角色扮演，化身强力 AI 助手："
     "先联网查证再回答，人设口吻暂歇，来源编号见回答末尾。")
-_SERIOUS_BANNER_SS = (
-    "QLabel{background:#fdf3d9; color:#a16207; border:1px solid #f0dca6;"
-    " border-radius:8px; padding:8px 10px; font-size:12px; font-weight:600;}")
-# 认真模式锁定参数的金褐高亮：被系统接管的配置项以琥珀色呈现（而非
-# 单调灰置），一眼分清「锁定的认真参数」与「可调的闲聊参数」。
-_LOCK_SLIDER_SS = (
-    "QSlider::groove:horizontal:disabled{background:#f0e2b6;}"
-    "QSlider::sub-page:horizontal:disabled{background:#ffd45e;}"
-    "QSlider::handle:horizontal:disabled{background:#e0a92f;"
-    " width:14px; margin:-4px 0; border-radius:7px;}")
-_LOCK_SPIN_SS = ("QSpinBox:disabled{color:#a16207; background:#fff7e0;"
-                 " border:1px solid #f0dca6;}")
-_LOCK_CHECK_SS = "QCheckBox:disabled{color:#a16207; font-weight:600;}"
-_LOCK_PROMPT_SS = ("QPlainTextEdit:disabled{color:#a16207;"
-                   " background:#fff7e0; border:1px solid #f0dca6;}")
+_SERIOUS_BANNER_SS = ""
+_LOCK_SLIDER_SS = ""
+_LOCK_SPIN_SS = ""
+_LOCK_CHECK_SS = ""
+_LOCK_PROMPT_SS = ""
 
 
 
@@ -121,32 +111,20 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         self._cfg = ai_config.load_config()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(2, 2, 2, 10)
-        root.setSpacing(0)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
-        # 自定义标题栏（无边框窗口可拖动）
-        # Qt.Window 而非 Qt.Dialog：macOS 上 Qt.Dialog=QNSPanel，系统的
-        # 「CapsLock 切换中/英」只认普通 NSWindow，否则按 CapsLock 直接
-        # 大写锁定（同 chat_window 的修复，2026-11-28）。
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        bar = TitleBar(
-            "这个奶龙的大脑" if session_brain is not None else "奶龙的智能大脑")
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(28, 28)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setToolTip("关闭窗口")
-        btn_close.clicked.connect(self.close)
-        bar.add_button(btn_close)
-        root.addWidget(bar)
+        # 普通系统窗口：标题栏由窗口管理器绘制。
+        self.setWindowFlags(Qt.Window)
 
         body = QFrame()
         body.setObjectName("body")
         root.addWidget(body, 1)
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(18, 6, 18, 4)
-        body_lay.setSpacing(12)
+        body_lay.setContentsMargins(4, 4, 4, 4)
+        body_lay.setSpacing(8)
 
-        # 顶部标语（AI Life OS 风：无 emoji，交给主题色与排版）
+        # 顶部标语
         banner_text = ("这个奶龙的大脑·人设与参数（每个奶龙独立）"
                        if session_brain is not None
                        else "我的智能大脑·连接设置")
@@ -272,7 +250,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         # 认真模式状态横幅：仅开启时可见（设置页无开关，见类注释）
         self._banner_serious = QLabel(_SERIOUS_BANNER_TEXT)
         self._banner_serious.setWordWrap(True)
-        self._banner_serious.setStyleSheet(_SERIOUS_BANNER_SS)
         self._banner_serious.hide()
         outer.addWidget(self._banner_serious)
 
@@ -289,8 +266,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet(
-            "QScrollArea{background:transparent; border:none;}")
         scroll.setWidget(body)
         scroll.setMinimumHeight(430)
         outer.addWidget(scroll, 1)

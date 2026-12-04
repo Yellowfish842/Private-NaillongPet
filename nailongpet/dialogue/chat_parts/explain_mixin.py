@@ -1,7 +1,7 @@
 """划词讲解：读系统最近一次鼠标选中的文字，让奶龙讲解到浮动卡片。
 
 交互（用户拍板的形态）：奶龙聊天窗口工具行多一枚「讲解划词」按钮；
-在别的 App 里选好文字 → 回聊天窗点按钮 → 鼠标旁弹一张奶黄小卡片，
+在别的 App 里选好文字 → 回聊天窗点按钮 → 弹出一个普通讲解窗口，
 流式显示讲解。不选就不弹卡片，纯按需、零打扰。
 
 为什么要点按钮而不是「选中即弹」：日常浏览里无意识的选字远多于
@@ -15,7 +15,7 @@
 import logging
 import threading
 
-from PyQt5.QtCore import QObject, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel,
                              QPushButton, QTextBrowser, QVBoxLayout,
                              QWidget)
@@ -23,11 +23,9 @@ from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel,
 try:
     from .. import selection_reader
     from ..ai_client import ChatClient
-    from .. import icons
 except ImportError:                      # 顶层脚本模式（dialogue/ 直跑）
     import selection_reader
     from ai_client import ChatClient
-    import icons
 
 POLL_INTERVAL_S = 0.6          # 选区采样间隔（人完成一次划词 ≥1s）
 MIN_SELECTION_CHARS = 2        # 单字符/空白不视为「想求教的选区」
@@ -114,53 +112,36 @@ class SelectionSampler(QObject):
 
 
 class ExplanationCard(QWidget):
-    """无边框奶黄浮动卡片：标题行（来源摘句 + ✕）+ 流式正文。"""
+    """普通浮动讲解窗口：标题、来源摘句和流式正文。"""
 
     WIDTH = 380
     HEIGHT = 300
 
-    def __init__(self, source_text, parent=None, title="🔍 奶龙讲解"):
-        super().__init__(parent,
-                         Qt.Tool | Qt.FramelessWindowHint
-                         | Qt.WindowStaysOnTopHint)
+    def __init__(self, source_text, parent=None, title="奶龙讲解"):
+        super().__init__(parent, Qt.Tool | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_QuitOnClose, False)
+        self.setWindowTitle(title)
         self._text = ""
-        self.setStyleSheet(
-            "QWidget#explainCard{background:#fffdf6;"
-            "border:1px solid #f0dfb8; border-radius:14px;}")
-        self.setObjectName("explainCard")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 10, 12)
+        lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
         head = QWidget()
         head_lay = QHBoxLayout(head)
         head_lay.setContentsMargins(0, 0, 0, 0)
         title = QLabel(title)
-        title.setStyleSheet("font-size:13px; font-weight:700;"
-                            "color:#8a6d1f; background:transparent;")
         head_lay.addWidget(title)
         head_lay.addStretch(1)
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(24, 24)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setStyleSheet(
-            "QPushButton{border:none; background:transparent;"
-            "color:#b8a06a; font-size:14px;}"
-            "QPushButton:hover{color:#e8862e;}")
+        btn_close = QPushButton("关闭")
         btn_close.clicked.connect(self.close)
         head_lay.addWidget(btn_close)
         lay.addWidget(head)
         self._src = QLabel(source_text[:60] + ("…" if len(source_text) > 60
                                                else ""))
-        self._src.setStyleSheet("font-size:11px; color:#a08a55;"
-                                "background:transparent;")
         self._src.setToolTip(source_text)
+        self._src.setWordWrap(True)
         lay.addWidget(self._src)
         self._body = QTextBrowser()
         self._body.setOpenExternalLinks(True)
-        self._body.setStyleSheet(
-            "QTextBrowser{border:none; background:transparent;"
-            "font-size:13px; color:#3d3421;}")
         lay.addWidget(self._body, 1)
         self.setFixedSize(self.WIDTH, self.HEIGHT)
 
@@ -199,11 +180,6 @@ class ExplainMixin:
         self._explain_card = None
         self._explain_client = None
         self._btn_explain = QPushButton("讲解划词")
-        self._btn_explain.setProperty("role", "ghost")
-        self._btn_explain.setIcon(icons.icon("eye", "#c8860d", 15))
-        self._btn_explain.setIconSize(QSize(15, 15))
-        self._btn_explain.setFixedHeight(28)
-        self._btn_explain.setCursor(Qt.PointingHandCursor)
         self._btn_explain.setToolTip(
             "讲解你刚用鼠标选中的文字：\n"
             "在其他应用里选好文字 → 点我 → 讲解出现在鼠标旁的小卡片里。\n"
@@ -280,7 +256,7 @@ class ExplainMixin:
         if self._explain_card is not None:
             self._explain_card.close()
         card = ExplanationCard("", parent=self,
-                               title="🔍 讲解划词 · " + title)
+                               title="讲解划词 - " + title)
         card.set_html(body_html)
         self._explain_place(card)
         card.show()

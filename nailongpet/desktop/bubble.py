@@ -1,12 +1,6 @@
-"""显示普通文字和可点击列表行的桌宠气泡（v2 视觉升级）。
+"""显示普通文字和可点击列表行的桌宠气泡。
 
-v2 相比 v1 的变化（对外接口完全不变）：
-    - 气泡改为「自绘」：柔和投影 + 奶白圆角卡 + 金色描边 + 指向奶龙头顶的尾巴
-      （不再用 QSS 边框和 QGraphicsDropShadowEffect —— 后者挂在半透明顶层
-      窗口的子控件上会有合成坑，自绘是最稳的做法）
-    - 显示 / 隐藏带 150ms 淡入淡出
-    - 字体栈显式声明 PingFang SC（macOS），修复 v1 用 "Microsoft YaHei UI"
-      在 macOS 上不存在、每次启动触发字体别名扫描的问题
+课堂展示版使用普通矩形白底、系统默认字体和简单淡入淡出；对外接口不变。
 
 对外：
     bub = BubbleWindow()
@@ -19,41 +13,28 @@ v2 相比 v1 的变化（对外接口完全不变）：
     投影（多层半透明圆角矩形近似高斯模糊）→ 卡片 → 尾巴；
     QLabel 透明背景叠在卡片中央，只负责文字、富文本和链接。
 """
-import sys
 from html import escape
 
 from PyQt5.QtCore import (
-    Qt, QTimer, QPropertyAnimation, QEasingCurve, QPointF, pyqtSignal)
+    Qt, QTimer, QPropertyAnimation, QEasingCurve, pyqtSignal)
 from PyQt5.QtGui import (
-    QFont, QFontMetrics, QColor, QPainter, QPen, QBrush, QPainterPath)
+    QFont, QFontMetrics, QColor, QPainter, QPen, QBrush)
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 MAX_W = 560
 # 窗口四周留出的透明边距：左右给投影，底部给尾巴+投影，顶部给投影
-M_L, M_T, M_R, M_B = 14, 8, 14, 26
-TAIL_W, TAIL_H = 18, 12          # 尾巴尺寸
-RADIUS = 14                      # 卡片圆角
-SHADOW_LAYERS = 7                # 投影用多少层半透明矩形去近似
+M_L, M_T, M_R, M_B = 4, 4, 4, 4
+TAIL_W, TAIL_H = 0, 0
+RADIUS = 0
+SHADOW_LAYERS = 0
 
-CARD_FILL = QColor("#fffff7")
-CARD_LINE = QColor("#ecd9a0")
-INK = QColor("#3c321e")
+CARD_FILL = QColor("#ffffff")
+CARD_LINE = QColor("#808080")
 
 
 def _ui_font(size=12):
-    """跨平台中文字体栈：macOS 用苹方，其余退回雅黑/思源黑体。
-    只列当前系统真实存在的字体，避免 Qt 为缺失字体做别名扫描。"""
+    """使用系统默认界面字体。"""
     f = QFont()
-    if sys.platform == "darwin":
-        families = ["PingFang SC", "Hiragino Sans GB"]
-    elif sys.platform == "win32":
-        families = ["Microsoft YaHei UI", "Microsoft YaHei"]
-    else:
-        families = ["Noto Sans CJK SC", "WenQuanYi Zen Hei"]
-    try:
-        f.setFamilies(families)
-    except AttributeError:      # Qt < 5.13 没有 setFamilies
-        f.setFamily(families[0])
     f.setPointSize(size)
     return f
 
@@ -69,9 +50,8 @@ class BubbleWindow(QWidget):
 
         self.label = QLabel(self)
         self.label.setFont(_ui_font(12))
-        # 标签只管内容：背景/描边/圆角/投影全部由窗口 paintEvent 自绘
-        self.label.setStyleSheet(
-            "QLabel{background:transparent;color:#3c321e;padding:9px 13px;}")
+        self.label.setStyleSheet("")
+        self.label.setMargin(6)
         self.label.setWordWrap(True)
         self.label.setMaximumWidth(MAX_W)
         self.label.linkActivated.connect(self._on_link)
@@ -88,49 +68,17 @@ class BubbleWindow(QWidget):
         self._timer.timeout.connect(self._fade_out)
         self._anim = None          # 当前淡入/淡出动画
 
-    # ================= 自绘：投影 + 卡片 + 尾巴 =================
+    # ================= 普通矩形气泡 =================
     def _card_rect(self):
         """卡片矩形（窗口内容区去掉四周留白）。"""
         return self.rect().adjusted(M_L, M_T, -M_R, -M_B)
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
         card = self._card_rect()
-
-        # 1) 柔和投影：由外向内叠多层半透明圆角矩形，越靠内越实
-        for i in range(SHADOW_LAYERS, 0, -1):
-            alpha = 4 + (SHADOW_LAYERS - i) * 2          # 4,6,8,…,16
-            grow = i + 2
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(120, 85, 10, alpha))
-            # 阴影整体下移 3px，光源感来自上方
-            p.drawRoundedRect(
-                card.adjusted(-grow, -grow + 3, grow, grow + 5), RADIUS, RADIUS)
-
-        # 2) 卡片：奶白底 + 金色细描边
         p.setPen(QPen(CARD_LINE, 1))
         p.setBrush(QBrush(CARD_FILL))
-        p.drawRoundedRect(card, RADIUS, RADIUS)
-
-        # 3) 尾巴：先盖掉身下那段卡片底边线，再描两条斜边
-        cx = card.center().x()
-        tx0, ty0 = cx - TAIL_W / 2, card.bottom() - 1    # 尾巴顶边（压线 1px）
-        tip_y = ty0 + TAIL_H
-        path = QPainterPath()
-        path.moveTo(tx0, ty0)
-        path.lineTo(cx, tip_y)
-        path.lineTo(tx0 + TAIL_W, ty0)
-        path.closeSubpath()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(CARD_FILL))
-        p.drawPath(path)
-        pen = QPen(CARD_LINE, 1.2)
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPolyline([QPointF(tx0, ty0), QPointF(cx, tip_y),
-                        QPointF(tx0 + TAIL_W, ty0)])
+        p.drawRect(card)
 
     # ================= 链接 =================
     def _on_link(self, href):

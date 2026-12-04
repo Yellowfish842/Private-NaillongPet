@@ -405,10 +405,10 @@ class BrainDialogLockTests(unittest.TestCase):
             self.assertFalse(dlg._ck_persona.isEnabled())
             self.assertFalse(dlg._ck_persona.isChecked())  # 锁成关闭
             self.assertFalse(dlg._ed_prompt.isEnabled())
-            # 蓝色锁定外观（区别于普通灰置）：滑条+数值+勾选栏
-            self.assertIn("#e0a92f", dlg._sl_temp.styleSheet())
-            self.assertIn("#a16207", dlg._ck_web.styleSheet())
-            self.assertIn("#a16207", dlg._ck_persona.styleSheet())
+            # 恢复默认 Qt 外观后，锁定只靠禁用状态表达，不再注入主题色。
+            self.assertEqual(dlg._sl_temp.styleSheet(), "")
+            self.assertEqual(dlg._ck_web.styleSheet(), "")
+            self.assertEqual(dlg._ck_persona.styleSheet(), "")
             dlg.close()
 
     def test_unlocked_when_serious_off(self):

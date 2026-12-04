@@ -397,7 +397,7 @@ class WindowE2ETests(unittest.TestCase):
             # 回答完整落地（两轮文本都进了气泡）
             self.assertIn("杭州今天晴。", doc_text)
             # 完成状态行：已完成 + 用时
-            self.assertIn("✓ 已完成", doc_text)
+            self.assertIn("已完成", doc_text)
             self.assertIn("用时", doc_text)
             # 步骤区留痕：搜索步骤 + 思考步骤
             self.assertTrue(any("正在搜索" in s for s in win._stream_steps)
@@ -429,7 +429,7 @@ class WindowE2ETests(unittest.TestCase):
             self._wait_done(win)
             doc_text = win._view.toPlainText()
             self.assertIn("第一句第二句", doc_text.replace("\n", ""))
-            self.assertIn("✓ 已完成", doc_text)
+            self.assertIn("已完成", doc_text)
             self.assertIn("用时", doc_text)
             self.assertNotIn("生成中", doc_text)   # 完成后状态行撤下
             win.close()

@@ -118,45 +118,49 @@ class BubbleHtmlTests(unittest.TestCase):
         win._cfg = dict(FAKE_CFG)
         return win
 
-    def test_user_bubble_right_aligned_card(self):
-        """用户消息=浅蓝卡片容器且靠右（发送者行同侧）。"""
+    def test_user_bubble_plain_text(self):
+        """用户消息使用普通文字标签，不套卡片。"""
         win = self._win()
         html = win._bubble_html("user", "你好")
-        self.assertIn('align="right"', html)              # 卡片与名字行靠右
-        self.assertIn('bgcolor="#fff3c9"', html)          # 奶油黄卡片
-        self.assertIn('bordercolor="#f2d78f"', html)
-        self.assertIn("我", html)
+        self.assertIn("<b>我</b>", html)
+        self.assertIn("你好", html)
+        self.assertNotIn("<table", html)
+        self.assertNotIn("bgcolor=", html)
         self.assertNotIn("&nbsp;&nbsp;&nbsp;&nbsp;", html)  # 旧空白占位已移除
         self.assertNotIn("🐲", html)
         win.close()
 
-    def test_assistant_bubble_avatar_and_color(self):
+    def test_assistant_bubble_plain_text(self):
         win = self._win()
         html = win._bubble_html("assistant", "你好呀")
-        self.assertIn('src="nailong-avatar"', html)
-        # 完成消息 = 豆包式白色卡片容器（单格表格）
-        self.assertIn('bgcolor="#ffffff"', html)
-        self.assertIn('bordercolor="#f0e2b6"', html)
+        self.assertIn("<b>奶龙</b>", html)
+        self.assertNotIn("src=\"nailong-avatar\"", html)
+        self.assertNotIn("<table", html)
+        self.assertNotIn("bgcolor=", html)
         self.assertNotIn("🐲", html)
         win.close()
 
-    def test_assistant_pending_and_error_keep_span_bubble(self):
-        """流式/错误消息保持色块气泡（流式受位置追踪限制，不能包表格）。"""
+    def test_assistant_pending_and_error_are_plain(self):
+        """流式/错误消息同样使用普通文本状态行。"""
         win = self._win()
         pending_html = win._bubble_html("assistant", "正在想", pending=True)
-        self.assertIn("background-color:#fff7e0", pending_html)
+        self.assertIn("生成中", pending_html)
+        self.assertIn("▍", pending_html)
         self.assertNotIn("<table", pending_html)
         error_html = win._bubble_html("assistant", "出错啦", error=True)
-        self.assertIn("background-color:#fdecec", error_html)
+        self.assertIn("出错啦", error_html)
+        self.assertNotIn("background-color", error_html)
         win.close()
 
-    def test_assistant_bubble_left_user_right(self):
-        """奶龙卡片靠左（无 align），我的卡片靠右——两侧分立。"""
+    def test_assistant_and_user_use_role_labels(self):
+        """两条消息都用纯文字角色标签区分。"""
         win = self._win()
         ai_html = win._bubble_html("assistant", "答")
         my_html = win._bubble_html("user", "问")
-        self.assertNotIn('align="right"', ai_html.split("奶龙")[0])
-        self.assertTrue(my_html.count('align="right"') >= 2)  # 名字行+卡片
+        self.assertIn("<b>奶龙</b>", ai_html)
+        self.assertIn("<b>我</b>", my_html)
+        self.assertNotIn("src=\"nailong-avatar\"", ai_html)
+        self.assertNotIn("src=\"user-avatar\"", my_html)
         win.close()
 
     def test_code_block_gray_with_language_and_copy(self):

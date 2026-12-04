@@ -5,10 +5,10 @@
     app.py            统一入口，已经直接分流课表、资料库和对话。
 本脚本**不改动任何原有文件**，只是把它们拼起来，让右键菜单变成：
 
-    📅  课表  ->  本包的课表面板（周视图，纯手动增删课节）
-    📚  资料  ->  NailongPet_Materials 里的「奶龙资料库」窗口
-    💬  对话  ->  对话模块的聊天窗口（新版 nailongpet/dialogue，旧版 ai对话 也认）
-    📝  作业  ->  仍然交给 Canvas（没配 token 就只会冒个气泡，不打扰）
+    课表  ->  本包的课表面板（周视图，纯手动增删课节）
+    资料  ->  NailongPet_Materials 里的「奶龙资料库」窗口
+    对话  ->  对话模块的聊天窗口（新版 nailongpet/dialogue，旧版 ai对话 也认）
+    作业  ->  仍然交给 Canvas（没配 token 就只会冒个气泡，不打扰）
 
 启动：
     python run_all.py                 # 正常启动
@@ -248,14 +248,14 @@ class AllInOne:
         def step_route() -> None:
             print("[run_all] 接入方式:", self.timetable.mode)
             # 直接压 menu_handler：这就是右键点某一项时走的那条链
-            self.pet.menu_handler("📅  课表")
-            check(_alive(self.timetable.panel), "「📅 课表」→ 打开课表面板")
-            self.pet.menu_handler("📚  资料")
-            check(_alive(self.panel), "「📚 资料」→ 打开奶龙资料库")
-            self.pet.menu_handler("💬  对话")
-            check(self.chat is not None, "「💬 对话」→ 打开对话窗口")
-            handled = self.pet.menu_handler("📝  作业")
-            check(bool(handled), "「📝 作业」→ 交给 Canvas（没 token 就冒个气泡）")
+            self.pet.menu_handler("课表")
+            check(_alive(self.timetable.panel), "「课表」→ 打开课表面板")
+            self.pet.menu_handler("资料")
+            check(_alive(self.panel), "「资料」→ 打开奶龙资料库")
+            self.pet.menu_handler("对话")
+            check(self.chat is not None, "「对话」→ 打开对话窗口")
+            handled = self.pet.menu_handler("作业")
+            check(bool(handled), "「作业」→ 交给 Canvas（没 token 就冒个气泡）")
             check(self.pet.bubble._text != "", "点了作业后有气泡提示：" +
                   self.pet.bubble._text.replace("\n", " ")[:46])
 

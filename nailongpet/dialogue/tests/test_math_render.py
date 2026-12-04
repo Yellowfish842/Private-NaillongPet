@@ -229,7 +229,7 @@ class NativeBubbleMathTests(unittest.TestCase):
         self.win._register_reply_message(reply_view_index)
         text = self.win._view.document().toPlainText()
         self.assertIn("最终回复", text)
-        self.assertIn("⧉ 复制", text)          # 独立动作按钮（多选已移除）
+        self.assertIn("复制", text)            # 独立动作按钮（多选已移除）
         self.assertIn("删除", text)
         self.assertEqual(len(self.win._reply_history_indices), 1)
 
@@ -360,11 +360,10 @@ class MarkdownTableTests(unittest.TestCase):
                     found.extend(all_tables(f))
                 return found
 
-            # 消息现在包在白色卡片容器里，Markdown 表格嵌在容器内：
-            # 深度优先遍历的最后一张表就是消息内的 Markdown 表格。
+            # 普通文本气泡里只剩 Markdown 表格本身。
             tables = all_tables(win._view.document().rootFrame())
-            self.assertGreaterEqual(len(tables), 2)
-            md_table = tables[-1]
+            self.assertEqual(len(tables), 1)
+            md_table = tables[0]
             fmt = md_table.format()
             self.assertEqual(fmt.border(), 1.0)
             self.assertEqual(fmt.borderBrush().color().name(), "#f0e2b6")

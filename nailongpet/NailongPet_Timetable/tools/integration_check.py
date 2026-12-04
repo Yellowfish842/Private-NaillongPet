@@ -1,4 +1,4 @@
-"""接入自检：真的建一个 PetWindow，点一次「📅 课表」，看面板开没开。
+"""接入自检：真的建一个 PetWindow，点一次「课表」，看面板开没开。
 
 这是唯一能证明"接入模式"成立的检查 —— 不改仓库里任何一行原有代码，
 只在外面包一层。它会短暂弹一下桌宠和面板（几秒后自己关掉）。
@@ -71,8 +71,8 @@ def main(argv: list[str] | None = None) -> int:
     check("menu_handler" in integration.mode or integration.mode == "registry",
           "接管了菜单处理器（不接管的话会冒「待接入」占位提示）")
 
-    print("\n[3] 点菜单「📅 课表」")
-    menu_item = "📅  课表"
+    print("\n[3] 点菜单「课表」")
+    menu_item = "课表"
     pet._on_menu(menu_item, pet.sig_open_schedule)
     for _ in range(4):
         app.processEvents()

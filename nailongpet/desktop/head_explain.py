@@ -16,8 +16,8 @@ changeCount 差分是「谁先看谁吃掉」，共享一份状态会让另一�
 """
 import logging
 
-from PyQt5.QtCore import Qt, QObject, QEvent, QPointF, pyqtSignal
-from PyQt5.QtGui import (QColor, QPainter, QPen, QBrush, QPainterPath)
+from PyQt5.QtCore import Qt, QObject, QEvent, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter, QPen, QBrush
 from PyQt5.QtWidgets import (QApplication, QLabel, QPushButton, QTextBrowser,
                              QVBoxLayout, QWidget)
 
@@ -34,47 +34,40 @@ except ImportError:                      # 顶层脚本模式（desktop/ 直跑�
     from explain_mixin import (SelectionSampler, EXPLAIN_PROMPT,
                                MIN_SELECTION_CHARS, MAX_SELECTION_CHARS)
 
-BUTTON_SIZE = 36             # 头顶按钮直径
+BUTTON_SIZE = 48             # 头顶按钮宽度
 BUBBLE_W, BUBBLE_H = 360, 250
 BUBBLE_SHIFT = 110           # 气泡相对宠物中线左移，给右侧按钮腾位
-M_L, M_T, M_R, M_B = 14, 8, 14, 26   # 气泡四周透明边距（投影+尾巴）
-TAIL_W, TAIL_H, RADIUS = 18, 12, 14
-CARD_FILL = QColor(255, 253, 246, 235)    # 奶白微透明——「背景透明」
-CARD_LINE = QColor("#ecd9a0")
+M_L, M_T, M_R, M_B = 4, 4, 4, 4
+CARD_FILL = QColor("#ffffff")
+CARD_LINE = QColor("#808080")
 
 
 class HeadButton(QPushButton):
-    """钉在奶龙头顶右侧的圆形讲解按钮（独立置顶小窗，透明背景）。"""
+    """钉在奶龙头顶右侧的普通讲解按钮（独立置顶小窗）。"""
 
     def __init__(self, parent=None):
-        super().__init__("🔍", parent)
+        super().__init__("讲解", parent)
         # 同 BubbleWindow：不加 Qt.Tool（macOS NSPanel 失活自动隐藏）
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
-        self.setFixedSize(BUTTON_SIZE, BUTTON_SIZE)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(BUTTON_SIZE, 28)
         self.setToolTip(
             "讲解你选中的文字：先在别处用鼠标选中（或 ⌘C 复制），再按我。\n"
             "没有选中时按我 = 摸摸头。")
-        self.setStyleSheet(
-            "QPushButton{background:#fff6d8;border:2px solid #e8b62a;"
-            "border-radius:%dpx;font-size:16px;}"
-            "QPushButton:hover{background:#ffe9a8;}"
-            "QPushButton:pressed{background:#f7c948;}"
-            % (BUTTON_SIZE // 2))
+        self.setStyleSheet("")
 
     def follow(self, pet_rect):
         """贴在宠物头顶右角（压一点头沿，像贴纸）。"""
         x = pet_rect.right() - BUTTON_SIZE + 12
-        y = pet_rect.top() - BUTTON_SIZE + 14
+        y = pet_rect.top() - self.height() + 14
         screen = (QApplication.screenAt(pet_rect.center())
                   or QApplication.primaryScreen())
         if screen is not None:
             area = screen.availableGeometry()
             x = max(area.left(), min(x, area.right() - BUTTON_SIZE + 1))
-            y = max(area.top(), min(y, area.bottom() - BUTTON_SIZE + 1))
+            y = max(area.top(), min(y, area.bottom() - self.height() + 1))
         self.move(x, y)
 
 
@@ -105,26 +98,14 @@ class ExplainBubble(QWidget):
         head_lay = QHBoxLayout(head)
         head_lay.setContentsMargins(2, 0, 0, 0)
         head_lay.setSpacing(4)
-        self._src = QLabel("🔍 奶龙讲解")
-        self._src.setStyleSheet(
-            "font-size:12px; font-weight:700; color:#8a6d1f;"
-            "background:transparent;")
+        self._src = QLabel("奶龙讲解")
         head_lay.addWidget(self._src, 1)
-        btn_close = QPushButton("✕")
-        btn_close.setFixedSize(22, 22)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setStyleSheet(
-            "QPushButton{border:none; background:transparent;"
-            "color:#b8a06a; font-size:13px;}"
-            "QPushButton:hover{color:#e8862e;}")
+        btn_close = QPushButton("关闭")
         btn_close.clicked.connect(self.close)
         head_lay.addWidget(btn_close)
         lay.addWidget(head)
         self._body = QTextBrowser()
         self._body.setOpenExternalLinks(True)
-        self._body.setStyleSheet(
-            "QTextBrowser{border:none; background:transparent;"
-            "font-size:13px; color:#3d3421;}")
         lay.addWidget(self._body, 1)
         self.setFixedSize(BUBBLE_W, BUBBLE_H)
 
@@ -134,7 +115,7 @@ class ExplainBubble(QWidget):
 
     def set_source(self, source):
         quote = source[:34] + ("…" if len(source) > 34 else "")
-        self._src.setText("🔍 讲解「%s」" % quote)
+        self._src.setText("讲解「%s」" % quote)
         self._src.setToolTip(source)
 
     def append(self, piece):
@@ -159,37 +140,10 @@ class ExplainBubble(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
         card = self._card_rect()
-        for i in range(7, 0, -1):
-            alpha = 4 + (7 - i) * 2
-            grow = i + 2
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(120, 85, 10, alpha))
-            p.drawRoundedRect(
-                card.adjusted(-grow, -grow + 3, grow, grow + 5),
-                RADIUS, RADIUS)
         p.setPen(QPen(CARD_LINE, 1))
         p.setBrush(QBrush(CARD_FILL))
-        p.drawRoundedRect(card, RADIUS, RADIUS)
-        # 尾巴：卡片底边中点 + 偏移（指回被左移前的奶龙头顶）
-        half = max(1.0, card.width() / 2.0 - TAIL_W)
-        cx = card.center().x() + max(-half, min(half, self._tail_dx))
-        tx0, ty0 = cx - TAIL_W / 2, card.bottom() - 1
-        path = QPainterPath()
-        path.moveTo(tx0, ty0)
-        path.lineTo(cx, ty0 + TAIL_H)
-        path.lineTo(tx0 + TAIL_W, ty0)
-        path.closeSubpath()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(CARD_FILL))
-        p.drawPath(path)
-        pen = QPen(CARD_LINE, 1.2)
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPolyline([QPointF(tx0, ty0), QPointF(cx, ty0 + TAIL_H),
-                        QPointF(tx0 + TAIL_W, ty0)])
+        p.drawRect(card)
 
     # ---- 定位：贴在头顶 ----------------------------------------------
     def follow(self, pet_rect):
