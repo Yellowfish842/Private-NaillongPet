@@ -72,6 +72,13 @@ class SimpleWindowTests(unittest.TestCase):
             QApplication.processEvents()
             wide = win._input.placeholderText()
             self.assertIn("文件可直接拖进窗口", wide)
+            for left, right in (
+                (win._btn_brain, win._btn_serious),
+                (win._btn_serious, win._btn_explain),
+            ):
+                gap = right.geometry().left() - (
+                    left.geometry().left() + left.geometry().width())
+                self.assertGreaterEqual(gap, 0, (left.text(), right.text(), gap))
         finally:
             win.close()
 

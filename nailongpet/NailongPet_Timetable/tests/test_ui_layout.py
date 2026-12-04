@@ -47,6 +47,17 @@ class TimetableLayoutTests(unittest.TestCase):
                         self.panel.week_label.geometry().left())
         self.assertLess(self.panel.week_label.geometry().right(),
                         self.panel.next_btn.geometry().left())
+        for left, right in (
+            (self.panel.new_session_btn, self.panel.new_course_btn),
+            (self.panel.new_course_btn, self.panel.term_btn),
+            (self.panel.term_btn, self.panel.export_btn),
+            (self.panel.export_btn, self.panel.refresh_btn),
+            (self.panel.edit_btn, self.panel.course_btn),
+            (self.panel.course_btn, self.panel.delete_btn),
+        ):
+            gap = right.geometry().left() - (
+                left.geometry().left() + left.geometry().width())
+            self.assertGreaterEqual(gap, 0, (left.text(), right.text(), gap))
 
     def test_sidebar_narrows_on_small_window_and_expands_again(self):
         self.panel.resize(self.panel.minimumSize())

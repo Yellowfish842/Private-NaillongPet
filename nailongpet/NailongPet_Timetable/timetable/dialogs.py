@@ -200,7 +200,7 @@ class SessionDialog(QDialog):
         self.weeks_edit = QLineEdit(session.weeks if session else "")
         self.weeks_edit.setPlaceholderText("留空 = 每周都上")
         quick = QHBoxLayout()
-        quick.setSpacing(6)
+        quick.setSpacing(16)
         for label, value in (("1-16", "1-16"), ("单周", "1-16周(单)"), ("双周", "1-16周(双)"), ("全学期", "")):
             button = QPushButton(label)
             button.setObjectName("Chip")

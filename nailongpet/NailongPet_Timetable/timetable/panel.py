@@ -130,9 +130,9 @@ class TimetablePanel(QWidget):
         tools.setSpacing(4)
 
         nav = QHBoxLayout()
-        nav.setSpacing(6)
+        nav.setSpacing(16)
         actions = QHBoxLayout()
-        actions.setSpacing(6)
+        actions.setSpacing(16)
 
         self.prev_btn = QPushButton("上一周")
         self.prev_btn.setObjectName("Nav")
@@ -305,7 +305,7 @@ class TimetablePanel(QWidget):
         self.detail_label.setWordWrap(True)
         body.addWidget(self.detail_label)
         buttons = QHBoxLayout()
-        buttons.setSpacing(6)
+        buttons.setSpacing(16)
         self.edit_btn = QPushButton("编辑")
         self.edit_btn.setObjectName("Chip")
         self.edit_btn.clicked.connect(self._edit_selected)

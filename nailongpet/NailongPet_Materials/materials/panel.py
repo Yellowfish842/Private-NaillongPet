@@ -278,7 +278,7 @@ class MaterialsPanel(QWidget):
         toolbar.setObjectName("Toolbar")
         tools = QHBoxLayout(toolbar)
         tools.setContentsMargins(8, 6, 8, 6)
-        tools.setSpacing(6)
+        tools.setSpacing(16)
 
         course_label = QLabel("科目")
         course_label.setObjectName("FieldLabel")
@@ -333,7 +333,7 @@ class MaterialsPanel(QWidget):
         root.addWidget(self.table, 1)
 
         footer = QHBoxLayout()
-        footer.setSpacing(8)
+        footer.setSpacing(16)
         self.status_label = QLabel("准备就绪")
         self.status_label.setObjectName("Status")
         self.count_label = QLabel("")

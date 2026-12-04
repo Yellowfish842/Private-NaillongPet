@@ -209,7 +209,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         input_card = QWidget()
         input_row = QHBoxLayout(input_card)
         input_row.setContentsMargins(0, 0, 0, 0)
-        input_row.setSpacing(6)
+        input_row.setSpacing(10)
         self._btn_image = QPushButton("附件")
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
@@ -238,7 +238,7 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
 
         # 工具行：只保留普通按钮，不使用主题图标和自定义高度。
         tools = QHBoxLayout()
-        tools.setSpacing(6)
+        tools.setSpacing(16)
         self._btn_brain = QPushButton("大脑设置")
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
         self._btn_brain.clicked.connect(self.open_brain)

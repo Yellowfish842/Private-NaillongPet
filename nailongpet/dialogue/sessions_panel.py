@@ -88,7 +88,7 @@ class _SessionItem(QWidget):
         # 第二行：人设标签胶囊 + 认真模式徽标 + 副文本 + 行内按钮
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(3)
+        row2.setSpacing(6)
         if (label or "").strip():
             lbl = QLabel(_short(label, 10))
             row2.addWidget(lbl)

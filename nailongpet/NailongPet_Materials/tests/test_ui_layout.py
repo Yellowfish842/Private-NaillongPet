@@ -42,6 +42,15 @@ class MaterialsLayoutTests(unittest.TestCase):
             self.panel.refresh_btn,
         ):
             self.assertTrue(widget.isVisibleTo(self.panel), widget.objectName())
+        for left, right in (
+            (self.panel.search_btn, self.panel.add_btn),
+            (self.panel.add_btn, self.panel.refresh_btn),
+            (self.panel.folder_btn, self.panel.delete_btn),
+            (self.panel.delete_btn, self.panel.open_btn),
+        ):
+            gap = right.geometry().left() - (
+                left.geometry().left() + left.geometry().width())
+            self.assertGreaterEqual(gap, 0, (left.text(), right.text(), gap))
 
     def test_table_columns_follow_available_width(self):
         header = self.panel.table.horizontalHeader()
