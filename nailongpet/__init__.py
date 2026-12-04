@@ -1,5 +1,5 @@
-"""NailongPet —— desktop base（桌面宠物外壳）部分。
+"""NailongPet 奶龙桌宠。
 
 启动（在仓库根目录）：
-    python3 -m nailongpet.desktop.main
+    python3 -m nailongpet.app
 """

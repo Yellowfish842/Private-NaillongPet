@@ -10,8 +10,7 @@
     board = service.board()               # 只读快照：term / courses / sessions / periods
     print(service.briefing())             # "今天 3 节课，第一节 08:00 高等数学…"
 
-命令行：``python -m timetable`` 打开独立面板；统一桌宠由
-``nailongpet/app.py`` 装配。
+统一桌宠由 ``nailongpet/app.py`` 装配。
 """
 from __future__ import annotations
 

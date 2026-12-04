@@ -69,7 +69,7 @@ def resolve_token(explicit=None):
 
     raise CanvasAuthError(
         "没有找到 Canvas 访问令牌，可以用下面三种方式之一：\n"
-        "  1. 运行 python setup_token.py（推荐，会校验粘贴内容）\n"
+        "  1. 在桌宠「作业/查看详情」窗口的设置里填写地址和 token\n"
         "  2. 设置环境变量 CANVAS_TOKEN\n"
         "  3. 初始化时传入：CanvasClient(base_url, token='...')")
 
@@ -88,7 +88,7 @@ class CanvasClient:
 
         if not base_url:
             raise CanvasError(
-                "缺少 Canvas 基础地址。请运行 python setup_token.py 配置，"
+                "缺少 Canvas 基础地址。请在桌宠的 Canvas 设置里填写，"
                 "或传入 CanvasClient('https://your-school.instructure.com')。")
 
         self.base_url = base_url.rstrip("/")

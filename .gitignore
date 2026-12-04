@@ -9,6 +9,8 @@ __pycache__/
 canvas_cache.db
 *.log
 /logs/
+/nailongpet/NailongPet_Materials/data/
+/nailongpet/NailongPet_Timetable/data/
 
 # ---- 便携版分发包（424MB 内置运行时，体积远超 GitHub 限制，按需另行分发）----
 /NailongPet-Portable/

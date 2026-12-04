@@ -1,17 +1,6 @@
-"""Materials library panel (PyQt5).
-
-Two ways to run:
-
-    python -m materials.panel          # standalone window, demo data
-    cd .. && python launch.py --foreground   # unified desktop app
-
-The panel only knows ``MaterialsService`` and an optional ``notify`` callback.
-It never imports the pet or the AI module, so it can be embedded in the
-desktop base without creating a cycle.
-"""
+"""Materials library panel used by the unified desktop app."""
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
@@ -712,34 +701,3 @@ class MaterialsPanel(QWidget):
         """Give a running operation worker a chance to finish during app quit."""
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(timeout_ms)
-
-
-def default_db_path() -> Path:
-    root = Path(__file__).resolve().parents[1]
-    return root / "data" / "nailongpet.db"
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="奶龙资料库（独立运行）")
-    parser.add_argument("--db", default=None, help="SQLite 路径，默认 data/nailongpet.db")
-    parser.add_argument("--no-seed", action="store_true", help="不自动生成演示资料")
-    args = parser.parse_args(argv)
-
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    app = QApplication([sys.argv[0], *(argv or [])])
-    app.setApplicationName("NailongPet Materials")
-
-    service = MaterialsService(Path(args.db) if args.db else default_db_path())
-    if not args.no_seed:
-        service.seed_demo()
-
-    panel = MaterialsPanel(service)
-    panel.center_on_screen()
-    app.aboutToQuit.connect(panel.wait_for_worker)
-    panel.show()
-    return app.exec_()
-
-
-if __name__ == "__main__":
-    sys.exit(main())

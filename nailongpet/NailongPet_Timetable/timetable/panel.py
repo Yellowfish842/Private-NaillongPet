@@ -1,11 +1,4 @@
-"""独立课表面板（PyQt5）。
-
-两种运行方式，**都能用**：
-
-.. code-block:: bash
-
-    python -m timetable                    # 独立面板（不启动桌宠）
-    python -m timetable.panel --selftest   # 无头自检：截图到 data/panel_selftest.png
+"""课表面板（PyQt5），由统一桌宠入口创建。
 
 面板只依赖 ``TimetableService`` 和一个可选的 ``notify`` 回调（通常是
 ``pet.show_bubble``），**从不 import 桌宠**，这样它既能单独跑，也能被别的宿主塞进去。
@@ -15,9 +8,7 @@
 """
 from __future__ import annotations
 
-import sys
 from datetime import datetime, time
-from pathlib import Path
 
 from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
@@ -47,9 +38,6 @@ from .qtcompat import (
     QWidget,
     Qt,
     Signal,
-    exec_app,
-    apply_ui_font,
-    enable_high_dpi,
     exec_dialog,
     exec_menu,
 )
@@ -804,55 +792,3 @@ class TimetablePanel(QWidget):
             area.center().x() - self.width() // 2,
             area.center().y() - self.height() // 2,
         )
-
-
-def default_data_dir() -> Path:
-    return Path(__file__).resolve().parents[1] / "data"
-
-
-def main(argv: list[str] | None = None) -> int:
-    import argparse
-
-    parser = argparse.ArgumentParser(description="奶龙课表（独立面板）")
-    parser.add_argument("--data", default=None, help="数据目录，默认本包 data/")
-    parser.add_argument("--db", default=None, help="SQLite 路径，默认 <data>/timetable.db")
-    parser.add_argument("--week", type=int, default=None, help="打开时显示的周次")
-    parser.add_argument("--no-demo", action="store_true", help="不自动铺演示数据")
-    parser.add_argument("--selftest", action="store_true",
-                        help="自动截图到 data/panel_selftest.png 后退出")
-    args = parser.parse_args(argv)
-
-    # 必须早于 QApplication：Windows 125% / 150% 时按真实比例渲染，
-    # 而不是按 100% 画完再被系统拉伸（那样整屏字都糊）。
-    enable_high_dpi()
-    app = QApplication([sys.argv[0], *(argv or [])])
-    apply_ui_font(app)
-    app.setApplicationName("NailongPet Timetable")
-
-    service = TimetableService(
-        data_dir=Path(args.data) if args.data else default_data_dir(),
-        db_path=Path(args.db) if args.db else None,
-        allow_demo=not args.no_demo,
-    )
-    panel = TimetablePanel(service)
-    panel.center_on_screen()
-    if args.week:
-        panel.set_week(args.week)
-    app.aboutToQuit.connect(panel.wait_for_worker)
-
-    if args.selftest:
-        target = service.data_dir / "panel_selftest.png"
-
-        def _shot() -> None:
-            panel.grab().save(str(target))
-            print("panel screenshot:", target)
-
-        QTimer.singleShot(900, _shot)
-        QTimer.singleShot(1500, app.quit)
-
-    panel.show()
-    return exec_app(app)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

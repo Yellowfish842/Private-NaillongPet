@@ -432,7 +432,6 @@ def main() -> int:
     parser.add_argument("--foreground", action="store_true", help="在当前终端运行")
     parser.add_argument("--stop", action="store_true", help="请求停止此项目已运行的桌宠")
     parser.add_argument("--status", action="store_true", help="检查此项目桌宠状态")
-    parser.add_argument("--base", action="store_true", help="只启动基础桌宠")
     parser.add_argument("--canvas-url", help="Canvas 服务地址")
     parser.add_argument("--no-bootstrap", action="store_true", help="缺少依赖时不自动创建 .venv")
     options, app_args = parser.parse_known_args()
@@ -475,8 +474,7 @@ def main() -> int:
         env["CANVAS_BASE_URL"] = options.canvas_url
     elif not env.get("CANVAS_BASE_URL", "").strip() and env.get("CANVAS_BASE", "").strip():
         env["CANVAS_BASE_URL"] = env["CANVAS_BASE"].strip()
-    module = "nailongpet.desktop" if options.base else "nailongpet.app"
-    cmd = [sys.executable, "-m", module, *app_args]
+    cmd = [sys.executable, "-m", "nailongpet.app", *app_args]
     # Windows 的进程控制尚未实现，默认进入前台模式，避免双击启动时直接退出。
     if options.foreground or IS_WINDOWS or "--selftest" in app_args:
         try:
