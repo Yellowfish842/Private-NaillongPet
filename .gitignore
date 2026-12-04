@@ -15,8 +15,9 @@ canvas_cache.db
 # ---- 便携版分发包（424MB 内置运行时，体积远超 GitHub 限制，按需另行分发）----
 /NailongPet-Portable/
 
-# ---- 成品压缩包 ----
-/NailongPet_课程成品.zip
+# ---- 演示文稿构建缓存 ----
+/nailongpet/.presentation-build/
+/nailongpet/.presentation-output/
 
 # ---- 桌宠首次运行自动生成的本地配置 ----
 /pet_config.json
