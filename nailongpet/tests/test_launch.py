@@ -6,6 +6,8 @@ failed before it could use the already prepared .venv.  Keep one launch path
 and make the runtime bootstrap's wheel-version window explicit.
 """
 import unittest
+import subprocess
+import sys
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -18,18 +20,27 @@ from nailongpet import launch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_LAUNCHER = REPO_ROOT / "奶龙桌宠.app" / "Contents" / "MacOS" / "NailongPet"
+MAC_LAUNCHER_SOURCE = REPO_ROOT / "nailongpet" / "desktop" / "macos_launcher.m"
 
 
 class MacAppLauncherTests(unittest.TestCase):
 
-    def test_app_delegates_to_project_launcher(self):
-        script = APP_LAUNCHER.read_text(encoding="utf-8")
-        self.assertIn('nailongpet/launch.command', script)
-        self.assertIn('/bin/sh "$PROJECT_LAUNCHER"', script)
+    def test_app_calls_project_runtime_entrypoint(self):
+        source = MAC_LAUNCHER_SOURCE.read_text(encoding="utf-8")
+        self.assertIn('nailongpet/launch.py', source)
+        self.assertIn('task.launchPath = python', source)
+        self.assertNotIn('import PyQt5', source)
 
     def test_app_has_no_stale_absolute_project_path(self):
-        script = APP_LAUNCHER.read_text(encoding="utf-8")
-        self.assertNotIn("/Users/wangjiazhiqiye", script)
+        source = MAC_LAUNCHER_SOURCE.read_text(encoding="utf-8")
+        self.assertNotIn("/Users/wangjiazhiqiye", source)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS app bundle only")
+    def test_bundle_executable_is_native(self):
+        result = subprocess.run(
+            ["file", str(APP_LAUNCHER)], text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Mach-O", result.stdout)
 
 
 class ProjectPythonTests(unittest.TestCase):

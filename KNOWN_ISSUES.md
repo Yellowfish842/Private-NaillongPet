@@ -638,13 +638,19 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
 - **根因**：`.app/Contents/MacOS/NailongPet` 复制了一套解释器查找逻辑，
   只扫描全局 Python 直接 import 依赖；`launch.command` / `launch.py` 里的
   `.venv` 优先规则没有被 App 使用。该脚本还残留了另一位用户的绝对路径兜底，
-  项目移动后无法自愈。
-- **修法**：App 只负责定位项目并调用 `nailongpet/launch.command`，解释器
-  选择统一由项目入口处理；`launch.py` 在缺少图形依赖时自动用 Python
-  3.9-3.13 创建/补齐项目 `.venv`（`--no-bootstrap` 可关闭），随后 re-exec。
-  `run_tests.sh` 默认也优先使用该 `.venv`。
-- **防复发**：`nailongpet/tests/test_launch.py` 锁五条——App 必须委托项目
-  启动脚本、不得含硬编码用户目录、项目解释器必须偏好 `.venv`、自动引导只接受
+  项目移动后无法自愈。进一步实测：macOS 26 的 LaunchServices 不会让
+  shell-script `.app` 读取同处桌面的项目文件，也不会给它弹“文件与文件夹”
+  授权框；改脚本后旧 TCC 授权失效，表现为 `/bin/sh`、`pyvenv.cfg` 或
+  `launch.py` 统统 `Operation not permitted`。
+- **修法**：App 入口改为原生 Objective-C 启动器
+  （`desktop/macos_launcher.m` + `build_macos_launcher.sh`）：先用一次显式
+  文件读取触发 macOS 的桌面文件夹授权，再优先用项目 `.venv`（缺失时用任意
+  Python 3）调用 `launch.py`。依赖判断、自动创建/补齐 `.venv` 仍由
+  `launch.py` 负责（`--no-bootstrap` 可关闭），`run_tests.sh` 默认也优先用
+  该 `.venv`。`Info.plist` 补桌面/文稿目录用途说明，供系统授权框展示。
+- **防复发**：`nailongpet/tests/test_launch.py` 锁六条——原生启动器必须调用
+  项目的 `launch.py`、不得含硬编码用户目录、bundle 内可执行文件必须是
+  Mach-O、项目解释器必须偏好 `.venv`、自动引导只接受
   PyQt5 有 wheel 的 3.9-3.13、缺 `.venv` 时必须先创建再装依赖。实际
   `.app --selftest` 还验证了完整启动链
   （退出码 0，菜单路由/课表/资料面板均创建成功）。
