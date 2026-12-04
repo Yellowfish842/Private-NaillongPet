@@ -28,32 +28,18 @@ from PyQt5.QtWidgets import (
     QSizePolicy, QApplication,
 )
 
-try:
-    from . import ai_config
-    from .ui_kit import apply_chat_style
-except ImportError:  # 被当成普通脚本运行
-    import ai_config
-    from ui_kit import apply_chat_style
+from . import ai_config
+from .ui_kit import apply_chat_style
 
 # ---- 各职责 mixin ----
-try:
-    from .chat_parts.window_mixin import WindowChromeMixin
-    from .chat_parts.attachments_mixin import AttachmentsMixin
-    from .chat_parts.send_mixin import SendStreamMixin
-    from .chat_parts.render_mixin import BubbleRenderMixin
-    from .chat_parts.serious_mixin import SeriousModeMixin
-    from .chat_parts.sessions_mixin import SessionsMixin
-    from .chat_parts.autotitle_mixin import AutoTitleMixin
-    from .chat_parts.explain_mixin import ExplainMixin
-except ImportError:
-    from chat_parts.window_mixin import WindowChromeMixin
-    from chat_parts.attachments_mixin import AttachmentsMixin
-    from chat_parts.send_mixin import SendStreamMixin
-    from chat_parts.render_mixin import BubbleRenderMixin
-    from chat_parts.serious_mixin import SeriousModeMixin
-    from chat_parts.sessions_mixin import SessionsMixin
-    from chat_parts.autotitle_mixin import AutoTitleMixin
-    from chat_parts.explain_mixin import ExplainMixin
+from .chat_parts.window_mixin import WindowChromeMixin
+from .chat_parts.attachments_mixin import AttachmentsMixin
+from .chat_parts.send_mixin import SendStreamMixin
+from .chat_parts.render_mixin import BubbleRenderMixin
+from .chat_parts.serious_mixin import SeriousModeMixin
+from .chat_parts.sessions_mixin import SessionsMixin
+from .chat_parts.autotitle_mixin import AutoTitleMixin
+from .chat_parts.explain_mixin import ExplainMixin
 
 
 class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
@@ -236,106 +222,4 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         super().resizeEvent(event)
         if getattr(self, "_input", None) is not None:
             self._input.setPlaceholderText(self._input_placeholder())
-
-
-# ---- 兼容层：旧导入与测试注入 ------------------------------------------
-# 拆分后的工具函数在 chat_parts.common，ChatClient 的消费方在 send/autotitle
-# mixin。保留少量写穿属性，使旧脚本和现有测试仍可从本模块注入临时路径或
-# 假客户端，同时不在生产装配层重复导入几十个内部函数。
-import importlib
-import sys
-import types
-
-_WRITE_THROUGH = {
-    "_HISTORY_PATH": ("nailongpet.dialogue.chat_parts.common",
-                      "chat_parts.common"),
-    "_SESSIONS_PATH": ("nailongpet.dialogue.chat_parts.common",
-                       "chat_parts.common"),
-    "_SESSIONS_DIR": ("nailongpet.dialogue.chat_parts.common",
-                      "chat_parts.common"),
-    "ChatClient": ("nailongpet.dialogue.chat_parts.send_mixin",
-                   "chat_parts.send_mixin",
-                   "nailongpet.dialogue.chat_parts.autotitle_mixin",
-                   "chat_parts.autotitle_mixin"),
-}
-_COMMON_NAMES = ("nailongpet.dialogue.chat_parts.common",
-                 "chat_parts.common")
-_MARKDOWN_NAMES = ("nailongpet.dialogue.markdown_render",
-                   "markdown_render")
-
-
-class _ChatWindowModule(types.ModuleType):
-    """ChatWindow facade 的模块类型：登记名写穿到消费模块（见上方表）。
-
-    setattr 始终保留本地拷贝（unittest.mock 判定 attribute 是否为
-    “模块自有”看的是 __dict__，保留拷贝可让恢复路径确定地走 setattr）。
-    """
-
-    _forward_map = {}
-    _common_module = None
-    _markdown_module = None
-
-    def __getattr__(self, name):
-        targets = type(self)._forward_map.get(name)
-        if targets:
-            return getattr(targets[0], name)
-        common = type(self)._common_module
-        if common is not None and name in common.__dict__:
-            return getattr(common, name)
-        markdown = type(self)._markdown_module
-        if markdown is not None and name in markdown.__dict__:
-            return getattr(markdown, name)
-        raise AttributeError(
-            "module %r has no attribute %r" % (__name__, name))
-
-    def __setattr__(self, name, value):
-        targets = type(self)._forward_map.get(name)
-        if targets:
-            for mod in targets:
-                setattr(mod, name, value)
-        elif type(self)._common_module is not None and \
-                name in type(self)._common_module.__dict__:
-            setattr(type(self)._common_module, name, value)
-        super().__setattr__(name, value)
-
-
-def _install_facade_forwarding():
-    """把 sys.modules（及父包属性）中的本模块换成写穿实例（幂等）。"""
-    current = sys.modules.get(__name__)
-    if type(current) is _ChatWindowModule:
-        return
-    resolved = {}
-    for name, candidates in _WRITE_THROUGH.items():
-        mods = []
-        for mod_name in candidates:
-            try:
-                mods.append(importlib.import_module(mod_name))
-            except ImportError:
-                continue
-        if mods:
-            resolved[name] = tuple(mods)
-    _ChatWindowModule._forward_map = resolved
-    for mod_name in _COMMON_NAMES:
-        try:
-            _ChatWindowModule._common_module = importlib.import_module(mod_name)
-            break
-        except ImportError:
-            continue
-    for mod_name in _MARKDOWN_NAMES:
-        try:
-            _ChatWindowModule._markdown_module = importlib.import_module(mod_name)
-            break
-        except ImportError:
-            continue
-    facade = _ChatWindowModule(__name__)
-    facade.__dict__.update(current.__dict__)
-    sys.modules[__name__] = facade
-    parent, _, leaf = __name__.rpartition(".")
-    if parent:
-        pkg = sys.modules.get(parent)
-        if pkg is not None:
-            setattr(pkg, leaf, facade)
-
-
-_install_facade_forwarding()
 

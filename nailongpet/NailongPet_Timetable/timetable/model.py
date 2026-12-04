@@ -179,7 +179,6 @@ class Board:
     source_detail: str = ""
     warnings: list[str] = field(default_factory=list)
     demo: bool = False
-    generated_at: datetime = field(default_factory=datetime.now)
 
     # ---------- 基本查询 ----------
     def course_map(self) -> dict[int, Course]:

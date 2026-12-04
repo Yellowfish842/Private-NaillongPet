@@ -11,14 +11,9 @@ from PyQt5.QtGui import (QFont, QFontMetrics, QPixmap, QTextDocument,
 from PyQt5.QtWidgets import (QFileDialog, QWidget, QGraphicsBlurEffect,
                              QGraphicsScene)
 
-try:
-    from ..file_extract import describe_file
-    from .common import (MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS,
-                         _input_capsule_label)
-except ImportError:
-    from file_extract import describe_file
-    from chat_parts.common import (MAX_ATTACHMENTS, IMAGE_EXTS,
-                                   _SUPPORTED_EXTS, _input_capsule_label)
+from ..file_extract import describe_file
+from .common import (MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS,
+                     _input_capsule_label)
 
 
 class _DragOverlay(QWidget):
@@ -350,7 +345,7 @@ class AttachmentsMixin(object):
 
     def _hide_drag_overlay(self):
         # isVisibleTo(父窗)：只看遮罩自身显隐、不受父窗是否已 show 影响
-        # （测试/未显示窗口里 isVisible() 恒为 False，会漏掉 hide）
+        # （未显示窗口里 isVisible() 恒为 False，会漏掉 hide）
         ov = self._drag_overlay
         if ov is not None and ov.isVisibleTo(self):
             ov.hide()

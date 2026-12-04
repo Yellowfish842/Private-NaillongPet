@@ -73,23 +73,3 @@ def get_ignore_rules():
         if text:
             rules.append(text)
     return rules
-
-
-def mask(token):
-    if not token:
-        return "(empty)"
-    if len(token) <= 12:
-        return "{0} (length {1})".format(token, len(token))
-    return "{0}...{1} (length {2})".format(token[:4], token[-4:], len(token))
-
-
-def describe():
-    path = config_path()
-    token = get_token()
-    base = get_base()
-
-    if not token:
-        return "no token configured (config file: {0})".format(path)
-    if not base:
-        base = "(not set)"
-    return "configured {0}  base={1}  file: {2}".format(mask(token), base, path)

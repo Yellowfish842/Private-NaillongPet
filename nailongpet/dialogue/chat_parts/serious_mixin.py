@@ -1,9 +1,7 @@
 """认真模式与大脑设置 mixin：会话级认真开关、对话框入口、状态与 token 统计。"""
 
-try:
-    from .. import ai_config
-except ImportError:
-    import ai_config
+from .. import ai_config
+from ..login_dialog import BrainDialog
 
 
 class SeriousModeMixin(object):
@@ -50,22 +48,14 @@ class SeriousModeMixin(object):
         # 勾选状态本身已经足够表达开关，保持系统默认按钮外观。
         self._btn_serious.setStyleSheet("")
 
-    # 测试可替换的大脑对话框类（None=用真实的 BrainDialog）
-    _brain_dialog_cls = None
-
     def _open_brain_dialog(self, brain, persona_locked=False):
         """打开大脑对话框；brain 为 dict 时是会话模式，None 时全局模式。
 
         persona_locked：会话模式下人设是否只读（已创建的对话锁定，
         新建对话可填写）。
         """
-        try:
-            from ..login_dialog import BrainDialog
-        except ImportError:
-            from login_dialog import BrainDialog
-        # getattr：实例属性（测试替身）与类属性均可覆盖
-        cls = getattr(self, "_brain_dialog_cls", None) or BrainDialog
-        return cls(self, session_brain=brain, persona_locked=persona_locked)
+        return BrainDialog(self, session_brain=brain,
+                           persona_locked=persona_locked)
 
     def open_brain(self):
         """打开「这个奶龙的大脑」（会话独立人设/参数；Key/服务商仍全局）。

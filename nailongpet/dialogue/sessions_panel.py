@@ -15,10 +15,7 @@ from PyQt5.QtWidgets import (
 
 import time
 
-try:
-    from . import avatar as avatar_mod
-except ImportError:  # 被当成普通脚本运行
-    import avatar as avatar_mod
+from . import avatar as avatar_mod
 
 def _fmt_time(ts):
     try:

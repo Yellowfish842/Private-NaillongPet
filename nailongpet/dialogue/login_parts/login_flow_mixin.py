@@ -7,21 +7,13 @@ PRESETS 仍归主模块（_build_login_page 构建下拉时也用），经 _main
 from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtWidgets import QLineEdit, QMessageBox
 
-try:
-    from .. import ai_config
-    from .. import icons
-except ImportError:      # 被当成普通脚本运行
-    import ai_config
-    import icons
+from .. import ai_config, icons
 
 
 def _main():
     """延迟导入主模块 login_dialog（取 PRESETS 等共享常量）。"""
-    try:
-        from .. import login_dialog as main
-    except ImportError:
-        import login_dialog as main
-    return main
+    from .. import login_dialog
+    return login_dialog
 
 
 class _ModelListWorker(QThread):
@@ -35,10 +27,7 @@ class _ModelListWorker(QThread):
         self._config = config
 
     def run(self):
-        try:
-            from ..ai_client import list_models
-        except ImportError:
-            from ai_client import list_models
+        from ..ai_parts.http import list_models
         try:
             self.sig_ok.emit(list_models(self._config))
         except Exception as e:
@@ -57,10 +46,7 @@ class _TestWorker(QThread):
         self._stop = None  # 复用 ai_client 的机制太重，简单跑一次即可
 
     def run(self):
-        try:
-            from ..ai_client import _stream
-        except ImportError:
-            from ai_client import _stream
+        from ..ai_parts.http import _stream
         import threading
         payload = {
             "config": dict(self._config),

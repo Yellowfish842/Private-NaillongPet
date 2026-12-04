@@ -20,12 +20,8 @@ from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel,
                              QPushButton, QTextBrowser, QVBoxLayout,
                              QWidget)
 
-try:
-    from .. import selection_reader
-    from ..ai_client import ChatClient
-except ImportError:                      # 顶层脚本模式（dialogue/ 直跑）
-    import selection_reader
-    from ai_client import ChatClient
+from .. import selection_reader
+from ..ai_client import ChatClient
 
 POLL_INTERVAL_S = 0.6          # 选区采样间隔（人完成一次划词 ≥1s）
 MIN_SELECTION_CHARS = 2        # 单字符/空白不视为「想求教的选区」

@@ -13,10 +13,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
 
-try:                                        # 作为包运行时
-    from ..canvas import api, token_store
-except (ImportError, ValueError):           # 直接跑 main.py 时
-    from nailongpet.canvas import api, token_store
+from ..canvas import api, token_store
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEWER_MODULE = "nailongpet.canvas.viewer"

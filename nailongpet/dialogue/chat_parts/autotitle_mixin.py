@@ -2,17 +2,10 @@
 
 from PyQt5.QtCore import QEventLoop, QTimer
 
-try:
-    from .. import ai_config
-    from ..ai_client import ChatClient
-    from .common import (_clean_title, _clean_label, _clean_desc,
-                         _new_session_dict, _sessions_save, _history_clear)
-except ImportError:
-    import ai_config
-    from ai_client import ChatClient
-    from chat_parts.common import (_clean_title, _clean_label, _clean_desc,
-                                   _new_session_dict, _sessions_save,
-                                   _history_clear)
+from .. import ai_config
+from ..ai_client import ChatClient
+from .common import (_clean_title, _clean_label, _clean_desc,
+                     _new_session_dict, _sessions_save, _history_clear)
 
 
 class AutoTitleMixin(object):
@@ -48,7 +41,7 @@ class AutoTitleMixin(object):
         QTimer.singleShot(30000, loop.quit)   # 超时兜底：纪要失败就截断
         client.start()
         if not client.isRunning():
-            # 测试替身不启动线程：等不到信号，直接放弃（退化截断）
+            # 线程启动失败：等不到信号，直接退化为纯截断。
             return None
         loop.exec_()
         if result and result[0].strip():

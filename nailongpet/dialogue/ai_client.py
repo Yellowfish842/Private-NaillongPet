@@ -18,16 +18,12 @@
 ChatClient 的 user_text 传该数组即可；history 里同样存该结构。
 """
 
-# 拆分说明（2026-11-28）：本文件保留 ChatClient 装配与 system prompt 组装，
-# 网络协议 / 搜索后端 / 工具注册表拆到 ai_parts/ 下，对外名字全部不变：
+# 本文件保留 ChatClient 装配与 system prompt 组装，
+# 网络协议 / 搜索后端 / 工具注册表在 ai_parts/ 下：
 #
 #     ai_parts/http.py        HTTP/SSE 流式协议、错误翻译、模型列表、图片 content
 #     ai_parts/websearch.py   联网搜索后端（Bing/博查/智谱/Tavily）+ 读网页
 #     ai_parts/tools.py       function calling 工具注册表 + 长文落盘 spill
-#
-# 兼容说明：requests 与全部旧名字仍从本模块导入/patch —— 子模块运行时
-# 经 _facade_attr()/_rq() 回读 facade，`mock.patch.object(ai_client,
-# "web_search")`、`ac.requests = fake` 等既有注入方式不受拆分影响。
 
 import json
 import threading
@@ -36,71 +32,18 @@ import time
 from PyQt5.QtCore import QThread, pyqtSignal
 
 
-try:
-    import requests
-except ImportError:          # 缺库时推迟到调用时报人话错误
-    requests = None
-
-try:
-    from .ai_parts.http import (
-        MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
-        RETRY_BACKOFF_SECONDS, _OPTIONAL_BODY_KEYS, ChatError, _int_cfg,
-        normalize_base, error_message, list_models, _RoundState,
-        NO_PROXY, request_with_fallback,
-        _merge_usage, _safe_temperature, _stream, _stream_round, _STOP,
-        _handle_line, build_image_content,
-    )
-    from .ai_parts.websearch import (
-        web_search, _format_results, _err_detail, _post_json,
-        _search_bocha, _search_zhipu, _search_tavily, _search_bing,
-        _bing_fetch, _keyword_query, _looks_degraded,
-        _html_to_text, _fetch_page_text,
-    )
-    from .ai_parts.tools import (
-        SPILL_DIR, SPILL_MAX_CHARS, SPILL_PAGE_CHARS, SPILL_TTL_HOURS,
-        _TOOLS, _spill_save, _tool_web_search, _tool_read_webpage,
-        _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
-        WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
-        MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
-        _renumber_results, filter_useful_sources, strip_answer_links,
-    )
-    from .ai_parts.verify import (
-        DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
-        collect_problems, is_complex_question,
-        parse_review_reply, strip_out_of_range_citations,
-        PLAN_PROMPT, parse_plan, build_plan_instruction,
-    )
-    from .ai_parts.local_tools import parse_generated_files
-except ImportError:  # 被当成普通脚本运行
-    from ai_parts.http import (
-        MAX_IMAGES_BYTES, CONNECT_TIMEOUT, READ_TIMEOUT,
-        RETRY_BACKOFF_SECONDS, _OPTIONAL_BODY_KEYS, ChatError, _int_cfg,
-        normalize_base, error_message, list_models, _RoundState,
-        NO_PROXY, request_with_fallback,
-        _merge_usage, _safe_temperature, _stream, _stream_round, _STOP,
-        _handle_line, build_image_content,
-    )
-    from ai_parts.websearch import (
-        web_search, _format_results, _err_detail, _post_json,
-        _search_bocha, _search_zhipu, _search_tavily, _search_bing,
-        _bing_fetch, _keyword_query, _looks_degraded,
-        _html_to_text, _fetch_page_text,
-    )
-    from ai_parts.tools import (
-        SPILL_DIR, SPILL_MAX_CHARS, SPILL_PAGE_CHARS, SPILL_TTL_HOURS,
-        _TOOLS, _spill_save, _tool_web_search, _tool_read_webpage,
-        _tool_read_spill, _tool_webpage_def, TOOLS, tool_definitions,
-        WEB_SEARCH_TOOLS, READ_WEBPAGE_TOOLS, _canonical_args,
-        MAX_SEARCH_ROUNDS, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources,
-        _renumber_results, filter_useful_sources, strip_answer_links,
-    )
-    from ai_parts.verify import (
-        DECOMPOSE_PROMPT, FIXED_MARKER, build_review_prompt,
-        collect_problems, is_complex_question,
-        parse_review_reply, strip_out_of_range_citations,
-        PLAN_PROMPT, parse_plan, build_plan_instruction,
-    )
-    from ai_parts.local_tools import parse_generated_files
+from .ai_parts.http import ChatError, _int_cfg, _merge_usage, _stream_round
+from .ai_parts.tools import (
+    TOOLS, tool_definitions, _canonical_args, MAX_SEARCH_ROUNDS,
+    TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources, _renumber_results,
+    filter_useful_sources,
+)
+from .ai_parts.verify import (
+    DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
+    is_complex_question, parse_review_reply, strip_out_of_range_citations,
+    PLAN_PROMPT, parse_plan, build_plan_instruction,
+)
+from .ai_parts.local_tools import parse_generated_files
 
 def _plain_text(user_text):
     """从 user content（纯文本或 vision 数组）里取出纯文本部分。"""
@@ -154,7 +97,7 @@ def _current_date_hint(config=None):
     新闻」时容易凭训练记忆瞎答，联网搜索关键词里也写错日期。把当天日期
     直接注入，既省去一次 get_current_time 工具往返，也让相对日期与搜索
     时效稳定。具体时刻、教学周仍走 get_current_time 工具。
-    测试可用 config["_today"]（datetime.date）固定日期做断言。
+    诊断时可传 config["_today"]（datetime.date）固定日期。
     """
     import datetime
     today = (config or {}).get("_today") or datetime.date.today()
@@ -427,8 +370,8 @@ class ChatClient(QThread):
                     # 不带工具重试一次。
                     # 2026-11-30 收紧：此前对所有首轮失败无条件重发，
                     # 把 5xx / 400 未知键 / HTML 错误页全都变成双发请求
-                    # （test_failure_matrix 三条请求次数/失败语义的锁定
-                    # 被击穿，用户白等双倍超时）。协议层已负责「400 点名
+                    # （请求次数与失败语义的契约被击穿，用户白等双倍超时）。
+                    # 协议层已负责「400 点名
                     # tools/reasoning_effort → 剔键重发」，这里只兜错误
                     # 措辞不同的网关；鉴权/网络/断流错误立即上报。
                     msg = str(e).lower()

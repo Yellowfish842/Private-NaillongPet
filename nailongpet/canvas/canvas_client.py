@@ -213,9 +213,6 @@ class CanvasClient:
                            "fetched_at": time.time()}
 
 
-    def me(self):
-        return self.get("/api/v1/users/self")
-
     def courses(self):
         return self.get("/api/v1/courses",
                         {"enrollment_state": "active", "state": "available"})

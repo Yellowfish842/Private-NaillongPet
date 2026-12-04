@@ -6,21 +6,13 @@ from pathlib import Path
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QTextCursor, QImage, QTextDocument
 
-try:
-    from .. import math_render
-    from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
-                                   extract_image_urls)
-    from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
-                         _history_save, _history_clear, _new_session_dict,
-                         _sessions_save)
-except ImportError:
-    import math_render
-    from markdown_render import (_esc_html, _md_html, _fit_display_width,
-                                 extract_image_urls)
-    from chat_parts.common import (HISTORY_LIMIT, THINKING_TEXT,
-                                   _flatten_for_model, _history_save,
-                                   _history_clear, _new_session_dict,
-                                   _sessions_save)
+from .. import math_render
+from ..ai_parts.imgfetch import cached_image_path
+from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
+                               extract_image_urls)
+from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
+                     _history_save, _history_clear, _new_session_dict,
+                     _sessions_save)
 
 
 class BubbleRenderMixin(object):
@@ -35,10 +27,6 @@ class BubbleRenderMixin(object):
         urls = extract_image_urls(text)
         if not urls:
             return mapping
-        try:
-            from ..ai_parts.imgfetch import cached_image_path
-        except ImportError:
-            from ai_parts.imgfetch import cached_image_path
         for u in urls:
             p = cached_image_path(u)
             if p:

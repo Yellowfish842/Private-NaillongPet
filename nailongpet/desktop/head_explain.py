@@ -21,18 +21,11 @@ from PyQt5.QtGui import QColor, QPainter, QPen, QBrush
 from PyQt5.QtWidgets import (QApplication, QLabel, QPushButton, QTextBrowser,
                              QVBoxLayout, QWidget)
 
-try:
-    from ..dialogue import selection_reader, ai_config
-    from ..dialogue.ai_client import ChatClient
-    from ..dialogue.chat_parts.explain_mixin import (
-        SelectionSampler, EXPLAIN_PROMPT, MIN_SELECTION_CHARS,
-        MAX_SELECTION_CHARS)
-except ImportError:                      # 顶层脚本模式（desktop/ 直跑）
-    import selection_reader
-    import ai_config
-    from ai_client import ChatClient
-    from explain_mixin import (SelectionSampler, EXPLAIN_PROMPT,
-                               MIN_SELECTION_CHARS, MAX_SELECTION_CHARS)
+from ..dialogue import selection_reader, ai_config
+from ..dialogue.ai_client import ChatClient
+from ..dialogue.chat_parts.explain_mixin import (
+    SelectionSampler, EXPLAIN_PROMPT, MIN_SELECTION_CHARS,
+    MAX_SELECTION_CHARS)
 
 BUTTON_SIZE = 48             # 头顶按钮宽度
 BUBBLE_W, BUBBLE_H = 360, 250

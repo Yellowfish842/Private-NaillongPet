@@ -2,10 +2,7 @@
 
 Qt 富文本支持的子集即可：表格/代码块/行内代码/标题/列表/引用/粗斜体/链接。
 识别不了的内容按纯文本转义输出，保证信息不丢。
-纯函数、零 Qt import——与 ai_client._stream 同样的可测标准。
-
-chat_window 通过 `from .markdown_render import _md_html, ...` 保持原有
-调用点与 `cw._md_html` 式测试引用不变。
+纯函数、零 Qt import。
 """
 import re
 import unicodedata

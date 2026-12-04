@@ -23,42 +23,25 @@ except ImportError:
 
 from .desktop.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
+from .NailongPet_Materials.materials.panel import MaterialsPanel
+from .NailongPet_Materials.materials.service import MaterialsService
+from .NailongPet_Timetable.timetable.integrate import TimetableIntegration
+from .NailongPet_Timetable.timetable.service import TimetableService
 
 MATERIALS_ROOT = Path(__file__).resolve().parent / "NailongPet_Materials"
 TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
 
-try:
-    from .NailongPet_Materials.materials.panel import MaterialsPanel
-    from .NailongPet_Materials.materials.service import MaterialsService
-except ImportError as exc:
-    MaterialsPanel = MaterialsService = None
-    MATERIALS_IMPORT_ERROR = str(exc)
-else:
-    MATERIALS_IMPORT_ERROR = ""
-
-try:
-    from .NailongPet_Timetable.timetable.integrate import TimetableIntegration
-    from .NailongPet_Timetable.timetable.service import TimetableService
-except ImportError as exc:
-    TimetableIntegration = TimetableService = None
-    TIMETABLE_IMPORT_ERROR = str(exc)
-else:
-    TIMETABLE_IMPORT_ERROR = ""
-
-
 class UnifiedApp:
-    def __init__(self, app, service, timetable_service=None, auto_canvas=True):
+    def __init__(self, app, service, timetable_service, auto_canvas=True):
         self.app = app
         self.service = service
         self.timetable_service = timetable_service
         self.panel = None
-        self.timetable = None
         self.pet = PetWindow()
         self.pet.sig_quit.connect(app.quit)
         # 这一层是唯一的菜单分流器，Canvas / 课表都不再覆盖 menu_handler。
         self.bridge = CanvasBridge(self.pet, auto=auto_canvas, attach_menu=False)
-        if TimetableIntegration is not None and timetable_service is not None:
-            self.timetable = TimetableIntegration(self.pet, timetable_service)
+        self.timetable = TimetableIntegration(self.pet, timetable_service)
         self.pet.menu_handler = self._on_menu
         self.pet.attach_materials_to_chat = self.attach_materials_to_chat
 
@@ -92,10 +75,6 @@ class UnifiedApp:
             return True
 
     def open_timetable(self):
-        if self.timetable is None:
-            detail = TIMETABLE_IMPORT_ERROR.strip().splitlines()[-1] if TIMETABLE_IMPORT_ERROR else "模块不可用"
-            self.pet.show_bubble("课表没加载：" + detail[:70], 6000)
-            return None
         try:
             return self.timetable.open_panel()
         except Exception as exc:
@@ -103,9 +82,6 @@ class UnifiedApp:
             return None
 
     def attach_materials_to_chat(self):
-        if self.service is None:
-            self.pet.show_bubble("资料库不可用", 3000)
-            return
         query, ok = QInputDialog.getText(self.pet, "检索资料", "输入用于检索的关键词：")
         if not ok or not query.strip():
             return
@@ -135,9 +111,6 @@ class UnifiedApp:
             self.pet.show_bubble("请先接入智能助手，再重新附加资料", 4000)
 
     def open_materials(self):
-        if self.service is None or MaterialsPanel is None:
-            self.pet.show_bubble("资料库没加载：" + (MATERIALS_IMPORT_ERROR or "模块不可用")[:70], 6000)
-            return
         if self.panel is not None:
             if sip.isdeleted(self.panel):
                 self.panel = None
@@ -167,8 +140,7 @@ class UnifiedApp:
 
     def shutdown(self):
         self.bridge.shutdown()
-        if self.timetable is not None:
-            self.timetable.shutdown()
+        self.timetable.shutdown()
         if self.panel is not None and not sip.isdeleted(self.panel):
             self.panel.wait_for_worker(3000)
 
@@ -222,26 +194,21 @@ def main(argv=None):
     from .dialogue.ui_kit import NailongTooltipStyle
     app.setStyle(NailongTooltipStyle())
 
-    service = None
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
-    if MaterialsService is not None:
-        db_path = (Path(args.db) if args.db else
-                   Path(test_dir.name) / "nailongpet.db" if test_dir else
-                   MATERIALS_ROOT / "data" / "nailongpet.db")
-        service = MaterialsService(db_path)
-        if not args.no_seed and not args.selftest:
-            service.seed_demo()
+    db_path = (Path(args.db) if args.db else
+               Path(test_dir.name) / "nailongpet.db" if test_dir else
+               MATERIALS_ROOT / "data" / "nailongpet.db")
+    service = MaterialsService(db_path)
+    if not args.no_seed and not args.selftest:
+        service.seed_demo()
 
-    timetable_service = None
-    if TimetableService is not None:
-        timetable_dir = (Path(args.timetable_data) if args.timetable_data else
-                         Path(test_dir.name) / "timetable" if test_dir else None)
-        timetable_service = TimetableService(
-            data_dir=timetable_dir, allow_demo=not args.no_timetable_demo)
+    timetable_dir = (Path(args.timetable_data) if args.timetable_data else
+                     Path(test_dir.name) / "timetable" if test_dir else None)
+    timetable_service = TimetableService(
+        data_dir=timetable_dir, allow_demo=not args.no_timetable_demo)
 
     # 本地工具注入：聊天 AI 的 search_materials / get_schedule 工具直接用
-    # 主界面这同一批 service 实例（同一份数据、同一套备份策略）。service
-    # 为 None（模块没加载）时工具会返回人话降级文案，不会崩。
+    # 主界面这同一批 service 实例（同一份数据、同一套备份策略）。
     from .dialogue.ai_parts import local_tools
     local_tools.set_services(service, timetable_service)
 

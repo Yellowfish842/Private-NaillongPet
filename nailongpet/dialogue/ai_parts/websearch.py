@@ -1,9 +1,5 @@
 """AI 客户端 · 联网搜索后端：Bing 抓取 / 博查 / 智谱 / Tavily + 读网页。
 
-拆分自 ai_client.py（2026-11-28）。requests 经 http._rq() 回读 facade；
-web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
-时，工具执行体（ai_parts.tools）同样经 facade 解析，替身照常生效。
-
 相关性过滤（2026-11-28）：所有后端的结果统一经 _relevant_items 过滤，
 实体降级时混进来的「地名百科/旅游/政府网」类不相关页面整条剔除；
 全部被剔除 = 没搜到（返回空串），不再把垃圾结果喂给模型或展示为
@@ -11,16 +7,7 @@ web_search / _fetch_page_text 被 mock.patch.object(ai_client, ...) 替换
 """
 import re
 
-from .http import ChatError, _rq, request_with_fallback
-
-
-def _facade_attr(name):
-    """运行时从 facade（ai_client 模块）取名字——保证 mock 替身生效。"""
-    try:
-        from .. import ai_client as facade
-    except ImportError:      # 被当成普通脚本运行
-        import ai_client as facade
-    return getattr(facade, name)
+from .http import ChatError, request_with_fallback, requests
 
 
 # ---------------- 联网搜索后端 ----------------
@@ -104,7 +91,7 @@ def _err_detail(resp):
 
 def _post_json(url, headers, body, timeout=(8, 15), service="搜索服务"):
     """POST JSON 并解析响应；网络/HTTP 错误统一转成人话 ChatError。"""
-    rq = _rq()
+    rq = requests
     if rq is None:
         raise ChatError("缺少 requests 库，无法联网搜索")
     try:
@@ -196,15 +183,13 @@ def _search_bing(query, max_results):
     引用来源展示（本 bug 的直接根源）。每次抓取多解析几条候选，
     经 _relevant_items 过滤后取前 max_results 条。
 
-    _bing_fetch 经 _facade_attr() 运行时解析（与 web_search/_fetch_page_text
-    同一套约定）：mock.patch.object(ai_client, "_bing_fetch", ...) 替身生效。
+    先抓取结果页，再统一过滤实体降级带来的不相关结果。
     """
-    fetch = _facade_attr("_bing_fetch")
-    items = fetch(query, max_results + _FETCH_EXTRA)
+    items = _bing_fetch(query, max_results + _FETCH_EXTRA)
     for fb in _fallback_queries(query):
         if not _looks_degraded(items, query):
             break
-        retry = fetch(fb, max_results + _FETCH_EXTRA)
+        retry = _bing_fetch(fb, max_results + _FETCH_EXTRA)
         if retry:
             items = retry
     if _looks_degraded(items, query):
@@ -381,7 +366,7 @@ def _keyword_query(query):
 
 def _bing_fetch(query, max_results):
     """单次 Bing 搜索页抓取与解析；返回 items 列表（可能为空）。"""
-    rq = _rq()
+    rq = requests
     headers = {
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -522,7 +507,7 @@ def _fetch_page_text(url, max_chars=3000):
     顺手把页面配图直链提取进 LAST_PAGE_IMAGES（原地更新），
     供 read_webpage 工具附给模型（网络图片呈现）。
     """
-    rq = _rq()
+    rq = requests
     if rq is None:
         raise ChatError("缺少 requests 库，无法读取网页")
     if not url.startswith(("http://", "https://")):

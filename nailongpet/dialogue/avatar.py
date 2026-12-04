@@ -16,6 +16,8 @@ import shutil
 from PyQt5.QtCore import QRectF, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 
+from . import ai_config
+
 _AVATARS_DIR = Path(__file__).resolve().parent / "avatars"
 
 # 内置预设头像（新用户初始头像二选一 + 点击换头像的快捷项）
@@ -36,23 +38,12 @@ _cache = {}          # size -> QImage（奶龙）
 def _user_config():
     """读全局配置（ai_config 缺失/损坏时返回空 dict，不抛异常）。"""
     try:
-        from . import ai_config
-    except ImportError:
-        try:
-            import ai_config
-        except ImportError:
-            return {}
-    try:
         return ai_config.load_config() or {}
     except Exception:
         return {}
 
 
 def _user_config_save(cfg):
-    try:
-        from . import ai_config
-    except ImportError:
-        import ai_config
     try:
         ai_config.save_config(cfg)
     except Exception:
@@ -61,10 +52,6 @@ def _user_config_save(cfg):
 
 def user_avatars_store_dir():
     """用户头像的持久化目录：config_dir/avatars/（拷贝件，防原图移动）。"""
-    try:
-        from . import ai_config
-    except ImportError:
-        import ai_config
     d = ai_config._config_dir() / "avatars"
     try:
         d.mkdir(parents=True, exist_ok=True)

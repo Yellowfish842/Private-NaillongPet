@@ -485,11 +485,7 @@ class TermDialog(QDialog):
     def _chosen_start(self) -> date | None:
         if self.no_date_check.isChecked():
             return None
-        value = self.date_edit.date()
-        try:
-            return value.toPyDate()
-        except AttributeError:      # PySide6 也提供 getDate()
-            return date(*value.getDate())
+        return self.date_edit.date().toPyDate()
 
     def _update_preview(self, *_args) -> None:
         start = self._chosen_start()

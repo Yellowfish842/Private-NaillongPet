@@ -8,10 +8,7 @@ UI 侧约定（send_mixin）：
 """
 from PyQt5.QtCore import QThread, pyqtSignal
 
-try:
-    from ..ai_parts.imgfetch import download_image
-except ImportError:          # 被当成普通脚本运行
-    from ai_parts.imgfetch import download_image
+from ..ai_parts.imgfetch import download_image
 
 
 class ImageFetchWorker(QThread):

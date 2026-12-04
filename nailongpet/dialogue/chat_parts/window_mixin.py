@@ -7,17 +7,10 @@ from PyQt5.QtGui import (QPixmap, QCursor, QDesktopServices, QTextDocument)
 from PyQt5.QtWidgets import (QLabel, QTextBrowser, QFrame, QApplication,
                              QToolTip)
 
-try:
-    from .. import ai_config, avatar as avatar_mod
-    from ..file_extract import describe_file
-    from ..markdown_render import _esc_html
-    from .common import IMAGE_EXTS, _flatten_for_model
-except ImportError:
-    import ai_config
-    import avatar as avatar_mod
-    from file_extract import describe_file
-    from markdown_render import _esc_html
-    from chat_parts.common import IMAGE_EXTS, _flatten_for_model
+from .. import ai_config, avatar as avatar_mod
+from ..file_extract import describe_file
+from ..markdown_render import _esc_html
+from .common import IMAGE_EXTS, _flatten_for_model
 
 
 class WindowChromeMixin(object):
@@ -259,10 +252,7 @@ class WindowChromeMixin(object):
         self._profile_prompted = True
         if avatar_mod.user_profile_ready():
             return
-        try:
-            from ..user_profile_dialog import ensure_user_profile
-        except ImportError:
-            from user_profile_dialog import ensure_user_profile
+        from ..user_profile_dialog import ensure_user_profile
         if ensure_user_profile(self):
             self._ensure_avatar_resource()
             self._render_history()

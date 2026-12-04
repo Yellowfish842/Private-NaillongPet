@@ -6,19 +6,13 @@ _NEGATIVE_WORDS 类属性随 _save_settings 一起搬进来。
 """
 from PyQt5.QtWidgets import QMessageBox
 
-try:
-    from .. import ai_config
-except ImportError:      # 被当成普通脚本运行
-    import ai_config
+from .. import ai_config
 
 
 def _main():
     """延迟导入主模块 login_dialog（取样式/文案常量）。"""
-    try:
-        from .. import login_dialog as main
-    except ImportError:
-        import login_dialog as main
-    return main
+    from .. import login_dialog
+    return login_dialog
 
 
 class SettingsFlowMixin(object):

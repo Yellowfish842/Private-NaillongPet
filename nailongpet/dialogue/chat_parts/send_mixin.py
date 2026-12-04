@@ -2,24 +2,16 @@
 
 from PyQt5.QtCore import QTimer
 
-try:
-    from .. import ai_config
-    from ..ai_client import (ChatClient, build_image_content, ChatError,
-                             strip_answer_links)
-    from ..compaction import build_model_history
-    from ..file_extract import extract_text
-    from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
-                         _sessions_save, _usage_to_tokens,
-                         _generated_files_meta)
-except ImportError:
-    import ai_config
-    from ai_client import (ChatClient, build_image_content, ChatError,
-                           strip_answer_links)
-    from compaction import build_model_history
-    from file_extract import extract_text
-    from chat_parts.common import (THINKING_TEXT, _flatten_for_model,
-                                   _history_save, _sessions_save,
-                                   _usage_to_tokens, _generated_files_meta)
+from .. import ai_config
+from ..ai_client import ChatClient
+from ..ai_parts.http import ChatError, build_image_content
+from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
+from ..ai_parts.tools import strip_answer_links
+from ..compaction import build_model_history
+from ..file_extract import extract_text
+from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
+                     _sessions_save, _usage_to_tokens, _generated_files_meta)
+from .img_worker import ImageFetchWorker
 
 
 # 「继续」被中止回答时发给模型的续写指令（作为最后一条 user 消息）：
@@ -59,7 +51,7 @@ def _annotate_step(msg):
 
 
 # 内置步骤行（不经工具注册表，由 UI 侧在流切换时自加），同样带注释。
-# 「思考中/组织回答/自检修正」原词保留在行内——测试与历史数据按关键词匹配。
+# 「思考中/组织回答/自检修正」原词保留在行内——历史数据按关键词匹配。
 STEP_THINKING = "💭 思考中 — 模型正在梳理思路、规划回答内容"
 STEP_ORGANIZE = "📝 组织回答 — 把思考与查到的资料整理成回答，逐字输出"
 STEP_SELF_CHECK = "✅ 自检修正 — 复核回答内容，发现问题就用修正稿替换"
@@ -228,28 +220,19 @@ class SendStreamMixin(object):
         self._client.sig_status.connect(
             lambda msg: self._on_client_status(msg)
             if generation == self._stream_generation else None)
-        # 自检修正（Agent 化改造）：模型复核后用修正稿替换草稿——
-        # 先重置累计区，随后的 sig_delta 携带替换后的完整回答。
-        # 测试替身可能没有该信号，用 getattr 兜底。
-        sig_replace = getattr(self._client, "sig_replace", None)
-        if sig_replace is not None:
-            sig_replace.connect(
-                lambda: self._on_replace()
-                if generation == self._stream_generation else None)
+        # 自检修正：先重置累计区，随后的 sig_delta 携带完整回答。
+        self._client.sig_replace.connect(
+            lambda: self._on_replace()
+            if generation == self._stream_generation else None)
         # 截断重试回滚：被丢弃的截断工具轮带过半截正文时，客户端把
         # 累计正文裁剪后发 sig_reset，UI 重置气泡，避免重试轮重复输出。
-        sig_reset = getattr(self._client, "sig_reset", None)
-        if sig_reset is not None:
-            sig_reset.connect(
-                lambda text: self._on_reset(text)
-                if generation == self._stream_generation else None)
+        self._client.sig_reset.connect(
+            lambda text: self._on_reset(text)
+            if generation == self._stream_generation else None)
         # 思考模型（DeepSeek R1 等）的 reasoning 流：灰色小字实时展示。
-        # 测试替身可能没有该信号，用 getattr 兜底。
-        sig_reasoning = getattr(self._client, "sig_reasoning", None)
-        if sig_reasoning is not None:
-            sig_reasoning.connect(
-                lambda piece: self._on_reasoning(piece)
-                if generation == self._stream_generation else None)
+        self._client.sig_reasoning.connect(
+            lambda piece: self._on_reasoning(piece)
+            if generation == self._stream_generation else None)
         self._btn_send.setText("■ 停止")
         try:
             self._btn_send.clicked.disconnect()
@@ -551,14 +534,6 @@ class SendStreamMixin(object):
         已缓存的在 _bubble_html 里已直接渲染成 <img>；未缓存的显示
         「查看原图」占位链接，每张下载成功合批重画气泡替换为真图。
         """
-        try:
-            from ..ai_parts.imgfetch import (cached_image_path,
-                                             extract_image_urls)
-            from .img_worker import ImageFetchWorker
-        except ImportError:
-            from ai_parts.imgfetch import (cached_image_path,
-                                           extract_image_urls)
-            from img_worker import ImageFetchWorker
         urls = [u for u in extract_image_urls(text)
                 if not cached_image_path(u)]
         if not urls:

@@ -27,14 +27,8 @@ from PyQt5.QtWidgets import (
     QStackedWidget, QCheckBox, QScrollArea,
 )
 
-try:
-    from . import ai_config
-    from .ui_kit import apply_chat_style
-    from . import icons
-except ImportError:  # 被当成普通脚本运行
-    import ai_config
-    from ui_kit import apply_chat_style
-    import icons
+from . import ai_config, icons
+from .ui_kit import apply_chat_style
 
 
 PRESETS = [
@@ -48,12 +42,8 @@ PRESETS = [
 
 
 
-try:
-    from .login_parts.login_flow_mixin import LoginFlowMixin
-    from .login_parts.settings_flow_mixin import SettingsFlowMixin
-except ImportError:  # 被当成普通脚本运行
-    from login_parts.login_flow_mixin import LoginFlowMixin
-    from login_parts.settings_flow_mixin import SettingsFlowMixin
+from .login_parts.login_flow_mixin import LoginFlowMixin
+from .login_parts.settings_flow_mixin import SettingsFlowMixin
 
 
 

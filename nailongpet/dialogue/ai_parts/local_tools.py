@@ -49,12 +49,6 @@ def set_services(materials, timetable):
     _injected["timetable"] = timetable
 
 
-def reset_services():
-    """恢复懒加载模式（测试 / 独立脚本用）。"""
-    _injected["materials"] = _UNSET
-    _injected["timetable"] = _UNSET
-
-
 def get_materials_service():
     """资料库服务；拿不到返回 None（调用方给降级文案）。"""
     if _injected["materials"] is _UNSET:

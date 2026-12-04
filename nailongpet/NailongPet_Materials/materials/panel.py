@@ -1,44 +1,19 @@
 """Materials library panel used by the unified desktop app."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-try:
-    from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
-    from PyQt5.QtGui import QFont
-    from PyQt5.QtWidgets import (
-        QAbstractItemView,
-        QApplication,
-        QComboBox,
-        QDialog,
-        QDialogButtonBox,
-        QFileDialog,
-        QFrame,
-        QHBoxLayout,
-        QHeaderView,
-        QLabel,
-        QLineEdit,
-        QMessageBox,
-        QPushButton,
-        QTableWidget,
-        QTableWidgetItem,
-        QVBoxLayout,
-        QWidget,
-    )
-except ImportError as exc:  # pragma: no cover - depends on the user's env
-    raise SystemExit(
-        "需要 PyQt5：pip install PyQt5==5.15.11\n"
-        "（契约写的是 5.15.14，但当前 Python 3.12 的 PyPI 可用版本是 5.15.11）"
-    ) from exc
+from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QFont
+from PyQt5.QtWidgets import (
+    QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
+)
 
-try:
-    from .extract import DIALOG_FILTER
-    from .service import MaterialsService
-except ImportError:  # allows: python materials/panel.py
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from materials.extract import DIALOG_FILTER
-    from materials.service import MaterialsService
+from .extract import DIALOG_FILTER
+from .service import MaterialsService
 
 
 STATUS_TEXT = {

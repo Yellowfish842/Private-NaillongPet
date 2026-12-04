@@ -1,22 +1,14 @@
-"""AI 客户端 · 网络底层：HTTP/SSE 流式协议、错误翻译、模型列表、图片 content。
-
-拆分自 ai_client.py（2026-11-28）。本模块不直接 import requests——
-一律经 _rq() 运行时回读 facade（ai_client 模块），保持
-`mock.patch.object(ai_client, "requests", ...)` 的注入/降级面不变。
-"""
+"""AI 客户端 · 网络底层：HTTP/SSE 流式协议、错误翻译、模型列表、图片 content。"""
 import base64
 import json
 import time
 from pathlib import Path
 
 
-def _rq():
-    """requests 统一经 facade 读取（见模块 docstring）。"""
-    try:
-        from .. import ai_client as facade
-    except ImportError:      # 被当成普通脚本运行
-        import ai_client as facade
-    return facade.requests
+try:
+    import requests
+except ImportError:
+    requests = None
 
 
 MAX_IMAGES_BYTES = 20 * 1048576   # 单次请求图片总大小上限 20MB
@@ -116,7 +108,7 @@ def list_models(cfg):
 
     返回排序去重后的模型 id 字符串列表；失败抛 ChatError（人话信息）。
     """
-    rq = _rq()
+    rq = requests
     if rq is None:
         raise ChatError("缺少 requests 库，无法获取模型列表")
     base = normalize_base(cfg.get("api_base")).rsplit(
@@ -392,7 +384,7 @@ def _stream_round(payload, stop_event):
     方案重试一次；4xx（鉴权/额度/参数）与已开始流式后的中断不重试，
     直接抛 ChatError 交给上层。
     """
-    rq = _rq()
+    rq = requests
     if rq is None:
         raise ChatError("缺少 requests 库，请先安装：pip install requests")
     cfg = payload["config"]

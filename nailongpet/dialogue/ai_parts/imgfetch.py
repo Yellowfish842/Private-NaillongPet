@@ -1,8 +1,5 @@
 """网络图片抓取：把回复里引用的图片直链下载到本地缓存，返回本地路径。
 
-纯函数、不 import Qt——requests 经 facade(ai_client) 运行时回读，
-mock.patch.object(ai_client, "requests", fake) 的注入面照常生效。
-
 聊天管线（2026-11-29 新增）：
     模型在回答里写 ![描述](https://.../x.png)（图片直链）→
     渲染层把已缓存的直接渲染成 <img>，未缓存的显示占位链接；
@@ -15,15 +12,9 @@ import hashlib
 import re
 from pathlib import Path
 
-try:
-    from .. import ai_config
-except ImportError:          # 被当成普通脚本运行
-    import ai_config
-
-try:
-    from ..markdown_render import extract_image_urls
-except ImportError:
-    from markdown_render import extract_image_urls
+from .. import ai_config
+from ..markdown_render import extract_image_urls
+from .http import requests
 
 __all__ = [
     "MAX_IMAGE_BYTES", "MAX_IMAGES_PER_REPLY", "image_cache_dir",
@@ -41,15 +32,6 @@ _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
 # Content-Type → 扩展名（嗅探的兜底位；魔数优先）
 _CT_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg",
            "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
-
-
-def _rq():
-    """requests 统一经 facade 读取（与 ai_parts/http.py 同约定）。"""
-    try:
-        from .. import ai_client as facade
-    except ImportError:
-        import ai_client as facade
-    return getattr(facade, "requests", None)
 
 
 def image_cache_dir():
@@ -118,7 +100,7 @@ def download_image(url, dest_dir=None, timeout=DOWNLOAD_TIMEOUT,
     校验：只收 http(s)；流式读取防超大文件；魔数/类型/后缀三路嗅探
     都认不出图片格式就不落盘——避免把 HTML 错误页存成 .png。
     """
-    rq = _rq()
+    rq = requests
     if rq is None or not url or not str(url).startswith(("http://", "https://")):
         return None
     url = str(url)

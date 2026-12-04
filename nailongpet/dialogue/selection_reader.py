@@ -168,7 +168,7 @@ def _enable_ax_manual(libs, app_elem):
 
 
 def _read_frontmost_selected():
-    """真正干活的一段（测试里整只替换）。失败一律返回 None。"""
+    """真正干活的一段。失败一律返回 None。"""
     from ctypes import c_void_p
     libs = _STATE["libs"]
     ax = libs["ax"]

@@ -7,7 +7,7 @@ logs/nailongpet.log（自动轮转，2MB × 3 份）：
 1. 主线程未捕获异常（sys.excepthook）
 2. 子线程未捕获异常（threading.excepthook）
 3. Qt 槽函数里抛出的异常（接管 sys.excepthook 后，PyQt5 会转交
-   给它而不是直接 abort；PySide6 打印到 stderr 的栈也会被镜像抓到）
+   给它而不是直接 abort）
 4. Qt 层的 warning/critical（qInstallMessageHandler，例如
    "QPixmap: It is not safe to use pixmaps outside the GUI thread"）
 5. 所有写到 stderr 的内容（PyQt 打印的 QThread 崩溃栈等）
@@ -17,15 +17,6 @@ logs/nailongpet.log（自动轮转，2MB × 3 份）：
     from nailongpet import petlog
     petlog.setup_logging()
 
-后台线程/槽函数想单独加保险，用装饰器（异常照常抛出，只是先落日志）：
-
-    from nailongpet.petlog import log_errors
-
-    class FetchThread(QThread):
-        @log_errors("Canvas 拉取")
-        def run(self):
-            ...
-
 出 bug 时一条命令生成可粘贴的报告：
 
     python -m nailongpet.petlog          # 环境信息 + 最近 120 行
@@ -33,12 +24,11 @@ logs/nailongpet.log（自动轮转，2MB × 3 份）：
     python -m nailongpet.petlog --path   # 只看日志文件在哪
     python -m nailongpet.petlog --clear  # 当前日志挪到带时间戳的备份，重新记
 
-纯标准库实现，不依赖 Qt；Qt 桥接在 PyQt5/PySide6 任一可用时自动生效。
+纯标准库实现；安装 PyQt5 时自动接入 Qt 消息桥。
 日志目录默认在仓库根的 logs/，可用环境变量 NAILONGPET_LOG_DIR 覆盖。
 """
 from __future__ import annotations
 
-import functools
 import logging
 import logging.handlers
 import os
@@ -51,7 +41,7 @@ from pathlib import Path
 
 __all__ = [
     "setup_logging", "reset", "log_path", "log_dir", "bug_report",
-    "clear", "log_errors", "get_logger",
+    "clear", "get_logger",
 ]
 
 # 仓库根 = nailongpet/ 的上一级。日志放在这里而不是 Application Support，
@@ -155,7 +145,7 @@ def _thread_excepthook(args):
 
 
 def _qt_enum(module, name):
-    """兼容 PyQt5 / PySide6 两种枚举暴露方式。"""
+    """兼容不同 PyQt5 版本对 QtMsgType 枚举的暴露方式。"""
     enum_cls = getattr(module, "QtMsgType", None)
     if enum_cls is not None and hasattr(enum_cls, name):
         return getattr(enum_cls, name)
@@ -174,28 +164,25 @@ def _qt_message_handler(msg_type, context, message, mapping):
 
 
 def _install_qt_bridge() -> bool:
-    """把 Qt 自己的日志系统（qInstallMessageHandler）接进 logging。
-    PyQt5 / PySide6 装了哪个用哪个，都没有就跳过。"""
-    for module_name in ("PyQt5.QtCore", "PySide6.QtCore"):
-        try:
-            module = __import__(module_name, fromlist=["qInstallMessageHandler"])
-            mapping = {
-                _qt_enum(module, "QtDebugMsg"): logging.DEBUG,
-                _qt_enum(module, "QtInfoMsg"): logging.INFO,
-                _qt_enum(module, "QtWarningMsg"): logging.WARNING,
-                _qt_enum(module, "QtCriticalMsg"): logging.ERROR,
-                _qt_enum(module, "QtFatalMsg"): logging.CRITICAL,
-            }
+    """把 PyQt5 的日志系统（qInstallMessageHandler）接进 logging。"""
+    try:
+        module = __import__("PyQt5.QtCore", fromlist=["qInstallMessageHandler"])
+        mapping = {
+            _qt_enum(module, "QtDebugMsg"): logging.DEBUG,
+            _qt_enum(module, "QtInfoMsg"): logging.INFO,
+            _qt_enum(module, "QtWarningMsg"): logging.WARNING,
+            _qt_enum(module, "QtCriticalMsg"): logging.ERROR,
+            _qt_enum(module, "QtFatalMsg"): logging.CRITICAL,
+        }
 
-            def handler(msg_type, context, message, _mapping=mapping):
-                _qt_message_handler(msg_type, context, message, _mapping)
+        def handler(msg_type, context, message, _mapping=mapping):
+            _qt_message_handler(msg_type, context, message, _mapping)
 
-            module.qInstallMessageHandler(handler)
-            _STATE["qt_module"] = module
-            return True
-        except Exception:
-            continue
-    return False
+        module.qInstallMessageHandler(handler)
+        _STATE["qt_module"] = module
+        return True
+    except Exception:
+        return False
 
 
 def _banner():
@@ -306,30 +293,6 @@ def reset():
     _STATE["configured"] = False
 
 
-def log_errors(what=None):
-    """装饰器：槽函数 / QThread.run 的保险丝。
-
-    异常先落一条带完整栈的 ERROR 日志，然后照常抛出——行为不变，
-    只是现场不再丢失。支持 @log_errors 和 @log_errors("Canvas 拉取")。
-    """
-    def deco(func):
-        label = what or getattr(func, "__qualname__", func.__name__)
-
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            try:
-                return func(*args, **kwargs)
-            except Exception:
-                get_logger().error("后台任务/槽函数崩溃：%s", label, exc_info=True)
-                raise
-        return wrapper
-
-    if callable(what) and not isinstance(what, str):
-        func, what = what, None
-        return deco(func)
-    return deco
-
-
 def get_logger(name=None) -> logging.Logger:
     """拿一个挂在 nailongpet 体系下的 logger，日志统一进 logs/nailongpet.log。"""
     return logging.getLogger(name or _LOGGER_NAME)
@@ -344,7 +307,7 @@ def bug_report(lines: int = 120) -> str:
     parts.append("Python: %s (%s)" % (platform.python_version(), sys.executable))
     try:
         from importlib.metadata import version
-        for dist in ("PyQt5", "PyQtWebEngine", "PySide6"):
+        for dist in ("PyQt5", "PyQtWebEngine"):
             try:
                 parts.append("%s: %s" % (dist, version(dist)))
             except Exception:

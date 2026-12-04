@@ -1,26 +1,16 @@
 """chat_window 的模块级公共层：常量、历史/会话文件存取、token 估算。
 
-纯函数、不依赖 Qt；mixin 与装配层统一从这里导入，对外名字与
-拆分前的 chat_window 顶层完全一致（测试直接 import 这些名字）。
+纯函数、不依赖 Qt；mixin 与装配层统一从这里导入。
 """
 
 import json
 from pathlib import Path
 
-try:  # 包内运行（正常路径）
-    from .. import ai_config
-    from ..file_extract import describe_file, SUPPORTED_EXTS
-except ImportError:  # dialogue 目录直接在 sys.path 上时（脚本/兜底）
-    import ai_config
-    from file_extract import describe_file, SUPPORTED_EXTS
-
-try:
-    from ..markdown_render import _fit_display_width
-except ImportError:
-    from markdown_render import _fit_display_width
+from .. import ai_config
+from ..file_extract import describe_file, SUPPORTED_EXTS
+from ..markdown_render import _fit_display_width
 
 
-APP_NAME = ai_config.APP_NAME
 HISTORY_LIMIT = 200            # 界面最多保留的消息条数
 THINKING_TEXT = "生成中…"       # 回答上部显示的进行状态（完成后替换为用时）
 MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限

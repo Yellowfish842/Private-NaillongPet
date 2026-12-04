@@ -18,17 +18,9 @@ from PyQt5.QtCore import Qt, QTimer, QPoint, QRect, QRectF, pyqtSignal
 from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient, QPixmap
 from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
-try:
-    from .bubble import BubbleWindow
-    from .head_explain import HeadExplainService
-    from ..dialogue import ai_config
-except ImportError:  # 被当成普通脚本/单独拷出来运行时
-    from bubble import BubbleWindow
-    from head_explain import HeadExplainService
-    try:
-        from nailongpet.dialogue import ai_config
-    except ImportError:
-        from dialogue import ai_config
+from .bubble import BubbleWindow
+from .head_explain import HeadExplainService
+from ..dialogue import ai_config
 
 PET_SIZE = 180          # 窗口边长（像素，逻辑像素）
 FPS = 30                # 自绘动画帧率

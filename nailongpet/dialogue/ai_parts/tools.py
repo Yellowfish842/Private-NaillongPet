@@ -1,9 +1,4 @@
-"""AI 客户端 · 工具注册表：function calling 定义/执行体/来源收集 + 长文落盘。
-
-拆分自 ai_client.py（2026-11-28）。web_search / _fetch_page_text 的调用
-点经 _facade_attr() 运行时解析 facade（ai_client 模块）——这两个名字的
-patch 面挂在 facade 命名空间上，运行时解析保证替身生效。
-"""
+"""AI 客户端 · 工具注册表：function calling 定义/执行体/来源收集 + 长文落盘。"""
 import hashlib
 import json
 import re
@@ -12,16 +7,8 @@ import time
 from pathlib import Path
 
 from .http import ChatError
-from .websearch import LAST_PAGE_IMAGES   # _fetch_page_text 顺手提取的配图直链
-
-
-def _facade_attr(name):
-    """运行时从 facade 取名字（见模块 docstring）。"""
-    try:
-        from .. import ai_client as facade
-    except ImportError:      # 被当成普通脚本运行
-        import ai_client as facade
-    return getattr(facade, name)
+from .websearch import (LAST_PAGE_IMAGES, _fetch_page_text,
+                        web_search)
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +56,7 @@ def _tool_web_search(args, config):
     if not query:
         return None
     try:
-        result = _facade_attr("web_search")(query, config)
+        result = web_search(query, config)
     except (ChatError, Exception) as e:
         return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e)
     if not result:
@@ -95,7 +82,7 @@ def _tool_read_webpage(args, config):
         return None
     LAST_PAGE_IMAGES[:] = []           # 先清空，防上次抓页残留混入
     try:
-        text = _facade_attr("_fetch_page_text")(url, max_chars=None)
+        text = _fetch_page_text(url, max_chars=None)
     except (ChatError, Exception) as e:
         LAST_PAGE_IMAGES[:] = []
         return ("网页读取失败（%s）。可以依据搜索摘要回答，"
@@ -272,18 +259,11 @@ def tool_definitions(include_web=True):
 # 本地工具集（2026-11-28，四个梯队）：资料库检索 / 课表 / 时间 / 天气 /
 # 计算器 / Python 沙箱 / 词典 / 百科 / 长期记忆。定义与执行体在
 # local_tools.py，这里合并进注册表——payload 组装与分发逻辑不变，
-# test_tool_registry 的「定义与执行体一一对应」自检自动覆盖新工具。
+# TOOLS 注册表统一维护定义与执行体，新增工具只改一处。
 # ---------------------------------------------------------------------------
-try:
-    from .local_tools import LOCAL_TOOLS
-except ImportError:          # 被当成普通脚本运行
-    from ai_parts.local_tools import LOCAL_TOOLS
+from .local_tools import LOCAL_TOOLS
 TOOLS.update(LOCAL_TOOLS)
 
-
-# 兼容别名：外部/老测试仍按这两个名字引用（web_search 在前，顺序即旧约定）
-WEB_SEARCH_TOOLS = [TOOLS["web_search"]["definition"]]
-READ_WEBPAGE_TOOLS = [TOOLS["read_webpage"]["definition"]]
 
 def _canonical_args(raw):
     """工具参数规范化成可比较的键：JSON 解析后 sort_keys 重排再序列化。

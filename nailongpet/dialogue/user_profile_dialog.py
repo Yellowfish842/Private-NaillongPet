@@ -23,12 +23,8 @@ from PyQt5.QtWidgets import (
     QFrame,
 )
 
-try:
-    from . import avatar as avatar_mod
-    from .ui_kit import apply_chat_style
-except ImportError:  # 被当成普通脚本运行
-    import avatar as avatar_mod
-    from ui_kit import apply_chat_style
+from . import avatar as avatar_mod
+from .ui_kit import apply_chat_style
 
 class _AvatarCard(QFrame):
     """一张可选头像卡：照片 + 名字，点选时用系统边框提示。"""
@@ -212,9 +208,6 @@ def _icon_from_theme(name):
     """icons 模块的懒加载包装（避免循环依赖时的兜底）。"""
     try:
         from . import icons
-        return icons.icon(name, "#c8860d", 14)
-    except ImportError:
-        import icons
         return icons.icon(name, "#c8860d", 14)
     except Exception:
         from PyQt5.QtGui import QIcon

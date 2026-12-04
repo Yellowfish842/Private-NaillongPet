@@ -335,7 +335,7 @@ def _plain_load():
 # 每引入一次配置结构变更：SCHEMA_VERSION += 1，写一个 _mig_vN，
 # 往 _MIGRATIONS 表加一行 (N, _mig_vN)。迁移各自独立、幂等、可测；
 # 配置里只存一个整数版本号 _schema_version（老哨兵键继续保留写入，
-# 兼容旧代码路径与既有测试）。
+# 兼容旧客户端与诊断数据）。
 
 SCHEMA_VERSION = 7   # 当前配置结构版本
 
@@ -356,7 +356,7 @@ def _mig_v3(data):
 def _mig_v4(data):
     """v3→v4：重启保留聊天记录改为默认开启（之后用户可自行关闭）。"""
     data["remember"] = True
-    data["remember_migrated_v4"] = True    # 老哨兵键保留（兼容测试/诊断）
+    data["remember_migrated_v4"] = True    # 老哨兵键保留（兼容诊断）
 
 
 def _mig_v5(data):
@@ -478,7 +478,7 @@ def load_config():
             for k in DEFAULT_CONFIG:
                 if k in data:
                     cfg[k] = data[k]
-            # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（测试/UI 诊断用）
+            # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（诊断用）
             for k in ("remember_migrated_v4", "migrated_v5", "migrated_v6",
                       "migrated_v7", "_schema_version"):
                 if k in data:

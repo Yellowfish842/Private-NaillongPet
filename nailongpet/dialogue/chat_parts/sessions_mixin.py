@@ -5,17 +5,11 @@ from pathlib import Path
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
 
-try:
-    from .. import ai_config
-    from .common import (_flatten_for_model, _history_clear, _history_save,
-                         _new_session_dict, _plain_messages, _sessions_load,
-                         _sessions_save)
-except ImportError:
-    import ai_config
-    from chat_parts.common import (_flatten_for_model, _history_clear,
-                                   _history_save, _new_session_dict,
-                                   _plain_messages, _sessions_load,
-                                   _sessions_save)
+from .. import ai_config
+from ..sessions_panel import SessionsSidebar
+from .common import (_flatten_for_model, _history_clear, _history_save,
+                     _new_session_dict, _plain_messages, _sessions_load,
+                     _sessions_save)
 
 
 class SessionsMixin(object):
@@ -331,10 +325,6 @@ class SessionsMixin(object):
 
     def _sidebar_resized(self):
         """侧栏展开/收起时同步窗口宽度（保证右侧工具行不被挤压）。"""
-        try:
-            from ..sessions_panel import SessionsSidebar
-        except ImportError:
-            from sessions_panel import SessionsSidebar
         expanded = self._sidebar.is_expanded()
         self._sidebar.setFixedWidth(
             SessionsSidebar.WIDTH_EXPANDED if expanded
