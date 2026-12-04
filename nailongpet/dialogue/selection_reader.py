@@ -242,15 +242,20 @@ def _pasteboard():
         return None
 
 
-def clipboard_new_text():
-    """剪贴板相对上次轮询有新文本时返回它（每轮变化只交一次）。"""
+def clipboard_new_text(state=None):
+    """剪贴板相对上次轮询有新文本时返回它（每轮变化只交一次）。
+
+    state 传入自己的 dict（如 {"count": None}）可给每个采样器一份
+    独立差分进度——两个采样器共享全局进度时，先轮询的会把变化吃掉。
+    """
+    st = _PB_STATE if state is None else state
     try:
         pb = _pasteboard()
         if pb is None:
             return None
         count = int(pb.changeCount())
-        prev = _PB_STATE["count"]
-        _PB_STATE["count"] = count
+        prev = st["count"]
+        st["count"] = count
         if prev == count:
             return None
         raw = pb.stringForType_("public.utf8-plain-text")

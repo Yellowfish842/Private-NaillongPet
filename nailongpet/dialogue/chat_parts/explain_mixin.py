@@ -56,10 +56,14 @@ class SelectionSampler(QObject):
 
     sig_selection = pyqtSignal(str)     # 非空且与上次不同才发
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, clipboard_state=None):
         super().__init__(parent)
         self._stop = threading.Event()
         self._last = ""
+        # 多个采样器并存（聊天窗 + 头顶按钮）时必须各给一份剪贴板
+        # tracker：changeCount 差分「谁先看谁吃掉」，共享会让一边
+        # 永远接不到 ⌘C。None = 用 selection_reader 全局那份。
+        self._cb_state = clipboard_state
         self._thread = threading.Thread(target=self._loop, daemon=True,
                                         name="nailong-selection-sampler")
         self._thread.start()
@@ -100,7 +104,8 @@ class SelectionSampler(QObject):
         except Exception:
             text = ""
         if not text.strip():
-            text = selection_reader.clipboard_new_text() or ""
+            text = selection_reader.clipboard_new_text(
+                self._cb_state) or ""
         text = text.strip()
         if text and text != self._last:
             self._last = text

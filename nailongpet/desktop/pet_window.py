@@ -20,9 +20,11 @@ from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 try:
     from .bubble import BubbleWindow
+    from .head_explain import HeadExplainService
     from ..dialogue import ai_config
 except ImportError:  # 被当成普通脚本/单独拷出来运行时
     from bubble import BubbleWindow
+    from head_explain import HeadExplainService
     try:
         from nailongpet.dialogue import ai_config
     except ImportError:
@@ -87,6 +89,8 @@ class PetWindow(QWidget):
         self.bubble.line_clicked.connect(self.sig_bubble_link)
         self.menu_handler = None
         self._chat_window = None    # 懒加载的聊天窗口
+        # 头顶悬浮「讲解按钮」：有选区→头顶透明气泡讲解；无选区→摸头
+        self.head_explain = HeadExplainService(self)
 
         # 帧循环：QTimer 定时刷新重绘，这就是"动画"
         self._timer = QTimer(self)
@@ -191,8 +195,14 @@ class PetWindow(QWidget):
         self.sig_quit.emit()
         if self._chat_window is not None:
             self._chat_window.close()
+        self.head_explain.shutdown()
         self.bubble.close()
         self.close()
+
+    def closeEvent(self, e):
+        # 兜底：不走 quit_app 的直接 close() 也把采样线程收干净
+        self.head_explain.shutdown()
+        return super().closeEvent(e)
 
     def _screen_bounds(self):
         """返回当前宠物所在屏幕的可用边界。"""
