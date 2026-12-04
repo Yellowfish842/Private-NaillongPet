@@ -280,54 +280,15 @@ class SendStreamMixin(object):
         完整回复落历史。半截为空（一个字都没出）时退化为对原提问的
         重新请求。
         """
-        busy = self._stream_start is not None or (
-            self._client is not None and self._client.isRunning())
-        if busy:
-            self._set_status("奶龙还在回复中，稍后再试")
+        target = self._prepare_reply_action(
+            mid, "继续", require_terminated=True)
+        if target is None:
             return
-        mapping = self._reply_history_indices.get(mid)
-        if not mapping:
-            return
-        a_idx = mapping.get("assistant")
-        if not isinstance(a_idx, int) or not (0 <= a_idx < len(self._history)):
-            return
-        entry = self._history[a_idx]
-        if not entry.get("terminated"):
-            return
-        view_idx = next(
-            (i for i, m in enumerate(self._history_view_messages)
-             if m.get("id") == mid), None)
-        if view_idx is None:
-            return
-        last = self._history[a_idx - 1] if a_idx > 0 else None
-        if not isinstance(last, dict) or last.get("role") != "user":
-            self._set_status("找不到这条回复对应的提问，无法继续")
-            return
-        if not ai_config.is_logged_in(self._cfg):
-            self.open_brain()
-            return
-        if not self._cleanup_client():
-            self._set_status("上一条请求仍在停止，请稍后再试")
-            return
+        a_idx, view_idx, content, entry = target
         partial = entry.get("content")
         if not isinstance(partial, str):
             partial = ""
-        # 原提问内容（半截为空时作为普通请求重发）
-        content = last.get("content")
-        if isinstance(content, list):
-            content = _flatten_for_model(last).get("content", content)
-        # 撤掉终止条目（历史 + 视图）再重开流式
-        del self._history[a_idx]
-        del self._history_view_messages[view_idx]
-        self._sync_reply_history_indices()
-        self._render_native_history()
-        if self._cfg.get("remember", True):
-            try:
-                _history_save(self._history)
-            except OSError as exc:
-                self._set_status("保存聊天记录失败：%s" % exc)
-        self._drop_session_memo()    # 撤条目使 covers 错位（#27）
-        self._session_sync()
+        self._discard_reply_view(a_idx, view_idx)
         if partial.strip():
             self._launch_request(
                 CONTINUE_PROMPT,
@@ -589,33 +550,55 @@ class SendStreamMixin(object):
         失败回复（红色气泡）删除后保留原提问，直接对现有历史再发起
         一轮请求——不重复追加提问气泡。
         """
+        target = self._prepare_reply_action(
+            mid, "重试", require_error=True)
+        if target is None:
+            return
+        a_idx, view_idx, content, _entry = target
+        self._discard_reply_view(a_idx, view_idx)
+        self._launch_request(content)
+
+    def _prepare_reply_action(self, mid, action, require_terminated=False,
+                              require_error=False):
+        """校验「继续/重试」目标，返回 (历史下标, 视图下标, 原提问, 条目)。"""
         busy = self._stream_start is not None or (
             self._client is not None and self._client.isRunning())
         if busy:
             self._set_status("奶龙还在回复中，稍后再试")
-            return
+            return None
         mapping = self._reply_history_indices.get(mid)
         if not mapping:
-            return
+            return None
         a_idx = mapping.get("assistant")
         if not isinstance(a_idx, int) or not (0 <= a_idx < len(self._history)):
-            return
+            return None
+        entry = self._history[a_idx]
+        if require_terminated and not entry.get("terminated"):
+            return None
         view_idx = next(
             (i for i, m in enumerate(self._history_view_messages)
              if m.get("id") == mid), None)
-        if view_idx is None or not self._history_view_messages[view_idx].get("error"):
-            return
+        if view_idx is None:
+            return None
+        if require_error and not self._history_view_messages[view_idx].get("error"):
+            return None
         last = self._history[a_idx - 1] if a_idx > 0 else None
         if not isinstance(last, dict) or last.get("role") != "user":
-            self._set_status("找不到这条回复对应的提问，无法重试")
-            return
+            self._set_status("找不到这条回复对应的提问，无法%s" % action)
+            return None
         if not ai_config.is_logged_in(self._cfg):
             self.open_brain()
-            return
+            return None
         if not self._cleanup_client():
             self._set_status("上一条请求仍在停止，请稍后再试")
-            return
-        # 撤掉失败回复（历史 + 视图），原提问保留在历史末尾
+            return None
+        content = last.get("content")
+        if isinstance(content, list):
+            content = _flatten_for_model(last).get("content", content)
+        return a_idx, view_idx, content, entry
+
+    def _discard_reply_view(self, a_idx, view_idx):
+        """删除指定回复的模型历史与视图条目，并同步落盘/会话。"""
         del self._history[a_idx]
         del self._history_view_messages[view_idx]
         self._sync_reply_history_indices()
@@ -625,13 +608,8 @@ class SendStreamMixin(object):
                 _history_save(self._history)
             except OSError as exc:
                 self._set_status("保存聊天记录失败：%s" % exc)
-        self._drop_session_memo()    # 撤条目使 covers 错位（#27）
+        self._drop_session_memo()
         self._session_sync()
-        # 直接重发原提问的 content（纯文本或 vision 数组均可）
-        content = last.get("content")
-        if isinstance(content, list):
-            content = _flatten_for_model(last).get("content", content)
-        self._launch_request(content)
 
     def _cleanup_client(self):
         """在主线程安全地收尾旧 client（等线程退出、再丢弃引用）。"""

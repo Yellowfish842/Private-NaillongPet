@@ -132,6 +132,11 @@ def _load_photo_square(path, size):
         return None
     if img.isNull():
         return None
+    return _rounded_square(img, size)
+
+
+def _rounded_square(img, size):
+    """把任意图片居中裁成圆角方图。"""
     scaled = img.scaled(size, size, Qt.KeepAspectRatioByExpanding,
                         Qt.SmoothTransformation)
     sq = scaled.copy((scaled.width() - size) // 2,
@@ -216,23 +221,7 @@ def load_avatar(size=28):
         _cache[key] = img
         return img
     frame = sheet.copy(0, 0, 256, 256)               # 精灵图第 0 帧
-    scaled = frame.scaled(size, size,
-                          Qt.KeepAspectRatioByExpanding,
-                          Qt.SmoothTransformation)
-    sq = scaled.copy((scaled.width() - size) // 2,
-                     (scaled.height() - size) // 2, size, size)
-    out = QImage(size, size, QImage.Format_ARGB32)
-    out.fill(0)
-    p = QPainter(out)
-    try:
-        p.setRenderHint(QPainter.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(0.0, 0.0, float(size), float(size),
-                            size * 0.28, size * 0.28)
-        p.setClipPath(path)
-        p.drawImage(0, 0, sq)
-    finally:
-        p.end()
+    out = _rounded_square(frame, size)
     _cache[key] = out
     return out
 

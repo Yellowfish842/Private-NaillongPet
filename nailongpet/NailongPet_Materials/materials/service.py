@@ -123,18 +123,7 @@ class MaterialsService:
             "mtime": _mtime(dest),
             "indexed_at": _now(),
         }
-        with open_db(self.db_path, write=True) as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO material
-                    (id, course, title, path, kind, mtime, indexed_at)
-                VALUES
-                    (:id, :course, :title, :path, :kind, :mtime, :indexed_at)
-                """,
-                row,
-            )
-        self._invalidate_cache()
-        return self._row_dict(row)
+        return self._store_row(row)
 
     def add_link(self, url: str, course: str, title: str | None = None) -> dict:
         """Index a URL by title only; opening it uses the browser."""
@@ -151,18 +140,7 @@ class MaterialsService:
             "mtime": _now(),
             "indexed_at": _now(),
         }
-        with open_db(self.db_path, write=True) as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO material
-                    (id, course, title, path, kind, mtime, indexed_at)
-                VALUES
-                    (:id, :course, :title, :path, :kind, :mtime, :indexed_at)
-                """,
-                row,
-            )
-        self._invalidate_cache()
-        return self._row_dict(row)
+        return self._store_row(row)
 
     def delete(self, material_id: str) -> bool:
         """Delete one material row, its copied file and its text sidecars.
@@ -397,6 +375,20 @@ class MaterialsService:
     def _material_id(seed: str) -> str:
         digest = hashlib.sha1(seed.encode("utf-8", errors="replace")).hexdigest()
         return "m_" + digest[:16]
+
+    def _store_row(self, row: dict) -> dict:
+        with open_db(self.db_path, write=True) as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO material
+                    (id, course, title, path, kind, mtime, indexed_at)
+                VALUES
+                    (:id, :course, :title, :path, :kind, :mtime, :indexed_at)
+                """,
+                row,
+            )
+        self._invalidate_cache()
+        return self._row_dict(row)
 
     def _row_dict(self, row: dict) -> dict:
         material_id = row["id"]
