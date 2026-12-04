@@ -45,7 +45,8 @@ class BubbleWindow(QWidget):
 
         self.label = QLabel(self)
         self.label.setFont(_ui_font(12))
-        self.label.setStyleSheet("")
+        # 气泡卡片固定为白底；文字颜色必须显式指定，不能继承系统深色主题。
+        self.label.setStyleSheet("color:#111111; background:transparent;")
         self.label.setMargin(6)
         self.label.setWordWrap(True)
         self.label.setMaximumWidth(MAX_W)

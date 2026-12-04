@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PyQt5 import sip
 from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtGui import QColor, QPalette
 from PyQt5.QtWidgets import QApplication, QMessageBox, QInputDialog
 
 # QtWebEngineWidgets 必须在 QApplication 创建之前完成首次导入（Qt 官方要求）。
@@ -30,6 +31,28 @@ from .NailongPet_Timetable.timetable.service import TimetableService
 
 MATERIALS_ROOT = Path(__file__).resolve().parent / "NailongPet_Materials"
 TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
+
+
+def _apply_readable_theme(app):
+    """Keep text readable even when the OS uses a dark system palette."""
+    palette = app.palette()
+    colors = {
+        QPalette.Window: "#f4f4f4",
+        QPalette.WindowText: "#111111",
+        QPalette.Base: "#ffffff",
+        QPalette.AlternateBase: "#f7f7f7",
+        QPalette.Text: "#111111",
+        QPalette.Button: "#efefef",
+        QPalette.ButtonText: "#111111",
+        QPalette.BrightText: "#ffffff",
+        QPalette.Highlight: "#2f6fd0",
+        QPalette.HighlightedText: "#ffffff",
+        QPalette.ToolTipBase: "#ffffdc",
+        QPalette.ToolTipText: "#111111",
+    }
+    for role, color in colors.items():
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
 
 class UnifiedApp:
     def __init__(self, app, service, timetable_service, auto_canvas=True):
@@ -182,6 +205,7 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
+    _apply_readable_theme(app)
     # CapsLock 中英切换兜底：系统 gate 偶发失效（短按变大写、输入源不动）
     # 时，松开 400ms 后主动补切输入源并复位大写位（仅 macOS，可
     # NAILONG_CAPS_FALLBACK=0 关闭；详见 capslock_fallback.py）。
@@ -192,7 +216,7 @@ def main(argv=None):
         pass
     # 悬停简介：原生 tooltip 触发链，唤起延迟调到 1.5s（上一版方案）
     from .dialogue.ui_kit import NailongTooltipStyle
-    app.setStyle(NailongTooltipStyle())
+    app.setStyle(NailongTooltipStyle(app.style()))
 
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
     db_path = (Path(args.db) if args.db else
