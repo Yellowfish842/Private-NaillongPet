@@ -235,14 +235,20 @@ class Viewer(QWidget):
         self.btn_settings.clicked.connect(self.open_settings)
         head_box.addWidget(self.btn_settings)
 
-        self.chk_offline = QCheckBox("Offline (cache only)")
-        self.chk_offline.setChecked(offline)
-        self.chk_offline.stateChanged.connect(self._on_offline_changed)
-        head_box.addWidget(self.chk_offline)
         root.addWidget(head)
 
         self.token_guide = self._make_token_guide()
-        root.addWidget(self.token_guide)
+        self.connect_page = QWidget()
+        connect_box = QVBoxLayout(self.connect_page)
+        connect_box.setContentsMargins(24, 24, 24, 24)
+        connect_box.addStretch(1)
+        guide_row = QHBoxLayout()
+        guide_row.addStretch(1)
+        guide_row.addWidget(self.token_guide)
+        guide_row.addStretch(1)
+        connect_box.addLayout(guide_row)
+        connect_box.addStretch(2)
+        root.addWidget(self.connect_page, 1)
 
         self.tabs = QTabWidget()
         self.t_courses = self._make_table(["ID", "Code", "Course name"])
@@ -265,12 +271,19 @@ class Viewer(QWidget):
         self.lbl_err.hide()
         root.addWidget(self.lbl_err)
 
-        # 底部：左边操作提示，右边数据来源与时间
-        foot = QHBoxLayout()
+        # Keep only a short status and the low-frequency cache switch.
+        self.footer_widget = QWidget()
+        foot = QHBoxLayout(self.footer_widget)
+        foot.setContentsMargins(0, 0, 0, 0)
         self.lbl_status = QLabel("Ready.")
         self.lbl_status.setObjectName("status")
         foot.addWidget(self.lbl_status, 1)
-        root.addLayout(foot)
+        self.chk_offline = QCheckBox("Use cached data")
+        self.chk_offline.setChecked(offline)
+        self.chk_offline.setToolTip("Load Canvas data without connecting to the network")
+        self.chk_offline.stateChanged.connect(self._on_offline_changed)
+        foot.addWidget(self.chk_offline)
+        root.addWidget(self.footer_widget)
 
         self.reload()
         if self._settings_pending:
@@ -319,29 +332,35 @@ class Viewer(QWidget):
     def _make_token_guide(self):
         frame = QFrame()
         frame.setObjectName("guide")
+        frame.setMinimumWidth(460)
+        frame.setMaximumWidth(560)
         box = QVBoxLayout(frame)
-        box.setContentsMargins(16, 12, 16, 12)
-        box.setSpacing(7)
+        box.setContentsMargins(24, 22, 24, 22)
+        box.setSpacing(10)
+        box.setAlignment(Qt.AlignCenter)
 
-        self.guide_title = QLabel("Connect Canvas to see your details")
+        self.guide_title = QLabel("Connect Canvas")
         self.guide_title.setObjectName("guideTitle")
+        self.guide_title.setAlignment(Qt.AlignCenter)
+        title_font = self.guide_title.font()
+        title_font.setBold(True)
+        title_font.setPointSize(title_font.pointSize() + 2)
+        self.guide_title.setFont(title_font)
         box.addWidget(self.guide_title)
 
         self.guide_body = QLabel("")
         self.guide_body.setObjectName("guideBody")
         self.guide_body.setWordWrap(True)
+        self.guide_body.setAlignment(Qt.AlignCenter)
         box.addWidget(self.guide_body)
 
         row = QHBoxLayout()
-        self.btn_guide_add = QPushButton("Add Canvas token")
+        self.btn_guide_add = QPushButton("Connect Canvas")
         self.btn_guide_add.setCursor(Qt.PointingHandCursor)
+        self.btn_guide_add.setMinimumWidth(140)
         self.btn_guide_add.clicked.connect(self.open_settings)
+        row.addStretch(1)
         row.addWidget(self.btn_guide_add)
-        self.btn_guide_open = QPushButton("Open Canvas settings")
-        self.btn_guide_open.setObjectName("secondary")
-        self.btn_guide_open.setCursor(Qt.PointingHandCursor)
-        self.btn_guide_open.clicked.connect(self._open_canvas_settings)
-        row.addWidget(self.btn_guide_open)
         row.addStretch(1)
         box.addLayout(row)
         frame.hide()
@@ -349,38 +368,34 @@ class Viewer(QWidget):
 
     def _show_token_guide(self, state):
         if state == "invalid":
-            title = "Canvas token is invalid or revoked"
-            action = "Replace Canvas token"
-            body = ("Generate a new token in Canvas under Account > Settings > Approved Integrations. "
-                    "Then replace the old token here and try Refresh again.")
+            title = "Reconnect Canvas"
+            action = "Update token"
+            body = "Your access token is invalid or expired. Replace it to resume syncing."
         elif state == "missing_base":
-            title = "Canvas base URL is missing"
-            action = "Add Canvas token"
-            body = ("Enter the URL you use to sign in to Canvas, such as "
-                    "https://your-school.instructure.com, together with an access token.")
+            title = "Finish Canvas setup"
+            action = "Finish setup"
+            body = "A token was found, but the Canvas site URL is missing."
         else:
-            title = "Connect Canvas to see your details"
-            action = "Add Canvas token"
-            body = ("1. Sign in to Canvas and open Account > Settings > Approved Integrations.\n"
-                    "2. Choose + New Access Token, generate it, and copy it right away.\n"
-                    "3. Choose Add Canvas token, enter your Canvas base URL, and paste the token.")
+            title = "Connect Canvas"
+            action = "Connect Canvas"
+            body = "Add your Canvas site and access token to load courses, assignments and files."
         self.guide_title.setText(title)
         self.guide_body.setText(body)
         self.btn_guide_add.setText(action)
-        self.btn_guide_open.setEnabled(bool(canvas_settings_url(current_canvas_base())))
         self.token_guide.show()
+        self.connect_page.show()
+        self.tabs.hide()
+        self.btn.hide()
+        self.btn_settings.hide()
+        self.footer_widget.hide()
+        self.lbl_err.hide()
 
     def _hide_token_guide(self):
-        self.token_guide.hide()
-
-    def _open_canvas_settings(self):
-        url = canvas_settings_url(current_canvas_base())
-        if not url:
-            self.open_settings()
-            return
-        if not QDesktopServices.openUrl(QUrl(url)):
-            QApplication.clipboard().setText(url)
-            self.lbl_status.setText("Could not open a browser; the Canvas settings link was copied.")
+        self.connect_page.hide()
+        self.tabs.show()
+        self.btn.show()
+        self.btn_settings.show()
+        self.footer_widget.show()
 
     def test_settings(self, base, token):
         """试连一次：能读到课程列表就算 token 有效。"""
@@ -507,13 +522,9 @@ class Viewer(QWidget):
             return
         if not current_canvas_token():
             self._show_token_guide("missing")
-            self.lbl_status.setText("Canvas is not connected")
-            self.lbl_err.hide()
             return
         if not current_canvas_base():
             self._show_token_guide("missing_base")
-            self.lbl_status.setText("Canvas base URL is missing")
-            self.lbl_err.hide()
             return
 
         self._hide_token_guide()
@@ -573,26 +584,16 @@ class Viewer(QWidget):
         mat_stats = self._fill_material_tree(data.get("materials") or [], courses)
 
         if data.get("offline"):
-            src = "offline cache"
+            src = "Offline"
         else:
-            src = "network"
+            src = "Updated"
 
         errs = data.get("errors") or []
 
-        parts = ["{0} to hand in".format(stats["unsubmitted"]),
-                 "{0} handed in".format(stats["submitted"])]
-        if stats["no_submit"]:
-            parts.append("{0} no submission needed".format(stats["no_submit"]))
-
+        status = "{0} · {1} courses · {2} to hand in · {3} upcoming · {4} files".format(
+            src, len(courses), stats["unsubmitted"], len(upcoming), mat_stats["total"])
         if stats["overdue"]:
-            overdue_part = ", overdue {0}".format(stats["overdue"])
-        else:
-            overdue_part = ""
-
-        status = "{0} · {1} · {2} courses / {3} (total {4}){5} / {6} upcoming / {7} files ({8} folders)".format(
-            src, data.get("generated_at", ""), len(courses),
-            ", ".join(parts), stats["total"], overdue_part,
-            len(upcoming), mat_stats["total"], mat_stats["folders"])
+            status += " · {0} overdue".format(stats["overdue"])
 
         if errs:
             status = status + " · {0} errors".format(len(errs))
@@ -607,6 +608,7 @@ class Viewer(QWidget):
             self.lbl_err.hide()
             self._hide_token_guide()
 
+        self.tabs.setTabText(0, "Courses ({0})".format(len(courses)))
         self.tabs.setTabText(1, "Assignments ({0})".format(stats["total"]))
         self.tabs.setTabText(2, "Upcoming ({0})".format(self.t_upcoming.rowCount()))
         self.tabs.setTabText(3, "Files ({0})".format(mat_stats["total"]))
