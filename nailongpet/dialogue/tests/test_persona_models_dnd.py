@@ -254,7 +254,7 @@ class ListModelsTests(unittest.TestCase):
 
     def _patch(self, fake_get):
         ac.requests = SimpleNamespace(
-            get=staticmethod(fake_get), Timeout=_Timeout,
+            get=fake_get, Timeout=_Timeout,
             ConnectionError=_ConnErr)
 
     def test_list_models_ok_sorted_dedup(self):

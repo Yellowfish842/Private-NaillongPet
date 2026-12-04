@@ -629,6 +629,39 @@ macOS 上 CapsLock 一次按压会来多个事件，兜底补切逻辑必须去�
   OCR 有系统级冷启动（预热后单页 0.1-0.3s），别把 OCR 挪回主线程高频
   路径；`_vision_ocr`/`_vision_available` 任何失败都必须返回 None 不抛。
 
+## 35. macOS 双击 .app 打不开：Finder 启动器绕过项目 .venv（2026-12-04 已修）
+
+- **症状**：双击“奶龙桌宠.app”弹出“找不到包含 PyQt5、QtWebEngine 和
+  requests 的 Python”；终端里直接用项目 `.venv` 又能启动。`launcher.log`
+  显示 `/opt/homebrew/bin/python3`（3.14）没有 PyQt5，而 App 从不检查
+  已经存在的 `nailongpet/.venv`。
+- **根因**：`.app/Contents/MacOS/NailongPet` 复制了一套解释器查找逻辑，
+  只扫描全局 Python 直接 import 依赖；`launch.command` / `launch.py` 里的
+  `.venv` 优先规则没有被 App 使用。该脚本还残留了另一位用户的绝对路径兜底，
+  项目移动后无法自愈。
+- **修法**：App 只负责定位项目并调用 `nailongpet/launch.command`，解释器
+  选择统一由项目入口处理；`launch.py` 在缺少图形依赖时自动用 Python
+  3.9-3.13 创建/补齐项目 `.venv`（`--no-bootstrap` 可关闭），随后 re-exec。
+  `run_tests.sh` 默认也优先使用该 `.venv`。
+- **防复发**：`nailongpet/tests/test_launch.py` 锁五条——App 必须委托项目
+  启动脚本、不得含硬编码用户目录、项目解释器必须偏好 `.venv`、自动引导只接受
+  PyQt5 有 wheel 的 3.9-3.13、缺 `.venv` 时必须先创建再装依赖。实际
+  `.app --selftest` 还验证了完整启动链
+  （退出码 0，菜单路由/课表/资料面板均创建成功）。
+
+## 36. Python 3.9 回归：SimpleNamespace 里的 staticmethod 不可调用（2026-12-04 已修）
+
+- **症状**：全量闸门在 Python 3.9 的项目环境里，`test_copy_retry_totals`
+  8 条、`test_persona_models_dnd` 6 条报
+  `TypeError: 'staticmethod' object is not callable`；生产请求逻辑本身正常。
+- **根因**：测试替身用 `SimpleNamespace(post=staticmethod(fn))` 注入请求函数。
+  Python 3.9 的 `staticmethod` 对象在模块/普通对象属性上不会自动解包，也不可
+  调用；较新解释器的行为掩盖了这个写法问题。
+- **修法**：`SimpleNamespace` 直接挂函数（`post=post` / `get=fake_get`），
+  去掉无意义的 `staticmethod` 包装。
+- **防复发**：上述两个模块现已纳入 Python 3.9 全量闸门并通过；测试替身直接
+  放可调用函数，不依赖解释器对描述符的差异。
+
 ## 课表模块：导入通道是**故意删掉**的，别当 bug 修回来
 
 - **症状**：面板工具栏只有「＋课程 / ＋课节 / 学期 / 导出 / 刷新」，没有「导入」；

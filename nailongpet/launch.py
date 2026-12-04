@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import socket
 import stat
 import subprocess
@@ -27,6 +28,8 @@ STATE_NAME = "nailongpet.instance.json"
 SOCKET_NAME = "nailongpet.control.sock"
 LOCK_NAME = "nailongpet.start.lock"
 IS_WINDOWS = os.name == "nt"
+PYTHON_VERSION_MIN = (3, 9)
+PYTHON_VERSION_MAX = (3, 14)  # exclusive; PyQt5 wheels stop here for bootstrap
 
 
 def _project_python() -> Path | None:
@@ -51,15 +54,73 @@ def _prefer_project_python() -> None:
     try:
         if Path(sys.executable).resolve() == python.resolve():
             return
-        env = os.environ.copy()
-        env["NAILONGPET_PROJECT_PYTHON"] = "1"
-        os.execve(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]], env)
+        _exec_python(python)
     except OSError:
         # Fall through to the normal dependency check and its actionable error.
         pass
 
 
-def dependencies_ok() -> tuple[bool, list[str]]:
+def _exec_python(python: Path) -> None:
+    env = os.environ.copy()
+    env["NAILONGPET_PROJECT_PYTHON"] = "1"
+    os.execve(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]], env)
+
+
+def _wheel_python_supported(version: tuple[int, int]) -> bool:
+    """Whether bootstrap should try PyQt5 wheels with this Python version."""
+    version = tuple(version[:2])
+    return PYTHON_VERSION_MIN <= version < PYTHON_VERSION_MAX
+
+
+def _python_version(python: Path) -> tuple[int, int] | None:
+    try:
+        result = subprocess.run(
+            [str(python), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            text=True, capture_output=True, check=False,
+        )
+        major, minor = result.stdout.strip().split(".", 1)
+        return int(major), int(minor)
+    except (OSError, ValueError):
+        return None
+
+
+def _bootstrap_python_candidates() -> list[Path]:
+    """Find an interpreter that can create a PyQt5-compatible project venv."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(candidate: str | os.PathLike | None) -> None:
+        if not candidate:
+            return
+        try:
+            path = Path(candidate).expanduser().resolve()
+        except OSError:
+            return
+        if path in seen or not path.is_file() or not os.access(path, os.X_OK):
+            return
+        seen.add(path)
+        candidates.append(path)
+
+    add(sys.executable)
+    if sys.platform == "darwin":
+        add("/usr/bin/python3")
+    for version in ("3.13", "3.12", "3.11", "3.10", "3.9"):
+        add(shutil.which(f"python{version}"))
+        add(f"/opt/homebrew/opt/python@{version}/bin/python{version}")
+        add(f"/usr/local/opt/python@{version}/bin/python{version}")
+    add(shutil.which("python3"))
+    add("/opt/homebrew/bin/python3")
+    add("/usr/local/bin/python3")
+    for pattern in (
+        "/Library/Frameworks/Python.framework/Versions/*/bin/python3",
+        "/opt/homebrew/Cellar/python@3.*/*/bin/python3.*",
+    ):
+        for path in sorted(Path("/").glob(pattern.lstrip("/")), reverse=True):
+            add(path)
+    return candidates
+
+
+def _dependencies_for(python: Path) -> tuple[bool, list[str]]:
     code = """import importlib
 mods = {'PyQt5.QtWidgets': 'PyQt5', 'PyQt5.QtWebEngineWidgets': 'PyQtWebEngine',
         'requests': 'requests', 'pypdf': 'pypdf', 'docx': 'python-docx', 'pptx': 'python-pptx'}
@@ -69,11 +130,52 @@ for module, package in mods.items():
     except Exception as exc:
         print(f'{package}: {type(exc).__name__}: {exc}')
 """
-    result = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=False)
+    result = subprocess.run([str(python), "-c", code], text=True, capture_output=True, check=False)
     problems = result.stdout.splitlines()
     if result.returncode:
         problems.append(result.stderr.strip() or "依赖检查进程失败")
     return not problems, problems
+
+
+def _bootstrap_project_runtime() -> Path | None:
+    """Create/fill the project .venv when the current Python lacks GUI deps."""
+    if not REQUIREMENTS.is_file():
+        print(f"[NailongPet] 找不到依赖清单：{REQUIREMENTS}")
+        return None
+
+    python = _project_python()
+    if python is None:
+        base = next((p for p in _bootstrap_python_candidates()
+                     if _wheel_python_supported(_python_version(p) or (0, 0))), None)
+        if base is None:
+            print("[NailongPet] 找不到 Python 3.9-3.13，无法创建运行环境。")
+            print("请安装 Python 3.12（推荐）后重试。")
+            return None
+        venv_dir = HERE / ".venv"
+        print(f"[NailongPet] 首次启动，正在用 {base} 创建项目环境：{venv_dir}")
+        result = subprocess.run([str(base), "-m", "venv", str(venv_dir)], check=False)
+        if result.returncode:
+            print("[NailongPet] 创建 .venv 失败。")
+            return None
+        python = _project_python()
+        if python is None:
+            print("[NailongPet] .venv 已创建，但找不到解释器。")
+            return None
+
+    print(f"[NailongPet] 正在把运行依赖安装到项目环境：{python.parent.parent}")
+    result = subprocess.run([
+        str(python), "-m", "pip", "install", "--disable-pip-version-check",
+        "-r", str(REQUIREMENTS),
+    ], check=False)
+    if result.returncode:
+        print("[NailongPet] 依赖安装失败，请检查网络后重试。")
+        return None
+    ok, _problems = _dependencies_for(python)
+    return python if ok else None
+
+
+def dependencies_ok() -> tuple[bool, list[str]]:
+    return _dependencies_for(Path(sys.executable))
 
 
 def state_dir() -> Path:
@@ -337,6 +439,7 @@ def main() -> int:
     parser.add_argument("--status", action="store_true", help="检查此项目桌宠状态")
     parser.add_argument("--base", action="store_true", help="只启动基础桌宠")
     parser.add_argument("--canvas-url", help="Canvas 服务地址")
+    parser.add_argument("--no-bootstrap", action="store_true", help="缺少依赖时不自动创建 .venv")
     options, app_args = parser.parse_known_args()
     if IS_WINDOWS and (options.stop or options.status):
         print("[NailongPet] Windows 后台状态和停止功能尚未验证，已拒绝操作。")
@@ -353,10 +456,19 @@ def main() -> int:
             return 1
     ok, problems = dependencies_ok()
     if not ok:
-        print("[NailongPet] 当前 Python 的依赖不可用：\n  " + "\n  ".join(problems))
-        print("不会自动安装依赖。请确认目标环境后运行：\n  " + shlex.join([sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)]))
         optional = ("pypdf:", "python-docx:", "python-pptx:")
-        if any(not issue.startswith(optional) for issue in problems):
+        required_missing = any(not issue.startswith(optional) for issue in problems)
+        if required_missing and not options.no_bootstrap:
+            python = _bootstrap_project_runtime()
+            if python is not None and Path(sys.executable).resolve() != python.resolve():
+                _exec_python(python)
+            ok, problems = dependencies_ok()
+            required_missing = any(not issue.startswith(optional) for issue in problems)
+        if required_missing:
+            print("[NailongPet] 当前 Python 的依赖不可用：\n  " + "\n  ".join(problems))
+            print("请运行以下命令安装后重试：\n  " + shlex.join([
+                sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)
+            ]))
             return 1
         print("[NailongPet] 文档解析功能受限，继续启动。")
 

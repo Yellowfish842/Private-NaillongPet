@@ -22,7 +22,11 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT" || exit 1
 export QT_QPA_PLATFORM=offscreen
 export QTWEBENGINE_DISABLE_SANDBOX=1
-PYTHON="${PYTHON:-python3}"
+if [ -z "${PYTHON:-}" ] && [ -x "$ROOT/nailongpet/.venv/bin/python" ]; then
+  PYTHON="$ROOT/nailongpet/.venv/bin/python"
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 FILTER="${1:-}"
 LOG_DIR="$(mktemp -d /tmp/nailong-tests.XXXXXX)"
 

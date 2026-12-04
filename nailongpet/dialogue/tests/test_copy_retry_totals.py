@@ -303,8 +303,10 @@ class StreamRetryTests(unittest.TestCase):
         self.stop = threading.Event()
 
     def _run(self, post):
+        # SimpleNamespace does not unwrap staticmethod; Python 3.9 keeps it as a
+        # non-callable descriptor object, while newer interpreters differ.
         fake = SimpleNamespace(exceptions=self.ac.requests.exceptions,
-                               post=staticmethod(post))
+                               post=post)
         with unittest.mock.patch.object(self.ac, "requests", fake), \
                 unittest.mock.patch.object(self.ac.time, "sleep",
                                            lambda s: None):
