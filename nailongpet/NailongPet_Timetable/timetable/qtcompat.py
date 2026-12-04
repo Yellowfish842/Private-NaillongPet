@@ -57,7 +57,6 @@ QTableWidgetItem = QtWidgets.QTableWidgetItem
 QHeaderView = QtWidgets.QHeaderView
 QAbstractItemView = QtWidgets.QAbstractItemView
 QMessageBox = QtWidgets.QMessageBox
-QFileDialog = QtWidgets.QFileDialog
 QDialogButtonBox = QtWidgets.QDialogButtonBox
 QVBoxLayout = QtWidgets.QVBoxLayout
 QHBoxLayout = QtWidgets.QHBoxLayout
@@ -182,7 +181,6 @@ __all__ = [
     "QDialog",
     "QDialogButtonBox",
     "QDoubleSpinBox",
-    "QFileDialog",
     "QFont",
     "QFontMetrics",
     "QFormLayout",

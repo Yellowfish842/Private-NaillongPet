@@ -21,7 +21,6 @@ from .qtcompat import (
     QCheckBox,
     QColor,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QKeySequence,
@@ -52,7 +51,7 @@ class TimetablePanel(QWidget):
         self.service = service
         self._notify_callback = notify
         self._host_note = host_note
-        self._board: Board = self.service.demo_board()
+        self._board: Board = self.service.empty_board()
         self._revision = -1
         self._week = 1
         self._selected: Session | None = None
@@ -168,10 +167,6 @@ class TimetablePanel(QWidget):
         self.term_btn.setToolTip("设置学期名称、开学日期和总周数")
         self.term_btn.clicked.connect(self._edit_term)
 
-        self.export_btn = QPushButton("导出")
-        self.export_btn.setToolTip("导出成 JSON，可以再导回来")
-        self.export_btn.clicked.connect(self._export)
-
         self.refresh_btn = QPushButton("刷新")
         self.refresh_btn.setToolTip("重新读取本地数据")
         self.refresh_btn.clicked.connect(lambda: self._load(refresh=True))
@@ -180,7 +175,6 @@ class TimetablePanel(QWidget):
         actions.addWidget(self.new_session_btn)
         actions.addWidget(self.new_course_btn)
         actions.addWidget(self.term_btn)
-        actions.addWidget(self.export_btn)
         actions.addWidget(self.refresh_btn)
         tools.addLayout(nav)
         tools.addLayout(actions)
@@ -391,7 +385,7 @@ class TimetablePanel(QWidget):
             )
         )
 
-        self.source_badge.setText("手动维护" if board.source != "demo" else "演示数据")
+        self.source_badge.setText("手动维护")
         self._update_today()
         self._update_next()
         self._update_warnings()
@@ -719,24 +713,6 @@ class TimetablePanel(QWidget):
         menu.addAction("学期设置…", self._edit_term)
         menu.addAction("刷新", lambda: self._load(refresh=True))
         exec_menu(menu, global_pos)
-
-    # ==================================================================
-    # 导出
-    # ==================================================================
-    def _export(self) -> None:
-        default = self.service.data_dir / "timetable-export.json"
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "导出课表", str(default), "JSON (*.json)"
-        )
-        if not path:
-            return
-        try:
-            target = self.service.export_json(path)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "导出失败", str(exc))
-            return
-        self._set_status("已导出到 {0}".format(target))
-        self._bubble("课表已导出")
 
     # ==================================================================
     # 计时器 / 生命周期

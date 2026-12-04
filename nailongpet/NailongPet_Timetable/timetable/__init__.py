@@ -16,7 +16,7 @@ from __future__ import annotations
 
 __version__ = "1.1.0"
 
-from . import seed, weeks   # noqa: E402,F401
+from . import weeks   # noqa: E402,F401
 from .model import (                                 # noqa: E402,F401
     COLOR_PALETTE,
     DEFAULT_PERIODS,
@@ -40,7 +40,6 @@ __all__ = [
     "__version__",
     "briefing",
     "open_panel",
-    "seed",
     "weeks",
 ]
 

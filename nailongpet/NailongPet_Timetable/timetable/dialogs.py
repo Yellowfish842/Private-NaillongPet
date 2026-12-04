@@ -36,6 +36,17 @@ from .qtcompat import (
 NEW_COURSE = "__new_course__"
 
 
+def _dialog_buttons(dialog, ok_text: str = "确定") -> QDialogButtonBox:
+    """统一三个对话框的“确定/取消”按钮和信号连接。"""
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText(ok_text)
+    buttons.button(QDialogButtonBox.Cancel).setText("取消")
+    buttons.button(QDialogButtonBox.Ok).setDefault(True)
+    buttons.accepted.connect(dialog._accept)
+    buttons.rejected.connect(dialog.reject)
+    return buttons
+
+
 class CourseDialog(QDialog):
     """新增 / 编辑一门课。"""
 
@@ -110,13 +121,7 @@ class CourseDialog(QDialog):
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("确定")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
-        buttons.button(QDialogButtonBox.Ok).setDefault(True)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        root.addWidget(_dialog_buttons(self))
 
         self.name_edit.returnPressed.connect(self._accept)
         self.name_edit.setFocus()
@@ -248,13 +253,7 @@ class SessionDialog(QDialog):
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("确定")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
-        buttons.button(QDialogButtonBox.Ok).setDefault(True)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        root.addWidget(_dialog_buttons(self))
 
         # 预填
         if session is not None:
@@ -471,13 +470,7 @@ class TermDialog(QDialog):
         self.no_date_check.toggled.connect(self._update_preview)
         self._update_preview()
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("保存")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
-        buttons.button(QDialogButtonBox.Ok).setDefault(True)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        root.addWidget(_dialog_buttons(self, "保存"))
 
     def _on_toggle_date(self, checked: bool) -> None:
         self.date_edit.setEnabled(not checked)

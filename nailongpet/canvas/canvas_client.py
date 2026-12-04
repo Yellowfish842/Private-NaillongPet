@@ -81,8 +81,8 @@ class CanvasClient:
             base_url = os.environ.get("CANVAS_BASE_URL", "").strip()
         if not base_url:
             try:
-                from .token_store import get_base
-                base_url = get_base()
+                from .token_store import DEFAULT_BASE_URL, get_base
+                base_url = get_base(DEFAULT_BASE_URL)
             except Exception:
                 base_url = ""
 

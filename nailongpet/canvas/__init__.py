@@ -5,7 +5,7 @@
     from nailongpet.canvas import snapshot
     data = snapshot()
 
-桌宠主程序通过 ``nailongpet.desktop.canvas_bridge`` 打开详情窗口。
+桌宠主程序通过 ``nailongpet.canvas.canvas_bridge`` 打开详情窗口。
 """
 from .api import (assignments, group_assignments, group_materials, materials,
                   snapshot, upcoming)

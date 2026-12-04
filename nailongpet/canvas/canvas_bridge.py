@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
 
-from ..canvas import api, token_store
+from . import api, token_store
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEWER_MODULE = "nailongpet.canvas.viewer"

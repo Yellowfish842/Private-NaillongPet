@@ -281,18 +281,6 @@ class MaterialsService:
             for hit in self.search_hits(q)
         ]
 
-    def build_context(self, hits: list[dict], max_chars: int = 3000) -> str:
-        """Optional helper for the chat module; not part of the frozen API."""
-        if not hits:
-            return ""
-        parts = ["【资料库检索结果】"]
-        for index, hit in enumerate(hits, 1):
-            parts.append(
-                f"[资料{index}] {hit.get('title', '')}（{hit.get('course', '')}）\n"
-                f"{hit.get('snippet', '')}"
-            )
-        return "\n\n".join(parts)[:max_chars]
-
     # ------------------------------------------------------------------
     # open / demo / maintenance
     # ------------------------------------------------------------------

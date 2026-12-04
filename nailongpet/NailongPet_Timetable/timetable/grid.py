@@ -191,7 +191,7 @@ class WeekGrid(QWidget):
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         painter.fillRect(self.rect(), QColor(BG))
 
-        if self.board is None or not self.board.sessions:
+        if self.board is None:
             self._draw_empty(painter)
             return
 
@@ -232,6 +232,10 @@ class WeekGrid(QWidget):
             painter.drawLine(int(x), HEADER_H, int(x), int(HEADER_H + rows * row_h))
         painter.setPen(QPen(QColor(HEADER_LINE), 1))
         painter.drawLine(self.time_w, 0, self.time_w, int(HEADER_H + rows * row_h))
+
+        if not self.board.sessions:
+            self._draw_empty(painter)
+            return
 
         # ⑤ 课节块
         self._blocks = []

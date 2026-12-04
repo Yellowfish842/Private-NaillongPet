@@ -4,6 +4,7 @@ from pathlib import Path
 
 APP_DIR = ".nailongpet"
 FILE_NAME = "config.json"
+DEFAULT_BASE_URL = "https://canvas.westlake.edu.cn"
 
 
 def config_path():
@@ -60,9 +61,9 @@ def get_token():
     return str(value).strip()
 
 
-def get_base():
+def get_base(default=""):
     value = load().get("base_url") or ""
-    return str(value).strip()
+    return str(value).strip() or str(default or "").strip()
 
 
 def get_ignore_rules():

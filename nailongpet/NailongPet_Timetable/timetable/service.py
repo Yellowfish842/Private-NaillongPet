@@ -20,8 +20,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from . import seed, weeks as wk
-from .model import Board, Term
+from . import weeks as wk
+from .model import DEFAULT_PERIODS, Board, Term
 from .settings import Settings
 from .store import Store
 
@@ -33,7 +33,6 @@ class TimetableService:
         self,
         data_dir: Path | str | None = None,
         db_path: Path | str | None = None,
-        allow_demo: bool = True,
         package_dir: Path | str | None = None,
     ):
         self.package_dir = Path(package_dir) if package_dir else Path(__file__).resolve().parents[1]
@@ -43,7 +42,6 @@ class TimetableService:
 
         self.db_path = Path(db_path) if db_path else self.data_dir / "timetable.db"
         self.settings_path = self.data_dir / "settings.json"
-        self.allow_demo = bool(allow_demo)
         self.store = Store(self.db_path)
 
         self._settings = Settings.load(self.settings_path)
@@ -97,7 +95,7 @@ class TimetableService:
     # 读：组装 Board
     # ------------------------------------------------------------------
     def board(self, refresh: bool = False) -> Board:
-        """组装只读快照。课表是手动维护的，所以这里只读本地库（可选铺演示数据）。"""
+        """组装只读快照。课表是手动维护的，这里只读本地库。"""
         revision = self.store.revision()
         if (
             not refresh
@@ -106,12 +104,7 @@ class TimetableService:
         ):
             return self._board
 
-        warnings: list[str] = []
-        if self.allow_demo and self.store.is_empty():
-            self.seed_demo()
-            warnings.append("课表是空的，已铺一份演示数据（右键课程可以改，也可以全删了自己加）")
-
-        board = self._local_board(warnings)
+        board = self._local_board([])
         self._board = board
         self._board_revision = self.store.revision()
         return board
@@ -122,13 +115,6 @@ class TimetableService:
         sessions = self.store.sessions()
         warnings = list(warnings) + list(settings.warnings)
 
-        actual = self.store.get_meta("source", "local") or "local"
-        label = self.store.get_meta("source_label", "") or "手动维护"
-        detail = self.store.get_meta("source_path", "")
-        imported_at = self.store.get_meta("imported_at", "")
-        if detail:
-            detail = "{0} · 导入于 {1}".format(detail, imported_at) if imported_at else detail
-
         if not sessions:
             warnings.append("课表是空的：双击空白格加课节，或用工具栏「＋课程 / ＋课节」")
 
@@ -136,49 +122,18 @@ class TimetableService:
             term=Term(settings.term_name, settings.term_start, settings.total_weeks),
             courses=courses,
             sessions=sessions,
-            periods=list(settings.periods),
-            source=actual,
-            source_label=label,
-            source_detail=detail,
+            periods=list(DEFAULT_PERIODS),
             warnings=warnings,
-            demo=actual == "demo",
         )
 
-    def demo_board(self) -> Board:
-        """不写库的演示课表（自检 / 预览用）。"""
-        board = seed.demo_board()
+    def empty_board(self) -> Board:
+        """不读库的空白课表，供面板完成首轮 UI 装配。"""
         settings = self.settings()
-        board.periods = list(settings.periods)
-        return board
-
-    # ------------------------------------------------------------------
-    # 写：演示数据
-    # ------------------------------------------------------------------
-    def seed_demo(self, backup: bool = True, reset_term: bool | None = None) -> int:
-        """把演示课表写进库。
-
-        ``reset_term`` 三态：``None`` = 用户没设过学期才写演示学期（默认，
-        这样手改过 ``settings.json`` 的人重新打开面板不会被覆盖）；
-        ``True`` = 面板里点了"重置为演示课表"，学期也一起重置；``False`` 不动学期。
-        """
-        if backup:
-            self._backup("seed")
-        term = seed.demo_term()
-        courses = seed.demo_courses()
-        sessions = seed.demo_sessions(courses)
-        self.store.replace_all(courses, sessions, "demo")
-        settings = self.settings()
-        if reset_term is True or (
-            reset_term is None and not (settings.term_start or settings.term_name)
-        ):
-            self.set_term(term)
-        self.store.set_meta("source", "demo")
-        self.store.set_meta("source_label", "演示数据")
-        self.store.set_meta("source_path", "内置示例课表")
-        self.store.set_meta("imported_at", datetime.now().isoformat(timespec="seconds"))
-        self.store.set_meta("seeded", "1")
-        self._invalidate()
-        return len(sessions)
+        return Board(
+            term=Term(settings.term_name, settings.term_start, settings.total_weeks),
+            periods=list(DEFAULT_PERIODS),
+            warnings=list(settings.warnings),
+        )
 
     # ------------------------------------------------------------------
     # 写：课程 / 课节
@@ -212,7 +167,7 @@ class TimetableService:
         return deleted
 
     # ------------------------------------------------------------------
-    # 导出 / 备份
+    # 备份
     # ------------------------------------------------------------------
     def payload(self) -> dict:
         board = self._local_board([])
@@ -248,15 +203,6 @@ class TimetableService:
                 for session in board.sessions
             ],
         }
-
-    def export_json(self, path: Path | str) -> Path:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.payload(), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        return target
 
     def _backup(self, reason: str) -> Path | None:
         if self.store.is_empty():

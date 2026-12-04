@@ -7,9 +7,9 @@ import tempfile
 from pathlib import Path
 
 from PyQt5 import sip
-from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtCore import QEvent, QObject, QTimer, Qt
 from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication, QMessageBox, QInputDialog
+from PyQt5.QtWidgets import QApplication
 
 # QtWebEngineWidgets 必须在 QApplication 创建之前完成首次导入（Qt 官方要求）。
 # 聊天窗口是懒加载的（pet_window._ensure_chat 在点开"对话"菜单时才 import
@@ -22,7 +22,7 @@ try:
 except ImportError:
     pass
 
-from .desktop.canvas_bridge import CanvasBridge
+from .canvas.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
 from .NailongPet_Materials.materials.panel import MaterialsPanel
 from .NailongPet_Materials.materials.service import MaterialsService
@@ -34,7 +34,7 @@ TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
 
 
 def _apply_readable_theme(app):
-    """Keep text readable even when the OS uses a dark system palette."""
+    """Apply a complete light palette for consistent contrast on every OS theme."""
     palette = app.palette()
     colors = {
         QPalette.Window: "#f4f4f4",
@@ -49,10 +49,56 @@ def _apply_readable_theme(app):
         QPalette.HighlightedText: "#ffffff",
         QPalette.ToolTipBase: "#ffffdc",
         QPalette.ToolTipText: "#111111",
+        QPalette.Light: "#ffffff",
+        QPalette.Midlight: "#e8e8e8",
+        QPalette.Mid: "#c8c8c8",
+        QPalette.Dark: "#8a8a8a",
+        QPalette.Shadow: "#555555",
+        QPalette.Link: "#1c58a8",
+        QPalette.LinkVisited: "#6b4fa2",
     }
+    if hasattr(QPalette, "PlaceholderText"):
+        colors[QPalette.PlaceholderText] = "#666666"
     for role, color in colors.items():
         palette.setColor(role, QColor(color))
+    disabled = {
+        QPalette.WindowText: "#6f6f6f",
+        QPalette.Text: "#6f6f6f",
+        QPalette.ButtonText: "#6f6f6f",
+        QPalette.Base: "#f2f2f2",
+        QPalette.Button: "#e6e6e6",
+        QPalette.Highlight: "#b8c9e5",
+        QPalette.HighlightedText: "#ffffff",
+    }
+    if hasattr(QPalette, "PlaceholderText"):
+        disabled[QPalette.PlaceholderText] = "#8a8a8a"
+    for role, color in disabled.items():
+        palette.setColor(QPalette.Disabled, role, QColor(color))
     app.setPalette(palette)
+
+
+class _LightThemeGuard(QObject):
+    """Restore the fixed light palette if the OS theme change resets it."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._app = app
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self._app and event.type() == QEvent.ApplicationPaletteChange:
+            QTimer.singleShot(0, self._restore)
+        return False
+
+    def _restore(self):
+        palette = self._app.palette()
+        if (
+            palette.color(QPalette.Window).name() != "#f4f4f4"
+            or palette.color(QPalette.WindowText).name() != "#111111"
+            or palette.color(QPalette.Base).name() != "#ffffff"
+        ):
+            _apply_readable_theme(self._app)
+
 
 class UnifiedApp:
     def __init__(self, app, service, timetable_service, auto_canvas=True):
@@ -66,7 +112,6 @@ class UnifiedApp:
         self.bridge = CanvasBridge(self.pet, auto=auto_canvas, attach_menu=False)
         self.timetable = TimetableIntegration(self.pet, timetable_service)
         self.pet.menu_handler = self._on_menu
-        self.pet.attach_materials_to_chat = self.attach_materials_to_chat
 
     @staticmethod
     def route(text):
@@ -103,35 +148,6 @@ class UnifiedApp:
         except Exception as exc:
             self.pet.show_bubble("课表打开失败：" + str(exc)[:70], 6000)
             return None
-
-    def attach_materials_to_chat(self):
-        query, ok = QInputDialog.getText(self.pet, "检索资料", "输入用于检索的关键词：")
-        if not ok or not query.strip():
-            return
-        try:
-            hits = self.service.search_hits(query.strip(), limit=3)
-            context = self.service.build_context(hits) if hits else ""
-        except Exception:
-            self.pet.show_bubble("资料检索失败，未更改聊天内容", 4000)
-            return
-        if not context:
-            self.pet.show_bubble("没有找到相关资料", 3000)
-            return
-        confirm = QMessageBox.question(
-            self.pet, "确认附加资料",
-            "以下资料将附加到聊天输入框。发送时会随消息传给配置的智能助手服务，"
-            "也可能进入聊天记录和后续对话；请检查内容后自行决定是否发送。\n\n" + context,
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if confirm != QMessageBox.Yes:
-            return
-        self.pet.open_chat()
-        chat = self.pet._chat_window
-        if chat is not None and chat.isVisible():
-            current = chat._input.toPlainText()
-            chat._input.setPlainText(current + ("\n\n" if current else "") + context)
-            chat._input.setFocus()
-        else:
-            self.pet.show_bubble("请先接入智能助手，再重新附加资料", 4000)
 
     def open_materials(self):
         if self.panel is not None:
@@ -187,7 +203,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="奶龙桌宠统一入口")
     parser.add_argument("--db", default=None, help="资料库 SQLite 路径")
     parser.add_argument("--timetable-data", default=None, help="课表数据目录")
-    parser.add_argument("--no-timetable-demo", action="store_true", help="不自动铺演示课表")
     parser.add_argument("--no-seed", action="store_true", help="不生成演示资料")
     parser.add_argument("--selftest", action="store_true", help="自动验证后退出")
     parser.add_argument("--debug", action="store_true", help="保留桌宠启动调试参数")
@@ -205,7 +220,6 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
-    _apply_readable_theme(app)
     # CapsLock 中英切换兜底：系统 gate 偶发失效（短按变大写、输入源不动）
     # 时，松开 400ms 后主动补切输入源并复位大写位（仅 macOS，可
     # NAILONG_CAPS_FALLBACK=0 关闭；详见 capslock_fallback.py）。
@@ -216,9 +230,10 @@ def main(argv=None):
         pass
     # 悬停简介：原生 tooltip 触发链，唤起延迟调到 1.5s（上一版方案）
     from .dialogue.ui_kit import NailongTooltipStyle
-    # 不传 app.style()：QProxyStyle 会接管传入对象的所有权，
-    # 直接传应用现有样式可能造成重复释放。
-    app.setStyle(NailongTooltipStyle())
+    # Fusion 不跟随系统深色原生图标绘制；先定样式，再安装完整浅色调色板。
+    app.setStyle(NailongTooltipStyle("Fusion"))
+    _apply_readable_theme(app)
+    app._light_theme_guard = _LightThemeGuard(app)
 
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
     db_path = (Path(args.db) if args.db else
@@ -230,8 +245,7 @@ def main(argv=None):
 
     timetable_dir = (Path(args.timetable_data) if args.timetable_data else
                      Path(test_dir.name) / "timetable" if test_dir else None)
-    timetable_service = TimetableService(
-        data_dir=timetable_dir, allow_demo=not args.no_timetable_demo)
+    timetable_service = TimetableService(data_dir=timetable_dir)
 
     # 本地工具注入：聊天 AI 的 search_materials / get_schedule 工具直接用
     # 主界面这同一批 service 实例（同一份数据、同一套备份策略）。

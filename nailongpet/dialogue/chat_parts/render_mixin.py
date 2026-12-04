@@ -14,6 +14,10 @@ from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
                      _history_save, _history_clear, _new_session_dict,
                      _sessions_save)
 
+TURN_SEPARATOR_HTML = (
+    '<hr size="1" color="#d0d0d0" noshade>'
+)
+
 
 class BubbleRenderMixin(object):
     # ================= 气泡渲染 =================
@@ -101,7 +105,8 @@ class BubbleRenderMixin(object):
                      terminated=False, image_paths=None, files=None,
                      message_id=None, tokens=None, sources=None, steps=None,
                      reasoning=None, elapsed=None, greeting=False,
-                     body_html=None, thinking_expanded=False):
+                     body_html=None, thinking_expanded=False,
+                     show_turn_separator=False):
         # thinking_expanded：思考过程区块展开态。完成态调用方按视图状
         # 态传入（默认收起）；流式三处调用显式传 True（生成中展开）。
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
@@ -256,7 +261,8 @@ class BubbleRenderMixin(object):
                 links.append('<a href="retry:%s">重试</a>' % message_id)
             links.append('<a href="delmsg:%s">删除</a>' % message_id)
             body += "<div>%s</div>" % " | ".join(links)
-        return "<div>%s</div>%s" % (who, body)
+        prefix = TURN_SEPARATOR_HTML if show_turn_separator else ""
+        return "%s<div>%s</div>%s" % (prefix, who, body)
 
     def _append_bubble(self, role, text, pending=False, error=False,
                        image_paths=None, files=None, ghost=False):
@@ -264,6 +270,10 @@ class BubbleRenderMixin(object):
         不参与「回复 <-> 历史」配对，也不会被删除操作命中。"""
         if not pending and self._stream_start is not None:
             self._flush_streaming_bubble()
+        show_turn_separator = (
+            role == "user"
+            and any(not m.get("ghost") for m in self._history_view_messages)
+        )
         # 公共：维护逻辑消息列表
         message = {"role": role, "text": text or "", "error": bool(error)}
         # ghost 气泡（欢迎语等）不分配 id：不显示“选择删除”入口
@@ -289,7 +299,8 @@ class BubbleRenderMixin(object):
             message_id=None if pending else message.get("id"),
             greeting=ghost,
             thinking_expanded=bool(getattr(self, "_stream_thinking_expanded",
-                                          True)) if pending else False))
+                                          True)) if pending else False,
+            show_turn_separator=show_turn_separator))
         if pending:
             self._stream_bubble_start = start
             self._stream_end = end
@@ -889,6 +900,7 @@ class BubbleRenderMixin(object):
         self._code_blocks.clear()        # 重画后各消息重新登记自己的代码块
         self._attach_hrefs.clear()       # 重画后各 chip 重新登记悬停预览路径
         self._stream_resume_region = None   # 流式续接区域（见 _resume_streaming）
+        has_prior_turn = False
         for m in self._history_view_messages:
             paths = [str(p) for p in (m.get("images") or [])]
             self._ensure_image_resources(paths)
@@ -913,7 +925,11 @@ class BubbleRenderMixin(object):
                     bool(m.get("stream_thinking_expanded", True))
                     if streaming
                     else bool(m.get("thinking_expanded"))),
-                greeting=bool(m.get("ghost"))))
+                greeting=bool(m.get("ghost")),
+                show_turn_separator=(
+                    m.get("role") == "user" and has_prior_turn)))
+            if not m.get("ghost"):
+                has_prior_turn = True
             if streaming:
                 # 记下气泡在新文档中的精确区间，重画后据此恢复流式游标
                 self._stream_resume_region = (start, end)

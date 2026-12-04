@@ -12,21 +12,21 @@ from . import weeks as wk
 
 WEEKDAYS = wk.WEEKDAYS
 
-# 默认作息：12 节，上午 4 节、下午 4 节、晚上 4 节。
-# 可以在 data/settings.json 里整段替换成自己学校的作息。
+# 固定作息：13 节。课表和所有时间展示都以这里为唯一来源。
 DEFAULT_PERIODS: list[tuple[str, str]] = [
     ("08:00", "08:45"),
-    ("08:55", "09:40"),
-    ("10:00", "10:45"),
-    ("10:55", "11:40"),
-    ("14:00", "14:45"),
-    ("14:55", "15:40"),
-    ("16:00", "16:45"),
-    ("16:55", "17:40"),
-    ("19:00", "19:45"),
-    ("19:55", "20:40"),
-    ("20:50", "21:35"),
-    ("21:40", "22:25"),
+    ("08:50", "09:35"),
+    ("09:50", "10:35"),
+    ("10:40", "11:25"),
+    ("11:30", "12:15"),
+    ("13:30", "14:15"),
+    ("14:20", "15:05"),
+    ("15:10", "15:55"),
+    ("16:10", "16:55"),
+    ("17:00", "17:45"),
+    ("18:30", "19:15"),
+    ("19:20", "20:05"),
+    ("20:10", "20:55"),
 ]
 
 # (名字, 主色, 浅色底) —— 颜色只存名字，换配色时不用改数据库。
@@ -168,17 +168,13 @@ class Session:
 
 @dataclass
 class Board:
-    """一屏课表需要的全部东西：学期 + 课程 + 课节 + 作息 + 数据来源。"""
+    """一屏课表需要的全部东西：学期 + 课程 + 课节 + 作息。"""
 
     term: Term = field(default_factory=Term)
     courses: list[Course] = field(default_factory=list)
     sessions: list[Session] = field(default_factory=list)
     periods: list[tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_PERIODS))
-    source: str = "local"
-    source_label: str = "本地数据库"
-    source_detail: str = ""
     warnings: list[str] = field(default_factory=list)
-    demo: bool = False
 
     # ---------- 基本查询 ----------
     def course_map(self) -> dict[int, Course]:
@@ -299,9 +295,5 @@ class Board:
             "courses": [c.as_dict() for c in self.courses],
             "sessions": [s.as_dict() for s in self.sessions],
             "periods": [list(p) for p in self.periods],
-            "source": self.source,
-            "source_label": self.source_label,
-            "source_detail": self.source_detail,
-            "demo": self.demo,
             "warnings": list(self.warnings),
         }

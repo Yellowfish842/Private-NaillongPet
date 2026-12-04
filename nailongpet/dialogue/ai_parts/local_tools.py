@@ -61,11 +61,11 @@ def get_materials_service():
 
 
 def get_timetable_service():
-    """课表服务；拿不到返回 None。懒加载时禁用演示数据（不悄悄写库）。"""
+    """课表服务；拿不到返回 None。"""
     if _injected["timetable"] is _UNSET:
         try:
             from ...NailongPet_Timetable.timetable.service import TimetableService
-            _injected["timetable"] = TimetableService(allow_demo=False)
+            _injected["timetable"] = TimetableService()
         except Exception:
             _injected["timetable"] = None
     return _injected["timetable"]

@@ -65,9 +65,9 @@ STYLE = ""
 
 
 def current_canvas_base():
-    """Canvas URL from the environment or the shared local config."""
+    """Canvas URL from the environment, saved config, or the school default."""
     return (os.environ.get("CANVAS_BASE_URL", "").strip()
-            or token_store.get_base()).rstrip("/")
+            or token_store.get_base(token_store.DEFAULT_BASE_URL)).rstrip("/")
 
 
 def current_canvas_token():
@@ -76,13 +76,24 @@ def current_canvas_token():
 
 
 def normalise_canvas_base(base):
-    text = (base or "").strip().rstrip("/")
-    if text and "://" not in text:
-        text = "https://" + text
-    parsed = urlparse(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    text = (base or "").strip()
+    if not text:
         return ""
-    return text
+    candidate = text if "://" in text else "https://" + text
+    parsed = urlparse(candidate)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or any(ch.isspace() for ch in parsed.netloc)
+    ):
+        return ""
+    return candidate.rstrip("/")
+
+
+def canvas_base_with_default(base):
+    """Blank input means the school default; malformed input stays invalid."""
+    text = (base or "").strip()
+    return normalise_canvas_base(text) if text else token_store.DEFAULT_BASE_URL
 
 
 def canvas_settings_url(base):
@@ -138,7 +149,7 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         self.ed_base = QLineEdit(current_canvas_base())
-        self.ed_base.setPlaceholderText("https://your-school.instructure.com")
+        self.ed_base.setPlaceholderText(token_store.DEFAULT_BASE_URL)
         self.ed_token = QLineEdit(token_store.get_token())
         self.ed_token.setEchoMode(QLineEdit.Password)
         self.ed_token.setPlaceholderText("粘贴 Canvas 访问令牌")
@@ -399,7 +410,10 @@ class Viewer(QWidget):
     def test_settings(self, base, token):
         """试连一次：能读到课程列表就算 token 有效。"""
         try:
-            client = CanvasClient(normalise_canvas_base(base), (token or "").strip(),
+            base = canvas_base_with_default(base)
+            if not base:
+                return False, "Canvas 基础地址格式不正确"
+            client = CanvasClient(base, (token or "").strip(),
                                   cache_path=None, timeout=8.0)
             courses, _meta = client.courses()
             client.close()
@@ -410,7 +424,7 @@ class Viewer(QWidget):
     def save_settings(self, base, token):
         """写进 config.json（保留 ignore 等其它键），然后重新拉一次数据。"""
         token = (token or "").strip()
-        base = normalise_canvas_base(base)
+        base = canvas_base_with_default(base)
         if not token:
             return False, "访问令牌为空"
         if not base:

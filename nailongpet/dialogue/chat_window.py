@@ -39,11 +39,10 @@ from .chat_parts.render_mixin import BubbleRenderMixin
 from .chat_parts.serious_mixin import SeriousModeMixin
 from .chat_parts.sessions_mixin import SessionsMixin
 from .chat_parts.autotitle_mixin import AutoTitleMixin
-from .chat_parts.explain_mixin import ExplainMixin
 
 
-class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
-                 SendStreamMixin, BubbleRenderMixin, SeriousModeMixin,
+class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
+                 BubbleRenderMixin, SeriousModeMixin,
                  SessionsMixin, AutoTitleMixin, QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -193,8 +192,6 @@ class ChatWindow(ExplainMixin, WindowChromeMixin, AttachmentsMixin,
         self._lbl_tokens.setToolTip("本会话所有回复累计消耗的令牌数")
         tools.addWidget(self._lbl_tokens)
         body_lay.addLayout(tools)
-        # 划词讲解：工具行插「讲解划词」按钮 + 启动后台选区采样线程
-        self._explain_init(tools)
 
         # 会话初始化：载入上次对话（或迁移旧数据/新建），渲染欢迎语。
         self._session_init()

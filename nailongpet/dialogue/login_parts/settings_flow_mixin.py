@@ -168,10 +168,12 @@ class SettingsFlowMixin(object):
         查看全文。
         """
         serious = self._serious_on()
-        on = (self._ck_persona.isChecked() and not self._persona_locked
-              and not serious)
-        self._lab_preset.setVisible(on)
-        self._cb_persona_preset.setVisible(on)
+        unlocked = not self._persona_locked and not serious
+        on = self._ck_persona.isChecked() and unlocked
+        # 预设下拉本身始终可选；点具体卡片会自动开启人设，避免新建对话时
+        # 因为默认关闭人设而连入口都看不到。
+        self._lab_preset.setVisible(unlocked)
+        self._cb_persona_preset.setVisible(unlocked)
         # 只读但可滚动：锁定态保持启用（否则看不到人设全文），
         # 未开启人设/认真模式接管时才整体禁用
         self._ed_prompt.setEnabled(on or self._persona_locked)
@@ -204,11 +206,13 @@ class SettingsFlowMixin(object):
                 "只以「奶龙」这个名字正常回答问题")
 
     def _on_preset_changed(self, idx):
-        """选预设 → 自动填充角色卡；选「自定义」不动文本框。"""
-        if not self._ck_persona.isChecked():
+        """选预设 → 自动开启人设并填充角色卡；选「自定义」不动文本框。"""
+        if self._persona_locked or self._serious_on():
             return
         card = self._cb_persona_preset.itemData(idx)
         if card:
+            if not self._ck_persona.isChecked():
+                self._ck_persona.setChecked(True)
             self._ed_prompt.setPlainText(str(card))
 
     # 模型大概率会拒绝扮演的贬义/侮辱性词汇（保存时提醒，不强制阻止）

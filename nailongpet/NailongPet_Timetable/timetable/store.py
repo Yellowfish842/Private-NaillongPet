@@ -6,7 +6,7 @@
   桌宠的气泡查询可以各用各的，不需要锁，也不会共享连接。
 * 任何写操作都会把 ``meta.revision`` 加一，面板靠它判断"别处改了数据"，
   和资料库面板用的是同一套办法。
-* 数据库文件可以随便删：删了就是空课表，下次启动会重新铺演示数据。
+* 数据库文件可以随便删：删了就是空课表，不会自动生成任何课程。
 """
 from __future__ import annotations
 
@@ -95,15 +95,6 @@ class Store:
     def get_meta(self, key: str, default: str = "") -> str:
         with closing(self._connect()) as conn:
             return self._get_meta(conn, key, default)
-
-    def set_meta(self, key: str, value: str) -> None:
-        with closing(self._connect()) as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
-                (key, str(value)),
-            )
-            self._bump(conn)
-            conn.commit()
 
     def _bump(self, conn: sqlite3.Connection) -> int:
         try:
@@ -324,7 +315,7 @@ class Store:
             conn.commit()
 
     def dump(self) -> dict:
-        """当前库的纯 JSON 形式，用于备份/导出。"""
+        """当前库的纯 JSON 形式，用于备份。"""
         return {
             "courses": [c.as_dict() for c in self.courses()],
             "sessions": [s.as_dict() for s in self.sessions()],
