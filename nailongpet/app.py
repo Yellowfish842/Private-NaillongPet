@@ -203,7 +203,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="奶龙桌宠统一入口")
     parser.add_argument("--db", default=None, help="资料库 SQLite 路径")
     parser.add_argument("--timetable-data", default=None, help="课表数据目录")
-    parser.add_argument("--no-seed", action="store_true", help="不生成演示资料")
+    parser.add_argument("--seed", action="store_true", help="首次运行生成演示资料（默认不生成）")
+    parser.add_argument("--no-seed", action="store_true", help=argparse.SUPPRESS)  # 兼容旧参数，已无效果
     parser.add_argument("--selftest", action="store_true", help="自动验证后退出")
     parser.add_argument("--debug", action="store_true", help="保留桌宠启动调试参数")
     args = parser.parse_args(argv)
@@ -240,7 +241,7 @@ def main(argv=None):
                Path(test_dir.name) / "nailongpet.db" if test_dir else
                MATERIALS_ROOT / "data" / "nailongpet.db")
     service = MaterialsService(db_path)
-    if not args.no_seed and not args.selftest:
+    if args.seed and not args.selftest:
         service.seed_demo()
 
     timetable_dir = (Path(args.timetable_data) if args.timetable_data else
