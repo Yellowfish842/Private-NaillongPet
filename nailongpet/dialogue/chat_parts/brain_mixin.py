@@ -78,7 +78,7 @@ class BrainSettingsMixin:
 
     def open_settings(self):
         from ..settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self)
+        dlg = SettingsDialog(self, theme=getattr(self, "_theme", None))
         dlg.exec_()
         if dlg.config_changed:
             self.refresh_config()

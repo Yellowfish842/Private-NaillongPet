@@ -21,7 +21,6 @@ from PyQt5.QtWidgets import (  # noqa: E402
 )
 
 from nailongpet import app as appmod  # noqa: E402
-from nailongpet.dialogue import ai_config  # noqa: E402
 from nailongpet.dialogue.chat_window import ChatWindow  # noqa: E402
 from nailongpet.dialogue.login_dialog import BrainDialog  # noqa: E402
 from nailongpet.dialogue.settings_dialog import SettingsDialog  # noqa: E402
@@ -79,18 +78,15 @@ def main(argv):
     out.mkdir(parents=True, exist_ok=True)
     total = 0
 
-    cfg = ai_config.load_config()
     for theme in ("minimal", "classic"):
-        ai_config.save_config({**cfg, "chat_theme": theme})
-        win = ChatWindow()
+        win = ChatWindow(theme=theme)
         win.resize(1100, 760)
         total += audit(win, "chat_" + theme, out)
         win.close()
         for cls, tag in ((BrainDialog, "brain"), (SettingsDialog, "settings")):
-            dlg = cls()
+            dlg = cls(theme=theme)
             total += audit(dlg, "%s_%s" % (tag, theme), out)
             dlg.close()
-    ai_config.save_config({**cfg, "chat_theme": cfg.get("chat_theme", "classic")})
 
     materials = MaterialsPanel(MaterialsService(out / "materials.db"))
     materials.resize(980, 680)

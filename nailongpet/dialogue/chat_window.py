@@ -6,7 +6,8 @@ from PyQt5.QtWidgets import (
 )
 
 from . import ai_config
-from .ui_kit import TitleBar, apply_chat_style
+from .ui_kit import (HINT, MUTED_CLASSIC, MUTED_MINIMAL, TitleBar,
+                     apply_chat_style)
 from .sessions_panel import SessionsSidebar
 
 from .chat_parts.window_mixin import WindowChromeMixin
@@ -55,10 +56,10 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
                  SessionsMixin, AutoTitleMixin, QWidget):
     sig_persona_changed = pyqtSignal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, theme=None):
         super().__init__(parent)
         self._cfg = ai_config.load_config()
-        self._theme = ai_config.chat_theme()
+        self._theme = theme or ai_config.chat_theme()
         self._classic = self._theme == "classic"
         self._ui = _LAYOUT[self._theme]
         self.setWindowTitle("和奶龙聊天")
@@ -261,7 +262,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         apply_chat_style(self, self._theme)
         self.ensurePolished()
         self._fmt_muted.setForeground(QBrush(QColor(
-            "#a8946a" if self._classic else "#8a97b0")))
+            MUTED_CLASSIC if self._classic else MUTED_MINIMAL)))
         if self._view_is_built():
             try:
                 self._render_history()
@@ -272,7 +273,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
             from PyQt5.QtGui import QPalette
             if self._classic:
                 pal = self._input.palette()
-                pal.setColor(QPalette.PlaceholderText, QColor("#b08d4f"))
+                pal.setColor(QPalette.PlaceholderText, QColor(HINT))
                 self._input.setPalette(pal)
 
     def _apply_initial_geometry(self):

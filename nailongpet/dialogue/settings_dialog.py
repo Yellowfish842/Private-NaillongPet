@@ -12,10 +12,11 @@ from .ui_kit import TitleBar, apply_chat_style
 
 class SettingsDialog(AccountsFlowMixin, QDialog):
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, theme=None):
         super().__init__(parent)
-        self._classic = ai_config.chat_theme() == "classic"
-        apply_chat_style(self)
+        self._theme = theme or ai_config.chat_theme()
+        self._classic = self._theme == "classic"
+        apply_chat_style(self, self._theme)
 
         self.setWindowTitle("设置 · API 接入")
         self.setModal(False)

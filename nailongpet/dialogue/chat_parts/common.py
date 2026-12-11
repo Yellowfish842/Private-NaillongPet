@@ -213,29 +213,6 @@ def _clean_title(text, limit=20):
     return t.strip()
 
 
-def _clean_label(text, limit=12):
-    import re
-    t = (text or "").strip()
-    t = re.sub(r"^(?:第[一二两1-2]行|标签)\s*[:：]\s*", "", t)
-    t = _clean_title(t, limit=limit)
-    if not t:
-        return ""
-    if not t.endswith("奶龙") and len(t) <= 6:
-        t += "奶龙"
-    return t
-
-
-def _clean_desc(text, limit=12):
-    import re
-    t = (text or "").strip()
-    t = re.sub(r"^(?:第[一二两1-2]行|简介)\s*[:：]\s*", "", t)
-    return _clean_title(t, limit=limit)
-
-
-def _estimate_tokens(text):
-    return estimate_tokens(text)
-
-
 def _usage_to_tokens(usage, reply_text):
     if isinstance(usage, dict) and (usage.get("total_tokens")
                                     or usage.get("completion_tokens")):
@@ -245,7 +222,7 @@ def _usage_to_tokens(usage, reply_text):
                              or (usage.get("prompt_tokens") or 0)
                              + (usage.get("completion_tokens") or 0)),
                 "estimated": False}
-    est = _estimate_tokens(reply_text)
+    est = estimate_tokens(reply_text)
     return {"prompt": 0, "completion": est, "total": est, "estimated": True}
 
 

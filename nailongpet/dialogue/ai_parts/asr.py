@@ -1,10 +1,14 @@
 import hashlib
 import subprocess
-import tempfile
 from pathlib import Path
 
 from .http import (ChatError, error_message, normalize_base,
                    request_with_fallback)
+
+try:
+    from ..cachedir import cache_dir
+except ImportError:                 # 按文件单独加载时（测试）没有包上下文
+    from cachedir import cache_dir
 
 try:
     import requests
@@ -64,7 +68,7 @@ def reset_discover_cache():
 
 
 def _compressed_path(src, max_bytes):
-    from ..media_extract import find_ffmpeg, _cache_dir
+    from ..media_extract import find_ffmpeg
     src = Path(src)
     try:
         if src.stat().st_size <= max_bytes:
@@ -100,18 +104,7 @@ def _compressed_path(src, max_bytes):
 
 
 def _cache_dir():
-    home_fallback = Path.home() / ".nailongpet" / CACHE_NAME
-    for d in (Path(tempfile.gettempdir()) / CACHE_NAME, home_fallback):
-        try:
-            if d.is_dir():
-                return d
-            if d.exists():
-                d.unlink()
-            d.mkdir(parents=True)
-            return d
-        except OSError:
-            continue
-    return None
+    return cache_dir(CACHE_NAME)
 
 
 def _text_key(path, model):

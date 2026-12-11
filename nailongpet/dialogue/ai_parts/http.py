@@ -278,12 +278,6 @@ def _safe_temperature(raw, model=""):
     return max(0.0, min(t, 1.0))
 
 
-def _stream(payload, stop_event):
-    for ev in _stream_round(payload, stop_event):
-        if ev.get("text"):
-            yield ev["text"]
-
-
 def _stream_round(payload, stop_event):
     rq = requests
     if rq is None:

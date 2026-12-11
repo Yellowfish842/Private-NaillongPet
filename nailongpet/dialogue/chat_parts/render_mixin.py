@@ -6,7 +6,7 @@ from PyQt5.QtCore import QUrl, QSize
 from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
 from .. import math_render
-from .. import ui_kit_classic as _uic
+from .. import ui_kit as _uic
 from ..ai_parts.imgfetch import cached_image_path
 from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
                                extract_image_urls)
