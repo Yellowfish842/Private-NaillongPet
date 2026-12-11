@@ -153,6 +153,12 @@ def _banner():
 
 
 def setup_logging(level=logging.INFO, console=True, force=False) -> Path:
+    """配置根 logger：文件滚动 + stderr tee + excepthook + Qt 消息桥。
+
+    为什么不用 logging.dictConfig：这里要在进程内接管已存在的 handler、
+    把 stderr 复制进日志文件、并挂钩 sys.excepthook / threading.excepthook
+    和 Qt 的 qInstallMessageHandler，dictConfig 只声明配置、做不了这些运行时接管。
+    """
     if _STATE["configured"]:
         if not force:
             return log_path()

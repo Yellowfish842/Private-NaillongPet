@@ -29,6 +29,8 @@ MAX_INLINE_CHARS = 400
 MAX_BLOCK_CHARS = 4000
 
 _cache = OrderedDict()
+# 渲染在 QThread 里跑，主线程同时可能读缓存；锁只保护缓存字典的读写
+# （不包住渲染本身，否则并发渲染会串行卡住聊天滚动）。
 _cache_lock = threading.Lock()
 CACHE_MAX = 256
 CACHE_MAX_BYTES = 192 * 1048576
