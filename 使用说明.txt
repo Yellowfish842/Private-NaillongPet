@@ -6,9 +6,10 @@
 Windows：双击「启动奶龙.bat」。
 macOS：双击「启动奶龙.command」。
 
-两个启动器只做三件事：找到 Python、没有 .venv 就按
-nailongpet/NailongPet_Materials/requirements.txt 装依赖、把参数转给
-nailongpet/launch.py。不提供 .app / 压缩包分发，mac 与 win 各只有这一个入口。
+启动器只做两件事：找到 Python 解释器、把参数转给 nailongpet/launch.py。
+首次运行时 launch.py 会自己建 .venv 并按
+nailongpet/NailongPet_Materials/requirements.txt 装依赖（需要联网）。
+不提供 .app / 压缩包分发，mac 与 win 各只有这一个入口。
 
 主要功能
 --------
