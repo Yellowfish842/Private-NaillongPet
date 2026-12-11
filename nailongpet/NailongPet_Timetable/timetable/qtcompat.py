@@ -72,22 +72,6 @@ QShortcut = QtWidgets.QShortcut
 DIALOG_ACCEPTED = 1
 
 
-def enable_high_dpi() -> str:
-    try:
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    except Exception:                    # noqa: BLE001
-        pass
-    policy = "default"
-    try:
-        rounding = Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(rounding)
-        policy = "PassThrough"
-    except Exception:                    # noqa: BLE001 - Qt < 5.14 没这个枚举
-        policy = "unavailable"
-    return policy
-
-
 UI_FONT_CANDIDATES = (
     "Microsoft YaHei UI",
     "Microsoft YaHei",
@@ -129,10 +113,6 @@ def exec_dialog(dialog) -> int:
     return int(dialog.exec_())
 
 
-def exec_app(app) -> int:
-    return int(app.exec_())
-
-
 def exec_menu(menu, global_pos) -> None:
     menu.exec_(global_pos)
 
@@ -154,7 +134,6 @@ __all__ = [
     "QDate",
     "QFontDatabase",
     "QGuiApplication",
-    "enable_high_dpi",
     "QDesktopServices",
     "QUrl",
     "QDateTime",
@@ -207,7 +186,6 @@ __all__ = [
     "Qt",
     "Signal",
     "Slot",
-    "exec_app",
     "exec_dialog",
     "exec_menu",
     "is_deleted",

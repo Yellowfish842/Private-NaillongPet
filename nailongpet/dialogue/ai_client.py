@@ -121,14 +121,6 @@ VERIFY_WRAPUP = (
 _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四",
              "星期五", "星期六", "星期日")
 
-_TECH_CONTENT_RULE = (
-    "干活内容保真规则：代码、数学公式（LaTeX）、JSON、表格和写入文件的"
-    "文本内容必须技术准确、使用规范表达——代码注释与标识符里不要夹带"
-    "角色口癖，公式符号该用 h 就用 h、该用 c 就用 c，不要为了语气改写；"
-    "角色语气只出现在面向主人解说的自然语言部分。"
-)
-
-
 def _current_date_hint(config=None):
     import datetime
     today = (config or {}).get("_today") or datetime.date.today()

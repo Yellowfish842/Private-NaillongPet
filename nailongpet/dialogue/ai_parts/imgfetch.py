@@ -5,13 +5,12 @@ import tempfile
 from pathlib import Path
 
 from .. import ai_config
-from ..markdown_render import extract_image_urls
 from .http import requests
 
 __all__ = [
     "MAX_IMAGE_BYTES", "MAX_IMAGES_PER_REPLY", "image_cache_dir",
     "cached_image_path", "download_image", "download_image_ex",
-    "download_images", "image_dims", "prepare_vision_copy",
+"image_dims", "prepare_vision_copy",
     "embed_hint", "extract_image_urls",
     "register_preview", "full_for_preview", "is_registered_original",
 ]
@@ -121,6 +120,21 @@ def download_image_ex(url, dest_dir=None, timeout=DOWNLOAD_TIMEOUT,
     except OSError:
         return None, "本地写入失败"
     return str(path), None
+
+
+_IMG_MD_RE = re.compile(r"!\[([^\]\n]*)\]\((https?://[^)\s]+)\)")
+
+
+def extract_image_urls(text, cap=None):
+    seen, out = set(), []
+    for m in _IMG_MD_RE.finditer(text or ""):
+        u = m.group(2).rstrip(".,;、。！？!?")
+        if u.startswith(("http://", "https://")) and u not in seen:
+            seen.add(u)
+            out.append(u)
+            if cap is not None and len(out) >= cap:
+                break
+    return out
 
 
 def download_image(url, dest_dir=None, timeout=DOWNLOAD_TIMEOUT,
@@ -265,17 +279,3 @@ def full_for_preview(url):
 
 def is_registered_original(url):
     return url in set(_preview_map().values())
-
-
-def download_images(urls, progress=None):
-    out = {}
-    for u in (urls or [])[:MAX_IMAGES_PER_REPLY]:
-        p = download_image(u)
-        if p:
-            out[u] = p
-        if callable(progress):
-            try:
-                progress(u, p)
-            except Exception:
-                pass
-    return out

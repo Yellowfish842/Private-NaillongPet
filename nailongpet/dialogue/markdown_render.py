@@ -12,18 +12,6 @@ _IMG_TOKEN_RE = re.compile("\x01IMG(\\d+)\x01")
 _CODE_SPAN_RE = re.compile(r"(`+)([^`\n]+)\1")
 
 
-def extract_image_urls(text, cap=None):
-    seen, out = set(), []
-    for m in _IMG_MD_RE.finditer(text or ""):
-        u = m.group(2).rstrip(".,;、。！？!?")
-        if u.startswith(("http://", "https://")) and u not in seen:
-            seen.add(u)
-            out.append(u)
-            if cap is not None and len(out) >= cap:
-                break
-    return out
-
-
 def _full_for_preview(url):
     try:
         from .ai_parts.imgfetch import full_for_preview

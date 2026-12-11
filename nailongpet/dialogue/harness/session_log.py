@@ -14,7 +14,6 @@ KIND_VERIFY = "verify"
 KIND_DONE = "done"
 KIND_FAILED = "failed"
 KIND_CANCELLED = "cancelled"
-KIND_MODE = "mode"
 
 
 class SessionLog:
@@ -114,8 +113,3 @@ def get_session_log():
         from .. import ai_config
         _default = SessionLog(ai_config._config_dir() / "session_events")
     return _default
-
-
-def set_session_log(log):
-    global _default
-    _default = log

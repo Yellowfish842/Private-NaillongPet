@@ -43,19 +43,9 @@ PALETTE = {
 }
 
 # 聊天正文/气泡用的颜色别名，全部派生自 PALETTE，避免第二份色表。
-PAPER = PALETTE["paper"]
-PAPER_2 = PALETTE["paper2"]
-EDGE = PALETTE["border"]
-INK = PALETTE["ink"]
-INK_TITLE = PALETTE["title"]
 HINT = PALETTE["hint"]
 GOLD = PALETTE["gold"]
-GOLD_HI = PALETTE["gold_hi"]
-GOLD_DEEP = PALETTE["gold_deep"]
-GOLD_FILL = PALETTE["gold_fill"]
 ACCENT = PALETTE["accent"]
-LINK_GOLD = PALETTE["link"]
-ICON_GOLD = PALETTE["icon"]
 CHIP_LINK = PALETTE["title"]
 CHIP_BG = PALETTE["chip_bg"]
 BUBBLE_AI_BG = PALETTE["bubble_ai_bg"]

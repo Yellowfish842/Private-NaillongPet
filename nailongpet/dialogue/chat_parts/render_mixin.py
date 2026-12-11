@@ -7,9 +7,8 @@ from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
 from .. import math_render
 from .. import ui_kit as _uic
-from ..ai_parts.imgfetch import cached_image_path
-from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
-                               extract_image_urls)
+from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
+from ..markdown_render import _esc_html, _fit_display_width, _md_html
 from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
                      _history_save, _history_clear, _new_session_dict,
                      _sessions_save)
