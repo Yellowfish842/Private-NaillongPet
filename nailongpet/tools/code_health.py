@@ -9,6 +9,7 @@
   3. 完全相同的函数体（复制粘贴）
   4. 死代码：方法级 + 传递性（只被死代码引用的也算死）
   5. 模块级循环 import（含 `from . import x` 这类边）
+  6. PALETTE 色值在 colors.py 之外被重抄
 
 只报告：长且分支多的函数、参数过多、`except ...: pass` 热点。
 """
@@ -504,7 +505,9 @@ def check_dead(scans):
         if base in dynamic:
             exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, "getattr 派发"))
             continue
-        if base in strings and sym.kind != "method":   # 方法不走名字派发
+        # 短名/常用词（icon、clear…）出现在字符串里多半是 dict key，不算派发
+        distinctive = len(base) >= 8 or "_" in base
+        if base in strings and distinctive and sym.kind != "method":
             why = ("公开导出" if sym.qual in scans[sym.module][2]._exports
                    else "字符串派发")
             exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, why))
@@ -529,6 +532,28 @@ def _live_modules(scans):
             if nxt in scans and nxt not in live:
                 queue.append(nxt)
     return live
+
+
+def check_palette_leaks(scans):
+    """PALETTE 的色值不该在别的文件里再抄一遍（唯一来源 colors.py）。"""
+    import importlib.util
+    colors_path = Path(__file__).resolve().parents[1] / "colors.py"
+    spec = importlib.util.spec_from_file_location("_np_colors", colors_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    PALETTE = module.PALETTE
+    values = {v.lower(): k for k, v in PALETTE.items()}
+    allowed = {"colors.py", "ui_kit.py"}
+    hits = []
+    for _module, (path, src, _scan) in scans.items():
+        if is_test(path) or path.name in allowed or "tools" in path.parts:
+            continue
+        for lineno, line in enumerate(src.splitlines(), 1):
+            low = line.lower()
+            for value, key in values.items():
+                if value in low:
+                    hits.append((path, lineno, key, value))
+    return hits
 
 
 def report_long(scans):
@@ -577,6 +602,7 @@ def main(argv):
     cycles = check_cycles(scans)
     longs = report_long(scans)
     silent = report_silent(scans)
+    leaks = check_palette_leaks(scans)
 
     print("扫描 %d 个模块" % len(scans))
     print("未使用 import: %d" % len(unused))
@@ -599,6 +625,10 @@ def main(argv):
         for module, qual, line, _kind, why in exempt[:40]:
             print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
     print("循环 import: %d 组" % len(cycles))
+    print("PALETTE 色值外泄: %d" % len(leaks))
+    for path, line, key, value in leaks[:10]:
+        print("  %s:%d %s=%s（应从 colors.PALETTE 取）"
+              % (path.relative_to(ROOT), line, key, value))
     for cycle in cycles[:5]:
         print("  " + " ↔ ".join(cycle))
 
@@ -619,11 +649,13 @@ def main(argv):
             tag = "  ← 业务路径，建议补日志"
         print("  %3d %s%s" % (count, path, tag))
 
-    problems = len(unused) + len(dups) + len(redefs) + len(dead) + len(cycles)
+    problems = (len(unused) + len(dups) + len(redefs) + len(dead)
+                + len(cycles) + len(leaks))
     if problems:
         print("\n发现 %d 处问题%s" % (problems, "，--strict 判定失败" if strict else ""))
         return 1 if strict else 0
-    print("\n体检通过：无未用 import、无重名覆盖、无重复函数、无死代码、无循环 import")
+    print("\n体检通过：无未用 import、无重名覆盖、无重复函数、无死代码、"
+          "无循环 import、无色值外泄")
     return 0
 
 

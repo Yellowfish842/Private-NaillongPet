@@ -57,6 +57,9 @@ FILES = {
         def unused_save():
             return 1
     """,
+    "pkg/mod_color.py": """
+        COLOR = "#e8c96a"
+    """,
     "pkg/mod_dup.py": """
         def fmt():
             return "a"
@@ -213,6 +216,9 @@ def main():
               any("mod_cycle_a" in c and "mod_cycle_b" in c for c in flat), flat)
         check("包 __init__ 与子模块的父子边不误报",
               not any("pkg" in c.split(" → ") for c in flat), flat)
+        leaks = ch.check_palette_leaks(scans)
+        check("PALETTE 色值外泄被抓到",
+              any(str(p).endswith("mod_color.py") for p, _l, _k, _v in leaks), leaks)
         check("property setter 不报重名", not any(q.endswith(".width") for _m, q, _f, _s in dups), dups)
         check("property 存取器不报死方法",
               not any(q.endswith(".width") for _m, q, _l, _k in dead), dead_names)

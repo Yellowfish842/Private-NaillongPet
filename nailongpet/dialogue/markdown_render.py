@@ -1,6 +1,8 @@
 import re
 import unicodedata
 
+from ..colors import BUBBLE_AI_EDGE, LINK, TITLE
+
 
 def _esc_html(s):
     return (s.replace("&", "&amp;").replace("<", "&lt;")
@@ -83,14 +85,14 @@ class _ImgTokens:
             name = name_from_url(full or url, alt)
             icon = ('<a href="img:%s">\N{FRAME WITH PICTURE} %s</a>'
                     % (payload, _esc_html(name)))
-            save = ('<a href="dl:%s" style="color:#a16207; '
-                    'text-decoration:none;">&nbsp;⬇&nbsp;下载</a>'
+            save = (('<a href="dl:%s" style="color:' + LINK + '; '
+                     'text-decoration:none;">&nbsp;⬇&nbsp;下载</a>')
                     % payload)
             if local:
                 hint = ("悬停图标预览 · 点 ⬇ 保存原图" if full
                         else "悬停图标预览 · 点 ⬇ 保存图片")
-                return ('%s%s<div style="font-size:10px; color:#a16207;">'
-                        '%s</div>' % (icon, save, hint))
+                return (('%s%s<div style="font-size:10px; color:'
+                         + LINK + ';">%s</div>') % (icon, save, hint))
             return ('%s%s<div style="font-size:10px; color:#b09a70;">'
                     '图片尚未缓存，点 ⬇ 下载</div>' % (icon, save))
         return _IMG_TOKEN_RE.sub(_sub, html)
@@ -411,10 +413,10 @@ def _table_html(header, rows, aligns=None):
         tds = "".join(_cell("td", _md_inline(_esc_html(c)), aligns[k])
                       for k, c in enumerate(cells))
         trs += "<tr>%s</tr>" % tds
-    return ('<table width="100%%" border="1" bordercolor="#f0e2b6" '
-            'cellspacing="0" cellpadding="4" '
-            'style="font-size:12px; margin:4px 0;">'
-            '<tr>%s</tr>%s</table>' % (ths, trs))
+    return (('<table width="100%%" border="1" bordercolor="' + BUBBLE_AI_EDGE
+             + '" cellspacing="0" cellpadding="4" '
+             'style="font-size:12px; margin:4px 0;">'
+             '<tr>%s</tr>%s</table>') % (ths, trs))
 
 
 _LIST_RE = None
@@ -483,20 +485,21 @@ def _md_html(text, code_key=None, code_sink=None, images=None):
                 idx = len(code_sink)
                 code_sink.append(code_text)
                 if code_key:
-                    copy_link = (' &nbsp;<a href="copy:%s:%d" '
-                                 'style="color:#a16207; font-size:10px; '
-                                 'text-decoration:none;">复制代码</a>'
+                    copy_link = ((' &nbsp;<a href="copy:%s:%d" '
+                                  'style="color:' + LINK + '; font-size:10px; '
+                                  'text-decoration:none;">复制代码</a>')
                                  % (code_key, idx))
             code_html = _esc_html(code_text).replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;")
             code_html = re.sub(r"  +",
                                lambda m: "&nbsp;" * len(m.group()), code_html)
             code_html = code_html.replace("\n", "<br>")
-            out.append('<div style="font-size:10px; color:#b09a70; '
-                       'margin:4px 0 0 0;">%s%s</div>'
-                       '<table width="100%%" cellspacing="0" cellpadding="6" '
-                       'border="1" bordercolor="#f0e2b6" bgcolor="#fdf9ec">'
-                       '<tr><td style="font-family:Menlo,monospace; '
-                       'font-size:12px;">%s</td></tr></table>'
+            out.append(('<div style="font-size:10px; color:#b09a70; '
+                        'margin:4px 0 0 0;">%s%s</div>'
+                        '<table width="100%%" cellspacing="0" cellpadding="6" '
+                        'border="1" bordercolor="' + BUBBLE_AI_EDGE
+                        + '" bgcolor="#fdf9ec">'
+                        '<tr><td style="font-family:Menlo,monospace; '
+                        'font-size:12px;">%s</td></tr></table>')
                        % (_esc_html(lang or "代码"), copy_link, code_html))
             continue
 
@@ -535,8 +538,8 @@ def _md_html(text, code_key=None, code_sink=None, images=None):
             while i < n and lines[i].strip().startswith(">"):
                 qs.append(lines[i].strip().lstrip(">").strip())
                 i += 1
-            out.append('<div style="color:#8a5a12; border-left:0; '
-                       'padding-left:8px; margin:2px 0;">%s</div>'
+            out.append(('<div style="color:' + TITLE + '; border-left:0; '
+                        'padding-left:8px; margin:2px 0;">%s</div>')
                        % "<br>".join(_md_inline(_esc_html(q)) for q in qs if q))
             continue
 

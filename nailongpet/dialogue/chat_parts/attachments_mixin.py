@@ -159,7 +159,7 @@ class AttachmentsMixin:
             p.setRenderHint(QPainter.Antialiasing, True)
             rect = QRectF(0.5, 0.5, w - 1, h - 1)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#fdf6e3"))
+            p.setBrush(QColor(PALETTE["chip_bg"]))
             p.drawRoundedRect(rect, 8, 8)
             p.setPen(QPen(QColor("#e8dcb8"), 1))
             p.setBrush(Qt.NoBrush)

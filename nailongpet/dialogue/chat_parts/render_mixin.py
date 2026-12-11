@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from PyQt5.QtCore import QUrl, QSize
 from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
-from ...colors import PALETTE
+from ...colors import CHIP_BG, PALETTE
 from .. import math_render
 from .. import ui_kit as _uic
 from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
@@ -334,7 +334,7 @@ class BubbleRenderMixin:
                          else "<div>%s</div>" % tip)
         if message_id:
             links = []
-            btn = ('color:' + PALETTE["title"] + '; background:#fdf6e3;'
+            btn = ('color:' + PALETTE["title"] + '; background:' + CHIP_BG + ';'
                    ' border:1px solid #ecd9a0; font-size:11px;'
                    ' text-decoration:none;')
             btn_retry = ('color:#c0392b; background:#fdf0ee;'

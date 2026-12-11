@@ -18,6 +18,7 @@ except ImportError:
     print("PyQt5 is missing. Install it first: pip install PyQt5")
     sys.exit(1)
 
+from ..colors import PALETTE
 from . import api
 from . import token_store
 from .canvas_client import CanvasClient,CanvasError
@@ -33,7 +34,7 @@ QLabel#sub, QLabel#hint, QLabel#status { color: #8c8371; font-size: 9pt; }
 QLabel#guideTitle { color: #3c321e; font-size: 11pt; font-weight: 600; }
 QLabel#guideBody { color: #6f634c; font-size: 9pt; }
 QLabel#err { color: #a33a2a; background: #fdeeea; border: 1px solid #f3cfc6; border-radius: 8px; padding: 6px 10px; font-size: 9pt; }
-QPushButton { background: #ffe08a; color: #3c321e; border: none; border-radius: 9px; padding: 7px 18px; font-weight: 600; font-size: 9pt; }
+QPushButton { background: %(gold_hi)s; color: #3c321e; border: none; border-radius: 9px; padding: 7px 18px; font-weight: 600; font-size: 9pt; }
 QPushButton:hover { background: #ffd45e; }
 QPushButton:pressed { background: #f3c440; }
 QPushButton#secondary { background: #fffdf7; border: 1px solid #d6cbb2; color: #5f543f; }
@@ -46,10 +47,10 @@ QTabBar::tab { background: transparent; color: #7a7160; padding: 8px 15px; margi
 QTabBar::tab:hover { background: #efe9db; color: #3c321e; }
 QTabBar::tab:selected { background: #fffdf7; color: #3c321e; font-weight: 600; border: 1px solid #e7dfcd; }
 QTabWidget::pane { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 12px; top: -1px; }
-QTreeView, QTableWidget { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: #ffe9a8; selection-color: #3c321e; font-size: 9pt; }
+QTreeView, QTableWidget { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: %(gold_fill)s; selection-color: #3c321e; font-size: 9pt; }
 QTreeView::item { padding: 4px 2px; border: none; }
 QTreeView::item:hover { background: #f7efdc; }
-QTreeView::item:selected { background: #ffe9a8; color: #3c321e; }
+QTreeView::item:selected { background: %(gold_fill)s; color: #3c321e; }
 QHeaderView::section { background: transparent; border: none; border-bottom: 1px solid #e7dfcd; padding: 7px 8px; color: #857c69; font-weight: 600; font-size: 9pt; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: #ded5c2; border-radius: 5px; min-height: 30px; }
@@ -57,7 +58,7 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 QDialog { background: #f5f2ea; }
 QLineEdit { background: #fffdf7; border: 1px solid #d7cdb8; border-radius: 8px; padding: 6px 8px; font-size: 9pt; }
 QLineEdit:focus { border-color: #e0ad2b; }
-"""
+""" % PALETTE
 
 
 STYLE=""
