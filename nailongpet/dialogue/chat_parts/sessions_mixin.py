@@ -51,9 +51,6 @@ class SessionsMixin:
             p = self._cfg.get("persona_prompt") or ""
         return p
 
-    def _persona_enabled(self):
-        return True
-
     def _persona_id(self):
         brain = (self._session or {}).get("brain") or {}
         return ai_config.persona_id_for(

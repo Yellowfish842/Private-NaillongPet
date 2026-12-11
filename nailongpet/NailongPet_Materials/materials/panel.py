@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ...colors import PALETTE
-from ...uihelpers import center_on_screen, notify
+from ...uihelpers import notify
 from .extract import DIALOG_FILTER
 from .service import MaterialsService
 
@@ -480,11 +480,11 @@ class MaterialsPanel(QWidget):
         if hits:
             self._set_status(f"搜索「{q}」：找到 {len(hits)} 份资料")
             if notify:
-                self._bubble(f"找到 {len(hits)} 份资料")
+                notify(self, f"找到 {len(hits)} 份资料")
         else:
             self._set_status(f"搜索「{q}」：没有找到相关资料，换个关键词试试")
             if notify:
-                self._bubble("没找到相关资料")
+                notify(self, "没找到相关资料")
         self._update_count()
         self._update_open_button()
 
@@ -543,9 +543,6 @@ class MaterialsPanel(QWidget):
         self.open_btn.setEnabled(enabled)
         self.delete_btn.setEnabled(enabled)
 
-    def _bubble(self, text: str) -> None:
-        notify(self, text)
-
     def _on_course_changed(self, _index: int) -> None:
         self._refresh()
 
@@ -584,7 +581,7 @@ class MaterialsPanel(QWidget):
 
         self._set_busy(True)
         self._set_status(f"正在删除「{title}」…")
-        self._bubble("正在删除资料…")
+        notify(self, "正在删除资料…")
 
         worker = DeleteWorker(self.service, material_id, self)
         worker.done.connect(self._on_delete_done)
@@ -601,16 +598,16 @@ class MaterialsPanel(QWidget):
         self._refresh()
         if deleted:
             self._set_status("资料已删除")
-            self._bubble("资料已删除")
+            notify(self, "资料已删除")
         else:
             self._set_status("资料不存在，列表已刷新")
-            self._bubble("资料不存在")
+            notify(self, "资料不存在")
 
     def _on_delete_failed(self, message: str) -> None:
         if self._closing:
             return
         self._set_status("删除失败")
-        self._bubble("删除失败")
+        notify(self, "删除失败")
         QMessageBox.critical(self, "删除失败", message or "未知错误")
 
     def _on_add(self) -> None:
@@ -637,7 +634,7 @@ class MaterialsPanel(QWidget):
 
         self._set_busy(True)
         self._set_status(f"正在复制并提取「{Path(path).name}」…")
-        self._bubble("正在添加资料…")
+        notify(self, "正在添加资料…")
 
         worker = AddWorker(self.service, path, course, self)
         worker.done.connect(self._on_add_done)
@@ -654,7 +651,7 @@ class MaterialsPanel(QWidget):
         self._refresh_courses()
         self._refresh()
         self._set_status(f"已添加「{data.get('title', '资料')}」")
-        self._bubble("资料已添加")
+        notify(self, "资料已添加")
         error = str(data.get("error") or "").strip()
         if error:
             QMessageBox.warning(
@@ -668,7 +665,7 @@ class MaterialsPanel(QWidget):
         if self._closing:
             return
         self._set_status("添加失败")
-        self._bubble("添加失败")
+        notify(self, "添加失败")
         QMessageBox.critical(self, "添加失败", message or "未知错误")
 
     def _on_worker_finished(self) -> None:
@@ -750,8 +747,6 @@ class MaterialsPanel(QWidget):
         self.closed.emit()
         super().closeEvent(event)
 
-    def center_on_screen(self) -> None:
-        center_on_screen(self)
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
         if self._worker is not None and self._worker.isRunning():

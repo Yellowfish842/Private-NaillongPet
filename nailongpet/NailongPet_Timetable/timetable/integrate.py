@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .qtcompat import QObject, is_deleted
+from ...uihelpers import center_on_screen
 from .service import TimetableService
 
 
@@ -50,7 +51,7 @@ class TimetableIntegration(QObject):
             return self.panel
 
         self.panel = self._make_panel()
-        self.panel.center_on_screen()
+        center_on_screen(self.panel)
         _present(self.panel)
         _say(self.pet, "课表已打开", 1500)
         return self.panel

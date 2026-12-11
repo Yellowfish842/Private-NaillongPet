@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, time
 
 from ...colors import PALETTE
-from ...uihelpers import center_on_screen, notify
+from ...uihelpers import notify
 from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
 from .grid import WeekGrid
@@ -646,7 +646,7 @@ class TimetablePanel(QWidget):
         data = dialog.course()
         assert data is not None
         self.service.update_course(course.id, **data)
-        self._bubble("课程已更新")
+        notify(self, "课程已更新")
         self._load(refresh=True, select=self._selected.id if self._selected else None)
         self._set_status("已更新课程「{0}」".format(data["name"]))
 
@@ -668,7 +668,7 @@ class TimetablePanel(QWidget):
         self._selected = None
         self.grid.set_selected(None)
         self._load(refresh=True)
-        self._bubble("课节已删除")
+        notify(self, "课节已删除")
         self._set_status("已删除一条课节")
 
     def _on_slot_activated(self, weekday: int, period: int) -> None:
@@ -703,7 +703,7 @@ class TimetablePanel(QWidget):
             note=payload["note"],
         )
         self._load(refresh=True, select=session_id)
-        self._bubble("课节已添加")
+        notify(self, "课节已添加")
         self._set_status("已添加「{0}」".format(payload.get("course_name") or "课节"))
 
     def _edit_session(self, session: object) -> None:
@@ -734,7 +734,7 @@ class TimetablePanel(QWidget):
             note=payload["note"],
         )
         self._load(refresh=True, select=int(session.id))
-        self._bubble("课节已更新")
+        notify(self, "课节已更新")
         self._set_status("已更新课节")
 
     def _new_course(self) -> None:
@@ -747,7 +747,7 @@ class TimetablePanel(QWidget):
         self.service.add_course(**data)
         self._load(refresh=True)
         self._set_status("已添加课程「{0}」，接着加课节吧".format(data["name"]))
-        self._bubble("课程已添加")
+        notify(self, "课程已添加")
 
     def _edit_term(self) -> None:
         dialog = TermDialog(self._board.term, parent=self)
@@ -760,7 +760,7 @@ class TimetablePanel(QWidget):
         self._load(refresh=True, reset_week=True)
         self._set_status("学期已更新：{0} · 共 {1} 周".format(
             data["name"] or "我的课表", data["weeks"]))
-        self._bubble("学期已更新")
+        notify(self, "学期已更新")
 
     def _on_grid_menu(self, session: object, global_pos: object) -> None:
         menu = QMenu(self)
@@ -807,8 +807,3 @@ class TimetablePanel(QWidget):
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
 
-    def _bubble(self, text: str) -> None:
-        notify(self, text)
-
-    def center_on_screen(self) -> None:
-        center_on_screen(self)

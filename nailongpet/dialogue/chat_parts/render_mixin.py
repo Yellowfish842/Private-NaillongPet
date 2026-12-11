@@ -1088,8 +1088,7 @@ class BubbleRenderMixin:
         self._refresh_sidebar()
 
     def _greeting_text(self):
-        prompt = (self._effective_persona() if self._persona_enabled()
-                  else "").strip()
+        prompt = self._effective_persona().strip()
         m = re.search(r"你是([\u4e00-\u9fa5A-Za-z0-9]{1,12})", prompt)
         name = m.group(1) if m else ""
         if name and not any(w in name for w in ("一个", "一名", "只")):

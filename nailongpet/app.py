@@ -16,6 +16,7 @@ except ImportError:
     pass
 
 from .colors import WHITE
+from .uihelpers import center_on_screen
 from .canvas.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
 from .windowops import present
@@ -152,7 +153,7 @@ class UnifiedApp:
         panel = MaterialsPanel(self.service, notify=self.pet.show_bubble)
         self.panel = panel
         panel.closed.connect(lambda: self._panel_closed(panel))
-        panel.center_on_screen()
+        center_on_screen(panel)
         present(panel)
         self.pet.show_bubble("资料库已打开", 1500)
 
