@@ -88,6 +88,7 @@ class ModuleScan(ast.NodeVisitor):
         self.from_imports = {}     # 本地名 -> (level, module | None, 原名)
         self.uses = set()
         self.local_scopes = []
+        self.global_scopes = []
         self.owner = None
         self.kinds = ["module"]
         self._names = [{}]
@@ -102,6 +103,14 @@ class ModuleScan(ast.NodeVisitor):
 
     # ---- 定义 ----
     def _define(self, node):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id.isidentifier():
+                    self._record(Symbol(self.module, target.id, "var", node.lineno))
+            return
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            self._record(Symbol(self.module, node.target.id, "var", node.lineno))
+            return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             kind = "class" if isinstance(node, ast.ClassDef) else "def"
             self._record(Symbol(self.module, node.name, kind, node.lineno))
@@ -150,6 +159,9 @@ class ModuleScan(ast.NodeVisitor):
 
     # ---- 引用 ----
     def _ref(self, name):
+        if any(name in scope for scope in self.global_scopes):
+            self.name_refs.append((self.owner, name))
+            return
         if any(name in scope for scope in self.local_scopes):
             return
         self.name_refs.append((self.owner, name))
@@ -283,9 +295,15 @@ class ModuleScan(ast.NodeVisitor):
             self.local_types.setdefault(self.owner, {}).update(ann)
         self.kinds.append("function")
         self.local_scopes.append(_bindings(node))
+        declared = set()
+        for child in ast.walk(node):
+            if isinstance(child, (ast.Global, ast.Nonlocal)):
+                declared.update(child.names)
+        self.global_scopes.append(declared)
         for child in node.body:
             self.visit(child)
         self.local_scopes.pop()
+        self.global_scopes.pop()
         self.kinds.pop()
         self.owner = prev
 
@@ -455,6 +473,8 @@ def check_duplicates(scans):
 def check_redefinitions(scans):
     out = []
     for module, (_p, _src, scan) in scans.items():
+        if is_test(scan.path):
+            continue        # 测试里同名局部赋值是常态，不算覆盖
         for qual, first, second in scan.duplicates:
             out.append((module, qual, first, second))
     return out
@@ -835,6 +855,11 @@ def check_dead(scans):
         for target in edges.get((module, qual), ()):
             visit(*target)
 
+    mentioned = set()
+    for _m, (_p, _s, scan) in scans.items():
+        mentioned.update(n for _o, n in scan.name_refs)
+        mentioned.update(a for _o, _c, a in scan.attr_refs)
+
     dead, exempt = [], []
     for module, (_p, _src, scan) in scans.items():
         if is_test(scan.path) or "tools" in scan.path.parts:
@@ -845,6 +870,8 @@ def check_dead(scans):
                 continue
             if key(module, qual) in reachable:
                 continue
+            if sym.kind == "var" and base in mentioned:
+                continue        # 名字在别处被读过（多半是全局状态/Qt 回调），不判死
             if base in dynamic:
                 exempt.append((module, qual, sym.lineno, sym.kind, "getattr 派发"))
                 continue
@@ -993,8 +1020,14 @@ def main(argv):
             print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
     if suspect:
         print("待人工确认（解析不到调用点，不算死代码）: %d" % len(suspect))
-        for module, qual, line, why in suspect[:20]:
-            print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
+        if "--show-suspects" in argv:
+            for module, qual, line, why in suspect:
+                path = scans[module][2].path.relative_to(ROOT)
+                print("  %s:%d %s（%s）" % (path, line, qual, why))
+        else:
+            for module, qual, line, why in suspect[:10]:
+                print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
+            print("  …（用 --show-suspects 看全部 %d 条，含 file:line）" % len(suspect))
     print("循环 import: %d 组" % len(cycles))
     print("PALETTE 色值外泄: %d" % len(leaks))
     for path, line, key, value in leaks[:10]:

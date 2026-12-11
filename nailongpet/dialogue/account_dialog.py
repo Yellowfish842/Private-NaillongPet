@@ -5,7 +5,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import icons
-from .login_parts.login_flow_mixin import _ModelListWorker, _TestWorker
+from .login_parts.model_workers import _ModelListWorker, _TestWorker
 from ..colors import PALETTE
 from .ui_kit import apply_chat_style
 

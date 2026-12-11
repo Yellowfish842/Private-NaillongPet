@@ -31,17 +31,9 @@ PALETTE = {
 }
 
 # 常用别名：老代码按名字取色时用这些，值仍以 PALETTE 为准。
-INK = PALETTE["ink"]
 TITLE = PALETTE["title"]
 HINT = PALETTE["hint"]
-BORDER = PALETTE["border"]
-PAPER = PALETTE["paper"]
-PAPER_2 = PALETTE["paper2"]
 GOLD = PALETTE["gold"]
-GOLD_HI = PALETTE["gold_hi"]
-GOLD_DEEP = PALETTE["gold_deep"]
-GOLD_FILL = PALETTE["gold_fill"]
-ICON = PALETTE["icon"]
 ACCENT = PALETTE["accent"]
 LINK = PALETTE["link"]
 WHITE = PALETTE["card"]

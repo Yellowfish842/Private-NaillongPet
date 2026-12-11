@@ -4,25 +4,9 @@ from datetime import date
 
 from . import weeks as wk
 from .model import Board, COLOR_PALETTE, DEFAULT_COLOR, Session, Term
-from .qtcompat import (
-    DIALOG_ACCEPTED,
-    QCheckBox,
-    QComboBox,
-    QDate,
-    QDateEdit,
-    QDialog,
-    QDialogButtonBox,
-    QDoubleSpinBox,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QSpinBox,
-    Qt,
-    QVBoxLayout,
-    exec_dialog,
-)
+from PyQt5.QtCore import QDate, Qt
+from PyQt5.QtWidgets import QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout
+from .qtcompat import DIALOG_ACCEPTED, exec_dialog
 
 NEW_COURSE = "__new_course__"
 

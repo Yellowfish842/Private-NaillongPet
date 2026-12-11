@@ -61,9 +61,6 @@ QLineEdit:focus { border-color: #e0ad2b; }
 """ % PALETTE
 
 
-STYLE=""
-
-
 def current_canvas_base():
     return (os.environ.get("CANVAS_BASE_URL","").strip()
             or token_store.get_base(token_store.DEFAULT_BASE_URL)).rstrip("/")

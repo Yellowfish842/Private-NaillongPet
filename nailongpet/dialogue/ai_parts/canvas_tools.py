@@ -10,7 +10,8 @@ def _api():
     return api
 
 
-def _has_token():
+def canvas_available():
+    """有 token 才谈得上调用 Canvas。"""
     if os.environ.get("CANVAS_TOKEN", "").strip():
         return True
     try:
@@ -18,10 +19,6 @@ def _has_token():
         return bool(token_store.get_token())
     except Exception:
         return False
-
-
-def canvas_available():
-    return _has_token()
 
 
 def _int_arg(value, default, low, high):
@@ -195,7 +192,7 @@ def _tool_canvas_data(args, config):
     action = str(args.get("action") or "").strip().lower()
     if action not in ("assignments", "upcoming", "courses", "materials"):
         return None
-    if not _has_token():
+    if not canvas_available():
         return ("本机还没有保存 Canvas 访问令牌，暂时读不到 Canvas。"
                 "请告诉用户：在桌宠「作业」或「查看详情」窗口的设置里"
                 "填写 Canvas 地址和 token 后，我就能直接查课程、作业和"

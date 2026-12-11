@@ -8,31 +8,10 @@ from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
 from .grid import WeekGrid
 from .model import Board, Session, Term, parse_hhmm
-from .qtcompat import (
-    DIALOG_ACCEPTED,
-    QAbstractItemView,
-    QCheckBox,
-    QColor,
-    QComboBox,
-    QFrame,
-    QHBoxLayout,
-    QKeySequence,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QMenu,
-    QMessageBox,
-    QPushButton,
-    QScrollArea,
-    QShortcut,
-    QTimer,
-    QVBoxLayout,
-    QWidget,
-    Qt,
-    Signal,
-    exec_dialog,
-    exec_menu,
-)
+from PyQt5.QtCore import pyqtSignal as Signal, QTimer, Qt
+from PyQt5.QtGui import QColor, QKeySequence
+from PyQt5.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QShortcut, QVBoxLayout, QWidget
+from .qtcompat import DIALOG_ACCEPTED, exec_dialog, exec_menu
 from .service import TimetableService
 
 

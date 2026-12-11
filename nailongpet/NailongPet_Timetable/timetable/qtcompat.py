@@ -1,76 +1,12 @@
+"""时间表面板用到的 Qt 辅助：只保留有行为的部分。
+
+Qt 类直接从 PyQt5 导入即可，这层不再做别名转发（requirements 只钉 PyQt5）。
+"""
 from __future__ import annotations
 
-from PyQt5 import QtCore, QtGui, QtWidgets
-from PyQt5 import sip
-from PyQt5.QtCore import pyqtSignal as Signal
-from PyQt5.QtCore import pyqtSlot as Slot
-
-Qt = QtCore.Qt
-QObject = QtCore.QObject
-QTimer = QtCore.QTimer
-QThread = QtCore.QThread
-QPoint = QtCore.QPoint
-QPointF = QtCore.QPointF
-QRect = QtCore.QRect
-QRectF = QtCore.QRectF
-QSize = QtCore.QSize
-QDate = QtCore.QDate
-QUrl = QtCore.QUrl
-QDateTime = QtCore.QDateTime
-
-QColor = QtGui.QColor
-QBrush = QtGui.QBrush
-QPen = QtGui.QPen
-QFont = QtGui.QFont
-QFontDatabase = QtGui.QFontDatabase
-QPixmap = QtGui.QPixmap
-QPainter = QtGui.QPainter
-QPainterPath = QtGui.QPainterPath
-QLinearGradient = QtGui.QLinearGradient
-QFontMetrics = QtGui.QFontMetrics
-QIcon = QtGui.QIcon
-QDesktopServices = QtGui.QDesktopServices
-QKeySequence = QtGui.QKeySequence
-
-QApplication = QtWidgets.QApplication
-QGuiApplication = QtGui.QGuiApplication
-QWidget = QtWidgets.QWidget
-QDialog = QtWidgets.QDialog
-QFrame = QtWidgets.QFrame
-QLabel = QtWidgets.QLabel
-QPushButton = QtWidgets.QPushButton
-QToolButton = QtWidgets.QToolButton
-QComboBox = QtWidgets.QComboBox
-QLineEdit = QtWidgets.QLineEdit
-QDateEdit = QtWidgets.QDateEdit
-QSpinBox = QtWidgets.QSpinBox
-QDoubleSpinBox = QtWidgets.QDoubleSpinBox
-QCheckBox = QtWidgets.QCheckBox
-QPlainTextEdit = QtWidgets.QPlainTextEdit
-QTextBrowser = QtWidgets.QTextBrowser
-QScrollArea = QtWidgets.QScrollArea
-QListWidget = QtWidgets.QListWidget
-QListWidgetItem = QtWidgets.QListWidgetItem
-QTableWidget = QtWidgets.QTableWidget
-QTableWidgetItem = QtWidgets.QTableWidgetItem
-QHeaderView = QtWidgets.QHeaderView
-QAbstractItemView = QtWidgets.QAbstractItemView
-QMessageBox = QtWidgets.QMessageBox
-QDialogButtonBox = QtWidgets.QDialogButtonBox
-QVBoxLayout = QtWidgets.QVBoxLayout
-QHBoxLayout = QtWidgets.QHBoxLayout
-QGridLayout = QtWidgets.QGridLayout
-QFormLayout = QtWidgets.QFormLayout
-QSizePolicy = QtWidgets.QSizePolicy
-QMenu = QtWidgets.QMenu
-QToolTip = QtWidgets.QToolTip
-QStyle = QtWidgets.QStyle
-QSplitter = QtWidgets.QSplitter
-
-QShortcut = QtWidgets.QShortcut
+from PyQt5 import QtGui, sip
 
 DIALOG_ACCEPTED = 1
-
 
 UI_FONT_CANDIDATES = (
     "Microsoft YaHei UI",
@@ -83,8 +19,9 @@ UI_FONT_CANDIDATES = (
 
 
 def pick_ui_family() -> str:
+    """挑一个本机存在的中文 UI 字体；没有就返回空串让 Qt 用默认。"""
     try:
-        families = set(QFontDatabase().families())
+        families = set(QtGui.QFontDatabase().families())
     except Exception:                    # noqa: BLE001 - 没有字体库就退回默认
         return ""
     for name in UI_FONT_CANDIDATES:
@@ -93,23 +30,24 @@ def pick_ui_family() -> str:
     return ""
 
 
-def ui_font(pixel_size: int = 14, bold: bool = False) -> QFont:
+def ui_font(pixel_size: int = 14, bold: bool = False) -> QtGui.QFont:
     family = pick_ui_family()
-    font = QFont(family) if family else QFont()
+    font = QtGui.QFont(family) if family else QtGui.QFont()
     font.setPixelSize(max(8, int(pixel_size)))
     font.setBold(bool(bold))
     try:
-        font.setHintingPreference(QFont.PreferFullHinting)
-    except Exception:                    # noqa: BLE001
+        font.setHintingPreference(QtGui.QFont.PreferFullHinting)
+    except Exception:                    # noqa: BLE001 - 老 Qt 没有这个枚举
         pass
     try:
-        font.setStyleStrategy(QFont.PreferAntialias)
+        font.setStyleStrategy(QtGui.QFont.PreferAntialias)
     except Exception:                    # noqa: BLE001
         pass
     return font
 
 
 def exec_dialog(dialog) -> int:
+    """exec_() 的返回码在 PyQt5 里是 int，这里只做类型归一。"""
     return int(dialog.exec_())
 
 
@@ -118,75 +56,7 @@ def exec_menu(menu, global_pos) -> None:
 
 
 def is_deleted(widget) -> bool:
+    """窗口可能已经被 Qt 销毁，访问属性前先用 sip 判定。"""
     if widget is None:
         return True
     return bool(sip.isdeleted(widget))
-
-
-__all__ = [
-    "DIALOG_ACCEPTED",
-    "QAbstractItemView",
-    "QApplication",
-    "QBrush",
-    "QCheckBox",
-    "QColor",
-    "QComboBox",
-    "QDate",
-    "QFontDatabase",
-    "QGuiApplication",
-    "QDesktopServices",
-    "QUrl",
-    "QDateTime",
-    "QDateEdit",
-    "QDialog",
-    "QDialogButtonBox",
-    "QDoubleSpinBox",
-    "QFont",
-    "QFontMetrics",
-    "QFormLayout",
-    "QFrame",
-    "QGridLayout",
-    "QHBoxLayout",
-    "QHeaderView",
-    "QIcon",
-    "QKeySequence",
-    "QLabel",
-    "QLineEdit",
-    "QLinearGradient",
-    "QListWidget",
-    "QListWidgetItem",
-    "QMenu",
-    "QMessageBox",
-    "QObject",
-    "QPainter",
-    "QPainterPath",
-    "QPen",
-    "QPixmap",
-    "QPlainTextEdit",
-    "QPoint",
-    "QPointF",
-    "QRect",
-    "QRectF",
-    "QScrollArea",
-    "QShortcut",
-    "QSize",
-    "QSizePolicy",
-    "QSplitter",
-    "QSpinBox",
-    "QStyle",
-    "QTableWidget",
-    "QTableWidgetItem",
-    "QTextBrowser",
-    "QThread",
-    "QTimer",
-    "QToolButton",
-    "QToolTip",
-    "QVBoxLayout",
-    "QWidget",
-    "Qt",
-    "Signal",
-    "Slot",
-    "exec_dialog",
-    "exec_menu",
-    "is_deleted",
-]

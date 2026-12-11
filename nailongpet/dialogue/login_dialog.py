@@ -102,7 +102,7 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         self._cb_persona_preset = QComboBox()
         self._cb_persona_preset.setToolTip(
             "人设固定为两套，不能自定义；选中谁，对话口吻和桌面形象一起切换")
-        for pid, name, _card in ai_config.load_persona_presets():
+        for pid, name, _card in list(ai_config.PERSONA_PRESETS):
             self._cb_persona_preset.addItem(name, pid)
         self._cb_persona_preset.currentIndexChanged.connect(
             self._on_preset_changed)

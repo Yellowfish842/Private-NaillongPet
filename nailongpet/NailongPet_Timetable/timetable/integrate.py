@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from .qtcompat import QObject, is_deleted
+from PyQt5.QtCore import QObject
+from .qtcompat import is_deleted
 from ...uihelpers import center_on_screen
 from .service import TimetableService
 

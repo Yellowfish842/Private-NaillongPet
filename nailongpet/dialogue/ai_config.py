@@ -240,10 +240,6 @@ def chat_theme():
     return "classic" if load_config().get("chat_theme") == "classic" else "minimal"
 
 
-def load_persona_presets():
-    return list(PERSONA_PRESETS)
-
-
 def sys_platform():
     import sys
     return sys.platform

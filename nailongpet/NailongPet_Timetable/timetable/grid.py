@@ -5,24 +5,10 @@ from datetime import date, datetime, time
 from ...colors import PALETTE, WHITE
 from . import weeks as wk
 from .model import Board, Session, parse_hhmm
-from .qtcompat import (
-    QColor,
-    QFont,
-    ui_font,
-    QFontMetrics,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPoint,
-    QRect,
-    QRectF,
-    QSize,
-    QSizePolicy,
-    QToolTip,
-    QWidget,
-    Qt,
-    Signal,
-)
+from PyQt5.QtCore import pyqtSignal as Signal, QPoint, QRect, QRectF, QSize, Qt
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PyQt5.QtWidgets import QSizePolicy, QToolTip, QWidget
+from .qtcompat import ui_font
 
 BG = "#fffdf5"
 HEADER_BG = "#fff4cf"
