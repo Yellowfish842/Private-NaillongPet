@@ -1,13 +1,14 @@
-奶龙桌宠 课程成品
+奶龙桌宠 使用说明
 ====================
 
 启动方法
 --------
 Windows：双击「启动奶龙.bat」。
-macOS：双击「启动奶龙.command」；也可以直接打开「奶龙桌宠.app」。
+macOS：双击「启动奶龙.command」。
 
-首次启动会检查运行依赖。若项目内还没有 .venv，启动器会按
-nailongpet/NailongPet_Materials/requirements.txt 创建并安装依赖，需要联网。
+两个启动器只做三件事：找到 Python、没有 .venv 就按
+nailongpet/NailongPet_Materials/requirements.txt 装依赖、把参数转给
+nailongpet/launch.py。不提供 .app / 压缩包分发，mac 与 win 各只有这一个入口。
 
 主要功能
 --------

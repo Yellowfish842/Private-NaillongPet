@@ -38,16 +38,7 @@ def _exe_names(name):
 
 def _bin_roots():
     here = Path(__file__).resolve()
-    roots = [here.parents[1], here.parents[2], here.parents[3]]
-    out = []
-    for r in roots:
-        for sub in ("bin", "resources" + os.sep + "bin"):
-            out.append(r / sub)
-    meipass = getattr(os.sys, "_MEIPASS", None) if "sys" in os.sys.modules else None
-    if meipass:
-        out.append(Path(meipass) / "bin")
-        out.append(Path(meipass) / "resources" / "bin")
-    return out
+    return [r / "bin" for r in (here.parents[1], here.parents[2], here.parents[3])]
 
 
 def find_binary(name):
