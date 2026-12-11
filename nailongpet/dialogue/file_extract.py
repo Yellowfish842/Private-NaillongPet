@@ -450,13 +450,6 @@ def _extract_textutil(path):
     return _clip(text, "")
 
 
-def extract_text(path):
-    try:
-        return _extract_text(path)
-    except OSError as exc:
-        return None, "文件读取失败：%s" % (exc.strerror or exc)
-
-
 def _extract_text(path):
     p = Path(path)
     ext = p.suffix.lower()

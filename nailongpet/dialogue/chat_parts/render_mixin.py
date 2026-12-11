@@ -17,6 +17,20 @@ from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
                      _sessions_save)
 
 @dataclass
+class ReplyMeta:
+    """流式回复收尾时的可选元数据；以前是 8 个参数一排排传。"""
+
+    terminated: bool = False
+    tokens: dict | None = None
+    reasoning: str | None = None
+    elapsed: float | None = None
+    files: list | None = None
+    steps: list | None = None
+    thinking_elapsed: float | None = None
+    model: str | None = None
+
+
+@dataclass
 class BubbleContent:
     """一条气泡的可选内容：参数再多也不该长成 20 个位置参数。"""
     pending: bool = False
@@ -750,34 +764,32 @@ class BubbleRenderMixin:
         self._stream_end = None
         self._stream_bubble_start = None
 
-    def _replace_pending_bubble(self, text, error=False, terminated=False,
-                                tokens=None, reasoning=None,
-                                elapsed=None, files=None, steps=None,
-                                thinking_elapsed=None, model=None):
+    def _replace_pending_bubble(self, text, error=False, meta=None):
+        meta = meta or ReplyMeta()
         if self._stream_start is None:
             return
         idx = self._stream_view_index
         self._history_view_messages[idx] = {
             "role": "assistant", "text": text or "", "error": bool(error),
-            "terminated": bool(terminated),
+            "terminated": bool(meta.terminated),
             "id": uuid.uuid4().hex}
-        if tokens and not error:
-            self._history_view_messages[idx]["tokens"] = dict(tokens)
-        if reasoning:
-            self._history_view_messages[idx]["reasoning"] = str(reasoning)
-        if (thinking_elapsed and not error):
+        if meta.tokens and not error:
+            self._history_view_messages[idx]["tokens"] = dict(meta.tokens)
+        if meta.reasoning:
+            self._history_view_messages[idx]["reasoning"] = str(meta.reasoning)
+        if meta.thinking_elapsed and not error:
             self._history_view_messages[idx]["thinking_elapsed"] = \
-                float(thinking_elapsed)
-        if steps and not error:
-            self._history_view_messages[idx]["steps"] = list(steps)
+                float(meta.thinking_elapsed)
+        if meta.steps and not error:
+            self._history_view_messages[idx]["steps"] = list(meta.steps)
         if not error:
             self._history_view_messages[idx]["thinking_expanded"] = False
-        if elapsed is not None and not error:
-            self._history_view_messages[idx]["elapsed"] = elapsed
-        if files and not error:
-            self._history_view_messages[idx]["files"] = list(files)
-        if model and not error:
-            self._history_view_messages[idx]["model"] = str(model)
+        if meta.elapsed is not None and not error:
+            self._history_view_messages[idx]["elapsed"] = meta.elapsed
+        if meta.files and not error:
+            self._history_view_messages[idx]["files"] = list(meta.files)
+        if meta.model and not error:
+            self._history_view_messages[idx]["model"] = str(meta.model)
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -791,22 +803,23 @@ class BubbleRenderMixin:
             edit.setPosition(self._stream_end, QTextCursor.KeepAnchor)
             edit.removeSelectedText()
             self._reset_stream_pending()
-            m = self._history_view_messages[idx]
+            msg = self._history_view_messages[idx]
             self._append_html_region(self._bubble_html(
-                "assistant", m["text"], BubbleContent(
+                "assistant", msg["text"], BubbleContent(
                     error=bool(error),
-                    terminated=bool(m.get("terminated")),
-                    message_id=m["id"],
-                    tokens=m.get("tokens"),
-                    reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
-                    thinking_elapsed=m.get("thinking_elapsed"),
-                    files=m.get("files") or [], steps=m.get("steps"),
-                    model=m.get("model"),
-                    thinking_expanded=bool(m.get("thinking_expanded")))))
+                    terminated=bool(msg.get("terminated")),
+                    message_id=msg["id"],
+                    tokens=msg.get("tokens"),
+                    reasoning=msg.get("reasoning"), elapsed=msg.get("elapsed"),
+                    thinking_elapsed=msg.get("thinking_elapsed"),
+                    files=msg.get("files") or [], steps=msg.get("steps"),
+                    model=msg.get("model"),
+                    thinking_expanded=bool(msg.get("thinking_expanded")))))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
         sb.setValue(sb.maximum() if at_bottom else old_value)
+
 
     def _toggle_thinking(self, key):
         if key == "stream":

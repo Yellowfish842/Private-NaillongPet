@@ -1,4 +1,4 @@
-from .api import get_service, search_docs
+from .api import get_service
 from .service import MaterialsService
 
-__all__ = ["MaterialsService", "get_service", "search_docs"]
+__all__ = ["MaterialsService", "get_service"]

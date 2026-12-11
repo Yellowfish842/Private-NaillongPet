@@ -43,6 +43,15 @@ QT_OVERRIDES = {
     # 文件/流协议方法，由 logging 等调用
     "isatty", "fileno", "write", "flush", "read", "close", "writable",
 }
+# 鸭子类型常见方法名：unknown base 时不能按名字复活，否则 dict.clear 会救活死方法。
+DUCK_NAMES = {
+    "clear", "connect", "disconnect", "get", "set", "items", "keys", "values",
+    "update", "copy", "close", "read", "write", "append", "extend", "pop",
+    "add", "remove", "insert", "sort", "join", "split", "strip", "format",
+    "start", "run", "show", "hide", "move", "resize", "raise_",
+    "setStyleSheet", "setText", "text", "setEnabled", "setVisible", "emit",
+    "exec_", "wait", "is_running", "call", "data", "emit_changed",
+}
 SILENT_PLATFORM = {  # 平台/可选依赖守卫，静默失败是刻意的
     "dialogue/dnd_bridge.py", "petlog.py", "dialogue/ui_kit.py",
     "NailongPet_Timetable/timetable/qtcompat.py",
@@ -59,7 +68,7 @@ class Symbol:
 
 
 class ModuleScan(ast.NodeVisitor):
-    """单模块作用域分析：区分全局引用与局部变量，收集定义/引用。"""
+    """单模块作用域分析：名字引用与属性引用分开收集，属性要能解析到真实符号。"""
 
     def __init__(self, module, path, tree):
         self.module = module
@@ -68,12 +77,19 @@ class ModuleScan(ast.NodeVisitor):
         self.symbols = {}          # qual -> Symbol
         self.methods = []          # Symbol(kind="method")
         self.duplicates = []       # (qual, first_lineno, second_lineno)
-        self.refs = []             # (owner_qual | None, name)
-        self.uses = set()          # 代码里真实使用的名字（不含 import 本身）
+        self.name_refs = []        # (owner_qual | None, name)
+        self.attr_refs = []        # (owner_qual | None, base_name | None, attr)
+        self.import_refs = []      # (owner, level, module, name)
+        self.self_types = {}       # 类 -> {属性: 类名}
+        self.class_bases = {}      # 类 -> [基类简单名]
+        self.local_types = {}      # 函数 -> {变量: 类名}
+        self.aliases = {}          # 本地名 -> 绝对模块名（import x / import x as y）
+        self.from_imports = {}     # 本地名 -> (level, module | None, 原名)
+        self.uses = set()
         self.local_scopes = []
         self.owner = None
         self.kinds = ["module"]
-        self._names = [{}]         # 每层作用域的"名字 -> 行号"，查重名定义
+        self._names = [{}]
         self._exports = set()
 
     def scan(self):
@@ -121,7 +137,7 @@ class ModuleScan(ast.NodeVisitor):
     def _ref(self, name):
         if any(name in scope for scope in self.local_scopes):
             return
-        self.refs.append((self.owner, name))
+        self.name_refs.append((self.owner, name))
 
     def visit_Name(self, node):
         if isinstance(node.ctx, ast.Load):
@@ -129,18 +145,59 @@ class ModuleScan(ast.NodeVisitor):
             self.uses.add(node.id)
 
     def visit_Attribute(self, node):
-        self.refs.append((self.owner, node.attr))
+        chain = []
+        cur = node.value
+        while isinstance(cur, ast.Attribute):
+            chain.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            chain.append(cur.id)
+            chain.reverse()
+            self.attr_refs.append((self.owner, tuple(chain), node.attr))
+        else:
+            self.attr_refs.append((self.owner, None, node.attr))
         self.uses.add(node.attr)
+        self.generic_visit(node)
+
+    def visit_Assign(self, node):
+        cls = _called_class(node.value)
+        if cls and isinstance(node.value, ast.Call):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.local_types.setdefault(self.owner, {})[target.id] = cls
+                elif (isinstance(target, ast.Attribute)
+                      and isinstance(target.value, ast.Name)
+                      and target.value.id == "self"):
+                    klass = (self.owner.rsplit(".", 1)[0]
+                             if self.owner and "." in self.owner else None)
+                    if klass:
+                        self.self_types.setdefault(klass, {})[target.attr] = cls
+        if (isinstance(node.value, ast.Name)
+                and node.value.id in self.local_types.get(self.owner, {})):
+            known = self.local_types[self.owner][node.value.id]
+            for target in node.targets:
+                if (isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "self"):
+                    klass = (self.owner.rsplit(".", 1)[0]
+                             if self.owner and "." in self.owner else None)
+                    if klass:
+                        self.self_types.setdefault(klass, {})[target.attr] = known
         self.generic_visit(node)
 
     def visit_Import(self, node):
         for alias in node.names:
-            self.refs.append((self.owner, alias.asname or alias.name.split(".")[0]))
+            local = alias.asname or alias.name.split(".")[0]
+            self.aliases[local] = alias.name if alias.asname else local
 
     def visit_ImportFrom(self, node):
         for alias in node.names:
-            if alias.name != "*":
-                self.refs.append((self.owner, alias.asname or alias.name))
+            if alias.name == "*":
+                continue
+            local = alias.asname or alias.name
+            self.from_imports[local] = (node.level, node.module, alias.name)
+            self.import_refs.append((self.owner, node.level,
+                                     node.module, alias.name))
 
     def visit_FunctionDef(self, node):
         self._enter_function(node)
@@ -150,7 +207,7 @@ class ModuleScan(ast.NodeVisitor):
 
     def _enter_function(self, node):
         prev = self.owner
-        for deco in node.decorator_list:      # 装饰器/默认值/注解也是引用
+        for deco in node.decorator_list:
             self.visit(deco)
         for default in list(node.args.defaults) + list(node.args.kw_defaults):
             if default is not None:
@@ -166,7 +223,17 @@ class ModuleScan(ast.NodeVisitor):
             self.owner = node.name
         elif kind == "class":
             self.owner = prev + "." + node.name
-        # 函数里的嵌套函数：引用仍归到外层符号，便于可达性传播
+        ann = {}
+        for arg in (list(node.args.args) + list(node.args.kwonlyargs)
+                    + list(node.args.posonlyargs)):
+            ann_node = arg.annotation
+            if isinstance(ann_node, ast.Name):
+                ann[arg.arg] = ann_node.id
+            elif (isinstance(ann_node, ast.Constant)
+                  and isinstance(ann_node.value, str)):
+                ann[arg.arg] = ann_node.value.split("|")[0].strip()
+        if ann:
+            self.local_types.setdefault(self.owner, {}).update(ann)
         self.kinds.append("function")
         self.local_scopes.append(_bindings(node))
         for child in node.body:
@@ -177,7 +244,14 @@ class ModuleScan(ast.NodeVisitor):
 
     def visit_ClassDef(self, node):
         prev = self.owner
-        for base in node.bases:          # 基类/元类也是引用
+        names = []
+        for base in node.bases:
+            if isinstance(base, ast.Name):
+                names.append(base.id)
+            elif isinstance(base, ast.Attribute):
+                names.append(base.attr)
+        self.class_bases[node.name] = names
+        for base in node.bases:
             self.visit(base)
         for kw in node.keywords:
             self.visit(kw)
@@ -191,6 +265,18 @@ class ModuleScan(ast.NodeVisitor):
         self.local_scopes.pop()
         self.kinds.pop()
         self.owner = prev
+
+
+def _called_class(node):
+    """`X()` / `pkg.X()` 里的 X 名字；不是构造调用就返回 None。"""
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
 
 
 def _is_property_accessor(node):
@@ -428,20 +514,171 @@ def _tarjan(deps):
     return result
 
 
-def check_dead(scans):
-    """方法级 + 传递性死代码：只被死代码引用的符号不会因为被引用而复活。"""
-    strings = set()
-    dynamic = set()
-    name_to_syms = collections.defaultdict(list)
-    all_syms = []
+def _abs_module(module, scan, level, name):
+    if not level:
+        return name or ""
+    parts = module.split(".")
+    up = level - (1 if scan.path.name == "__init__.py" else 0)
+    base = parts[:len(parts) - up] if up > 0 else parts[:]
+    if name:
+        base += name.split(".")
+    return ".".join(base)
+
+
+def _resolve_import(scan, module, level, name):
+    """返回被 import 的 (模块, 顶层符号) 或 (子模块, None)。"""
+    target = _abs_module(module, scan, level, name)
+    return target
+
+
+def _build_edges(scans):
+    """把引用解析成符号边；解析不到的属性一律不算（防短名函数被复活）。"""
+    top = {}          # (module, 顶层名) -> qual
+    classes = {}      # 简单类名 -> [(module, qual)]
     for module, (_p, _src, scan) in scans.items():
-        for sym in list(scan.symbols.values()):
-            all_syms.append(sym)
-            name_to_syms[sym.qual.rsplit(".", 1)[-1]].append(sym)
+        for qual, sym in scan.symbols.items():
+            if "." not in qual:
+                top[(module, qual)] = qual
+            if sym.kind == "class":
+                classes.setdefault(qual, []).append((module, qual))
+
+    edges = collections.defaultdict(set)   # (module, owner|None) -> {(m, qual)}
+    module_methods = collections.defaultdict(lambda: collections.defaultdict(list))
+    global_methods = collections.defaultdict(list)
+    for module, (_p, _src, scan) in scans.items():
+        for sym in scan.methods:
+            simple = sym.qual.rsplit(".", 1)[-1]
+            module_methods[module][simple].append((module, sym.qual))
+            global_methods[simple].append((module, sym.qual))
+
+    def link(module, owner, targets):
+        for target in targets:
+            edges[(module, owner)].add(target)
+
+    def symbol_in(module, name):
+        if (module, name) in top:
+            return [(module, name)]
+        return []
+
+    def class_of(name, module=None):
+        hit = classes.get(name)
+        if not hit:
+            return None
+        if module:
+            for cand in hit:
+                if cand[0] == module:
+                    return cand
+        return hit[0]
+
+    def class_methods(module, class_qual, attr, seen=None):
+        """沿基类链找方法（mixin 架构下 ChatWindow 的方法常在基类里）。"""
+        seen = seen or set()
+        if (module, class_qual) in seen:
+            return []
+        seen.add((module, class_qual))
+        scan = scans[module][2]
+        qual = class_qual + "." + attr
+        if qual in scan.symbols:
+            return [(module, qual)]
+        for base in scan.class_bases.get(class_qual, ()):
+            nxt = class_of(base, module)
+            if nxt is not None:
+                hit = class_methods(nxt[0], nxt[1], attr, seen)
+                if hit:
+                    return hit
+        return []
+
+    for module, (_p, _src, scan) in scans.items():
+        for owner, level, mod, name in scan.import_refs:
+            if owner is None and scan.path.name == "__init__.py":
+                continue        # 包入口的再导出不算引用，__all__ 也不能当护身符
+            target = _resolve_import(scan, module, level, mod)
+            if f"{target}.{name}" in scans:     # from . import 子模块
+                continue
+            link(module, owner, symbol_in(target, name))
+
+        for owner, name in scan.name_refs:
+            hits = symbol_in(module, name)
+            if not hits and name in scan.from_imports:
+                level, mod, orig = scan.from_imports[name]
+                target = _resolve_import(scan, module, level, mod)
+                hits = symbol_in(target, orig)
+                if not hits:
+                    sub = target + "." + orig if target else orig
+                    if sub in scans:
+                        hits = symbol_in(sub, name)
+            link(module, owner, hits)
+
+        for owner, chain, attr in scan.attr_refs:
+            klass = owner.rsplit(".", 1)[0] if owner and "." in owner else None
+
+            target = None
+            if chain and chain[0] in ("self", "cls"):
+                if klass:
+                    target = (module, klass)
+                    for part in chain[1:]:
+                        types = scan.self_types.get(target[1], {})
+                        nxt = class_of(types.get(part, ""))
+                        if nxt is None:
+                            target = None
+                            break
+                        target = nxt
+                if target is not None:
+                    hits = class_methods(*target, attr)
+                    if hits:
+                        link(module, owner, hits)
+                        continue
+            elif chain and chain[0] in scan.local_types.get(owner, {}):
+                nxt = class_of(scan.local_types[owner][chain[0]])
+                if nxt is not None:
+                    link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                    continue
+            elif chain and chain[0] in scan.aliases:
+                mod = scan.aliases[chain[0]]
+                if len(chain) == 1:
+                    link(module, owner, symbol_in(mod, attr))
+                    continue
+                nxt = class_of(chain[1], mod)
+                if nxt is not None:
+                    link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                    continue
+            elif chain and chain[0] in scan.from_imports:
+                level, modname, orig = scan.from_imports[chain[0]]
+                target_mod = _resolve_import(scan, module, level, modname)
+                sub = f"{target_mod}.{orig}" if target_mod else orig
+                if len(chain) == 1:
+                    if sub in scans:            # from . import weeks as wk
+                        link(module, owner, symbol_in(sub, attr))
+                        continue
+                    link(module, owner, symbol_in(target_mod, orig))
+                    nxt = class_of(orig, target_mod)
+                    if nxt is not None:
+                        link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                    continue
+                nxt = class_of(chain[1], target_mod)
+                if nxt is not None:
+                    link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                    continue
+            elif chain:
+                nxt = class_of(chain[0], module)
+                if nxt is not None and len(chain) == 1:
+                    link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                    continue
+
+            # unknown base：只对非鸭子名做全局兜底，clear/connect 这类不复活
+            if attr not in DUCK_NAMES:
+                for hit in global_methods.get(attr, ()):
+                    link(module, owner, [hit])
+    return edges
+
+
+def check_dead(scans):
+    """死代码：方法级 + 传递性；属性只按已知模块/类解析，不再按名字全局复活。"""
+    dynamic, strings = set(), set()
+    for _module, (_p, _src, scan) in scans.items():
         for node in ast.walk(scan.tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 text = node.value.strip()
-                # 只认"整串就是一个名字"的情况；文档/句子不算动态派发
                 if text and len(text) < 60 and not any(c.isspace() for c in text):
                     strings.add(text)
             elif (isinstance(node, ast.Call)
@@ -452,68 +689,75 @@ def check_dead(scans):
                   and isinstance(node.args[1].value, str)):
                 dynamic.add(node.args[1].value)
 
-    live_modules = _live_modules(scans)
-    alive = set()
+    edges = _build_edges(scans)
+    reachable = set()
 
-    def mark(qual, module):
-        key = module + ":" + qual
-        if key in alive or module not in scans:
+    def key(module, qual):
+        return module + ":" + qual
+
+    def visit(module, qual):
+        k = key(module, qual)
+        if k in reachable:
             return
-        alive.add(key)
-        scan = scans[module][2]
-        ctor = scan.symbols.get(qual + ".__init__")
-        if ctor is not None:
-            mark(ctor.qual, module)
-        for name in QT_OVERRIDES:       # 框架会调用的事件方法当作入口
-            ev = scan.symbols.get(qual + "." + name)
-            if ev is not None:
-                mark(ev.qual, module)
-        for owner, name in scan.refs:
-            if owner != qual:
-                continue
-            for target in name_to_syms.get(name, ()):
-                mark(target.qual, target.module)
+        reachable.add(k)
+        sym = scans[module][2].symbols.get(qual)
+        if sym is not None and sym.kind == "class":
+            for name in ("__init__",):
+                child = qual + "." + name
+                if child in scans[module][2].symbols:
+                    visit(module, child)
+            for name in QT_OVERRIDES:
+                child = qual + "." + name
+                if child in scans[module][2].symbols:
+                    visit(module, child)
+        for target in edges.get((module, qual), ()):
+            visit(*target)
+
+    def seed(module, owner):
+        for target in edges.get((module, owner), ()):
+            visit(*target)
+
+    live_modules = _live_modules(scans)
+    all_named = collections.defaultdict(list)
+    for module, (_p, _src, scan) in scans.items():
+        for qual in scan.symbols:
+            all_named[qual.rsplit(".", 1)[-1]].append((module, qual))
 
     for module, (_p, _src, scan) in scans.items():
-        in_test = is_test(scan.path)
-        if module in ROOT_MODULES:
-            for sym in scan.symbols.values():
-                if sym.kind != "method":
-                    mark(sym.qual, module)
-        has_live_code = in_test or module in live_modules
-        if has_live_code:
-            for owner, name in scan.refs:
-                if owner is None:
-                    for target in name_to_syms.get(name, ()):
-                        mark(target.qual, target.module)
-        for exported in scan._exports:
-            for target in name_to_syms.get(exported, ()):
-                if target.module == module:
-                    mark(target.qual, module)
+        if is_test(scan.path):
+            names = {n for _o, n in scan.name_refs}
+            names |= {a for _o, _b, a in scan.attr_refs}
+            for name in names:
+                for target in all_named.get(name, ()):
+                    visit(*target)
+            seed(module, None)
+        elif module in live_modules:
+            seed(module, None)
+    for module in ROOT_MODULES:
+        if module not in scans:
+            continue
+        for qual in scans[module][2].symbols:
+            if "." not in qual:
+                visit(module, qual)
 
     dead, exempt = [], []
-    for sym in all_syms:
-        if ".tools." in sym.module or sym.module.endswith(".tools"):
+    for module, (_p, _src, scan) in scans.items():
+        if is_test(scan.path) or "tools" in scan.path.parts:
             continue
-        if is_test(scans[sym.module][0]):
-            continue
-        base = sym.qual.rsplit(".", 1)[-1]
-        if base.startswith("__") or base in QT_OVERRIDES:
-            continue
-        if sym.qual in scans[sym.module][2]._exports:
-            continue
-        if base in dynamic:
-            exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, "getattr 派发"))
-            continue
-        # 短名/常用词（icon、clear…）出现在字符串里多半是 dict key，不算派发
-        distinctive = len(base) >= 8 or "_" in base
-        if base in strings and distinctive and sym.kind != "method":
-            why = ("公开导出" if sym.qual in scans[sym.module][2]._exports
-                   else "字符串派发")
-            exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, why))
-            continue
-        if sym.module + ":" + sym.qual not in alive:
-            dead.append((sym.module, sym.qual, sym.lineno, sym.kind))
+        for qual, sym in scan.symbols.items():
+            base = qual.rsplit(".", 1)[-1]
+            if base.startswith("__") or base in QT_OVERRIDES:
+                continue
+            if key(module, qual) in reachable:
+                continue
+            if base in dynamic:
+                exempt.append((module, qual, sym.lineno, sym.kind, "getattr 派发"))
+                continue
+            distinctive = len(base) >= 8 or "_" in base
+            if base in strings and distinctive and sym.kind != "method":
+                exempt.append((module, qual, sym.lineno, sym.kind, "字符串派发"))
+                continue
+            dead.append((module, qual, sym.lineno, sym.kind))
     return dead, exempt
 
 
@@ -534,6 +778,21 @@ def _live_modules(scans):
     return live
 
 
+def _strip_comments(source):
+    """去掉注释再查色值：注释里提到 #f7c948 不算泄漏（tokenize 保留字符串）。"""
+    import io
+    import tokenize
+    out = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT:
+                continue
+            out.append(tok.string)
+    except (tokenize.TokenError, IndentationError):
+        return source
+    return " ".join(out)
+
+
 def check_palette_leaks(scans):
     """PALETTE 的色值不该在别的文件里再抄一遍（唯一来源 colors.py）。"""
     import importlib.util
@@ -548,7 +807,8 @@ def check_palette_leaks(scans):
     for _module, (path, src, _scan) in scans.items():
         if is_test(path) or path.name in allowed or "tools" in path.parts:
             continue
-        for lineno, line in enumerate(src.splitlines(), 1):
+        code = _strip_comments(src)
+        for lineno, line in enumerate(code.splitlines(), 1):
             low = line.lower()
             for value, key in values.items():
                 if value in low:

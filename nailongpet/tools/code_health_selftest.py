@@ -25,6 +25,7 @@ FILES = {
         from .mod_dead import Holder
         from .mod_transitive import top
         from .mod_prop import Box
+        from .mod_attr_live import use_dict
 
 
         def main():
@@ -32,6 +33,7 @@ FILES = {
             top()
             box = Box()
             box.width = 2
+            use_dict({})
     """,
     "pkg/mod_dead.py": """
         class Holder:
@@ -58,6 +60,7 @@ FILES = {
             return 1
     """,
     "pkg/mod_color.py": """
+        # 注释里提到 #e8c96a 不该算泄漏
         COLOR = "#e8c96a"
     """,
     "pkg/mod_dup.py": """
@@ -148,6 +151,15 @@ FILES = {
         def three():
             return m.two()
     """,
+    "pkg/mod_attr_dead.py": """
+        def clear():
+            return 1
+    """,
+    "pkg/mod_attr_live.py": """
+        def use_dict(d):
+            d.clear()
+            return len(d)
+    """,
     "pkg/mod_types.py": """
         from typing import List
 
@@ -220,6 +232,11 @@ def main():
         check("PALETTE 色值外泄被抓到",
               any(str(p).endswith("mod_color.py") for p, _l, _k, _v in leaks), leaks)
         check("property setter 不报重名", not any(q.endswith(".width") for _m, q, _f, _s in dups), dups)
+        check("别处的属性调用不复活同名顶层函数",
+              "clear" in dead_names, dead_names)
+        check("注释里的色值不算外泄",
+              len([h for h in leaks if str(h[0]).endswith("mod_color.py")]) == 1,
+              [h for h in leaks if str(h[0]).endswith("mod_color.py")])
         check("property 存取器不报死方法",
               not any(q.endswith(".width") for _m, q, _l, _k in dead), dead_names)
         check("from ..pkg import 子模块的循环边被抓到",

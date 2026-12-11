@@ -22,7 +22,3 @@ def get_service(db_path: str | Path | None = None) -> MaterialsService:
             _SERVICE = MaterialsService(path)
             _DB_PATH = path
         return _SERVICE
-
-
-def search_docs(q: str) -> list[dict]:
-    return get_service().search_docs(q)

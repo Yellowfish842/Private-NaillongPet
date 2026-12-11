@@ -243,11 +243,6 @@ class MaterialsService:
             _log.warning("search failed: %s", exc)
             return []
 
-    def search_docs(self, q: str) -> list[dict]:
-        return [
-            {"title": hit["title"], "path": hit["path"], "snippet": hit["snippet"]}
-            for hit in self.search_hits(q)
-        ]
 
     @staticmethod
     def open_path(path: str, kind: str | None = None) -> None:

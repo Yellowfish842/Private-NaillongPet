@@ -199,19 +199,4 @@ class TimetableService:
                 pass
         return target
 
-    def briefing(self, now: datetime | None = None) -> str:
-        now = now or datetime.now()
-        board = self.board()
-        today = board.sessions_of_day(now.date())
-        if not today:
-            return "今天没有课，可以摸鱼～"
-        first = today[0]
-        text = f"今天 {len(today)} 节课，第一节 {board.period_start(first.start_period)} {board.course_name(first)}"
-        upcoming = board.next_class(now)
-        if upcoming is not None:
-            session, moment = upcoming
-            text += "；下一节 {0} {1}".format(moment.strftime("%H:%M"), board.course_name(session))
-        else:
-            text += "；今天的课都上完了"
-        return text
 

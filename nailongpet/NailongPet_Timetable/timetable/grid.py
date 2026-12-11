@@ -116,10 +116,6 @@ class WeekGrid(QWidget):
         self.updateGeometry()
         self.update()
 
-    def set_week(self, week: int) -> None:
-        self.week = max(1, int(week))
-        self.update()
-
     def set_show_weekend(self, show: bool) -> None:
         self.show_weekend = bool(show)
         self.updateGeometry()

@@ -17,6 +17,7 @@ _LOG = logging.getLogger(__name__)
 from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
                      _sessions_save, _usage_to_tokens, _generated_files_meta)
 from .img_worker import ImageFetchWorker
+from .render_mixin import ReplyMeta
 
 
 CONTINUE_PROMPT = ("（上一条回复被中断了。请从中断处紧接着往下写，"
@@ -275,8 +276,8 @@ class SendStreamMixin:
         self._stream_reasoning_shown = False
         self._stream_mode = "content"
         self._stream_started_at = None
-        self._replace_pending_bubble(partial, terminated=True,
-                                     steps=self._stream_steps)
+        self._replace_pending_bubble(
+            partial, meta=ReplyMeta(terminated=True, steps=self._stream_steps))
         entry = {"role": "assistant", "content": partial,
                  "terminated": True}
         self._history.append(entry)
@@ -451,12 +452,12 @@ class SendStreamMixin:
             thinking_secs = elapsed
         if thinking_secs is not None and elapsed is not None:
             thinking_secs = max(0.0, min(float(thinking_secs), elapsed))
-        self._replace_pending_bubble(self._full_reply, tokens=tokens,
-                                     reasoning=reasoning,
-                                     elapsed=elapsed, files=files_meta,
-                                     steps=self._stream_steps,
-                                     thinking_elapsed=thinking_secs,
-                                     model=self._stream_model)
+        self._replace_pending_bubble(
+            self._full_reply,
+            meta=ReplyMeta(tokens=tokens, reasoning=reasoning, elapsed=elapsed,
+                           files=files_meta, steps=self._stream_steps,
+                           thinking_elapsed=thinking_secs,
+                           model=self._stream_model))
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
         if self._stream_model:
