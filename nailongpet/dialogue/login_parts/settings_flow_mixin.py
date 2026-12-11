@@ -30,9 +30,6 @@ class SettingsFlowMixin:
             "remember": bool(self._cfg.get("remember", True)),
         }
 
-    def _on_persona_toggled(self, on):
-        self._sync_persona_widgets()
-
     def _sync_persona_widgets(self):
         unlocked = not self._persona_locked
         self._lab_preset.setVisible(unlocked)

@@ -2,6 +2,8 @@ import re
 import uuid
 from pathlib import Path
 
+from dataclasses import dataclass
+
 from PyQt5.QtCore import QUrl, QSize
 from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
@@ -12,6 +14,28 @@ from ..markdown_render import _esc_html, _fit_display_width, _md_html
 from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
                      _history_save, _history_clear, _new_session_dict,
                      _sessions_save)
+
+@dataclass
+class BubbleContent:
+    """一条气泡的可选内容：参数再多也不该长成 20 个位置参数。"""
+    pending: bool = False
+    error: bool = False
+    terminated: bool = False
+    image_paths: list | None = None
+    files: list | None = None
+    message_id: str | None = None
+    tokens: dict | None = None
+    steps: list | None = None
+    reasoning: str | None = None
+    elapsed: float | None = None
+    greeting: bool = False
+    body_html: str | None = None
+    thinking_expanded: bool = False
+    thinking_elapsed: float | None = None
+    live_elapsed: float | None = None
+    model: str | None = None
+    show_turn_separator: bool = False
+
 
 TURN_SEPARATOR_HTML = (
     '<hr size="1" color="#d0d0d0" noshade>'
@@ -123,14 +147,16 @@ class BubbleRenderMixin:
             return "%s · %s" % (parts[0], tail)
         return parts[0] if parts and parts[0] else s
 
-    def _bubble_html(self, role, text, pending=False, error=False,
-                     terminated=False, image_paths=None, files=None,
-                     message_id=None, tokens=None, steps=None,
-                     reasoning=None, elapsed=None, greeting=False,
-                     body_html=None,                      thinking_expanded=False,
-                     thinking_elapsed=None, live_elapsed=None,
-                     model=None,
-                     show_turn_separator=False):
+    def _bubble_html(self, role, text, content=None):
+        c = content or BubbleContent()
+        pending, error, terminated = c.pending, c.error, c.terminated
+        image_paths, files, message_id = c.image_paths, c.files, c.message_id
+        tokens, steps, reasoning = c.tokens, c.steps, c.reasoning
+        elapsed, greeting, body_html = c.elapsed, c.greeting, c.body_html
+        thinking_expanded = c.thinking_expanded
+        thinking_elapsed, live_elapsed = c.thinking_elapsed, c.live_elapsed
+        model = c.model
+        show_turn_separator = c.show_turn_separator
         classic = _classic(self)
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
@@ -378,16 +404,17 @@ class BubbleRenderMixin:
 
         self._ensure_image_resources(paths)
         start, end = self._append_html_region(self._bubble_html(
-            role, text, pending, error,
-            image_paths=paths, files=files,
-            message_id=None if pending else message.get("id"),
-            greeting=ghost,
-            thinking_expanded=bool(getattr(self, "_stream_thinking_expanded",
-                                          True)) if pending else False,
-            live_elapsed=(self._stream_live_elapsed() if pending else None),
-            thinking_elapsed=(getattr(self, "_stream_thinking_secs", None)
-                              if pending else None),
-            show_turn_separator=show_turn_separator))
+            role, text, BubbleContent(
+                pending=pending, error=error,
+                image_paths=paths, files=files,
+                message_id=None if pending else message.get("id"),
+                greeting=ghost,
+                thinking_expanded=bool(getattr(
+                    self, "_stream_thinking_expanded", True)) if pending else False,
+                live_elapsed=(self._stream_live_elapsed() if pending else None),
+                thinking_elapsed=(getattr(self, "_stream_thinking_secs", None)
+                                  if pending else None),
+                show_turn_separator=show_turn_separator)))
         if pending:
             self._stream_bubble_start = start
             self._stream_end = end
@@ -683,10 +710,11 @@ class BubbleRenderMixin:
             edit.setPosition(self._stream_end, QTextCursor.KeepAnchor)
             edit.removeSelectedText()
             start, end = self._append_html_region(self._bubble_html(
-                "assistant", text, pending=True, steps=self._stream_steps,
-                reasoning=reasoning, body_html=body_html,
-                thinking_expanded=self._stream_thinking_expanded,
-                thinking_elapsed=frozen, live_elapsed=live))
+                "assistant", text, BubbleContent(
+                    pending=True, steps=self._stream_steps,
+                    reasoning=reasoning, body_html=body_html,
+                    thinking_expanded=self._stream_thinking_expanded,
+                    thinking_elapsed=frozen, live_elapsed=live)))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
@@ -764,15 +792,16 @@ class BubbleRenderMixin:
             self._reset_stream_pending()
             m = self._history_view_messages[idx]
             self._append_html_region(self._bubble_html(
-                "assistant", m["text"], error=bool(error),
-                terminated=bool(m.get("terminated")),
-                message_id=m["id"],
-                tokens=m.get("tokens"),
-                reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
-                thinking_elapsed=m.get("thinking_elapsed"),
-                files=m.get("files") or [], steps=m.get("steps"),
-                model=m.get("model"),
-                thinking_expanded=bool(m.get("thinking_expanded"))))
+                "assistant", m["text"], BubbleContent(
+                    error=bool(error),
+                    terminated=bool(m.get("terminated")),
+                    message_id=m["id"],
+                    tokens=m.get("tokens"),
+                    reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                    thinking_elapsed=m.get("thinking_elapsed"),
+                    files=m.get("files") or [], steps=m.get("steps"),
+                    model=m.get("model"),
+                    thinking_expanded=bool(m.get("thinking_expanded")))))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
@@ -906,30 +935,30 @@ class BubbleRenderMixin:
             deletable = (m.get("role") == "assistant"
                          and not m.get("ghost") and mid)
             start, end = self._append_html_region(self._bubble_html(
-                m.get("role"), m.get("text", ""),
-                pending=streaming,
-                error=bool(m.get("error")),
-                terminated=bool(m.get("terminated")),
-                image_paths=paths, files=m.get("files") or [],
-                message_id=mid if deletable and not streaming else None,
-                tokens=m.get("tokens"),
-                reasoning=(m.get("stream_reasoning") if streaming
-                           else m.get("reasoning")),
-                elapsed=m.get("elapsed"),
-                thinking_elapsed=(m.get("stream_thinking_secs") if streaming
-                                  else m.get("thinking_elapsed")),
-                live_elapsed=(self._stream_live_elapsed() if streaming
-                              else None),
-                steps=(m.get("stream_steps") if streaming
-                       else m.get("steps")),
-                model=m.get("model"),
-                thinking_expanded=(
-                    bool(m.get("stream_thinking_expanded", True))
-                    if streaming
-                    else bool(m.get("thinking_expanded"))),
-                greeting=bool(m.get("ghost")),
-                show_turn_separator=(
-                    m.get("role") == "user" and has_prior_turn)))
+                m.get("role"), m.get("text", ""), BubbleContent(
+                    pending=streaming,
+                    error=bool(m.get("error")),
+                    terminated=bool(m.get("terminated")),
+                    image_paths=paths, files=m.get("files") or [],
+                    message_id=mid if deletable and not streaming else None,
+                    tokens=m.get("tokens"),
+                    reasoning=(m.get("stream_reasoning") if streaming
+                               else m.get("reasoning")),
+                    elapsed=m.get("elapsed"),
+                    thinking_elapsed=(m.get("stream_thinking_secs") if streaming
+                                      else m.get("thinking_elapsed")),
+                    live_elapsed=(self._stream_live_elapsed() if streaming
+                                  else None),
+                    steps=(m.get("stream_steps") if streaming
+                           else m.get("steps")),
+                    model=m.get("model"),
+                    thinking_expanded=(
+                        bool(m.get("stream_thinking_expanded", True))
+                        if streaming
+                        else bool(m.get("thinking_expanded"))),
+                    greeting=bool(m.get("ghost")),
+                    show_turn_separator=(
+                        m.get("role") == "user" and has_prior_turn))))
             if not m.get("ghost"):
                 has_prior_turn = True
                 self._view_regions.append((start, end, m))

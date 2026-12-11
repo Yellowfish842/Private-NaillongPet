@@ -156,17 +156,6 @@ class Store:
             self._bump(conn)
             conn.commit()
 
-    def delete_course(self, course_id: int) -> int:
-        with closing(self._connect()) as conn:
-            removed = conn.execute(
-                "SELECT COUNT(*) AS n FROM session WHERE course_id = ?", (int(course_id),)
-            ).fetchone()["n"]
-            conn.execute("DELETE FROM session WHERE course_id = ?", (int(course_id),))
-            conn.execute("DELETE FROM course WHERE id = ?", (int(course_id),))
-            self._bump(conn)
-            conn.commit()
-        return int(removed)
-
     @staticmethod
     def _session_values(data: dict) -> dict:
         start = int(data.get("start_period") or 1)

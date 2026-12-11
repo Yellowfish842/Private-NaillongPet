@@ -617,10 +617,6 @@ class TimetablePanel(QWidget):
         except Exception:  # noqa: BLE001 - 滚动失败不影响选中
             pass
 
-    @property
-    def selected(self) -> Session | None:
-        return self._selected
-
     def _on_today_activated(self, item: QListWidgetItem) -> None:
         session_id = item.data(Qt.UserRole)
         if session_id is None:
