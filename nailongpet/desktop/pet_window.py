@@ -7,7 +7,8 @@ from PyQt5.QtGui import QPainter, QPixmap
 from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 from .bubble import BubbleWindow
-from ..dialogue import BrainDialog, ai_config
+from ..dialogue import ai_config
+from ..dialogue.login_dialog import BrainDialog
 
 PET_SIZE = 180
 FPS = 30
@@ -345,7 +346,7 @@ class PetWindow(QWidget):
 
     def _ensure_chat(self):
         if self._chat_window is None:
-            from ..dialogue import ChatWindow
+            from ..dialogue.chat_window import ChatWindow
             self._chat_window = ChatWindow()
             try:
                 self._chat_window.sig_persona_changed.connect(

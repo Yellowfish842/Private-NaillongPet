@@ -18,7 +18,6 @@ class SettingsFlowMixin:
             pid = combo.itemData(combo.currentIndex()) or pid
         pid = ai_config.persona_id_for(pid)
         return {
-            "persona_enabled": True,
             "persona_id": pid,
             "persona_prompt": ai_config.persona_prompt(pid),
             "web_search": self._ck_web.isChecked(),
@@ -37,7 +36,6 @@ class SettingsFlowMixin:
         self._ed_prompt.setEnabled(True)
         self._ed_prompt.setReadOnly(True)
         self._lab_prompt.setEnabled(True)
-        self._ed_prompt.setStyleSheet("")
         ck = getattr(self, "_ck_persona", None)
         if ck is not None:
             ck.blockSignals(True)
@@ -70,7 +68,6 @@ class SettingsFlowMixin:
                     self._session_brain.get("persona_prompt"))
                 data["persona_prompt"] = ai_config.persona_prompt(
                     data["persona_id"])
-                data["persona_enabled"] = True
             for k in self._BRAIN_KEYS:
                 self._session_brain[k] = data.get(k)
             self._cfg["search_provider"] = data.get(

@@ -7,8 +7,7 @@ from pathlib import Path
 
 from PyQt5 import sip
 from PyQt5.QtCore import QTimer, Qt
-from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication, QStyleFactory
+from PyQt5.QtWidgets import QApplication
 
 try:
     from PyQt5 import QtWebEngineWidgets  # noqa: F401
@@ -24,7 +23,6 @@ from .NailongPet_Materials.materials.service import MaterialsService
 from .NailongPet_Timetable.timetable.integrate import TimetableIntegration
 from .NailongPet_Timetable.timetable.service import TimetableService
 
-MATERIALS_ROOT = Path(__file__).resolve().parent / "NailongPet_Materials"
 TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
 
 
@@ -129,13 +127,10 @@ def main(argv=None):
     parser.add_argument("--db", default=None, help="资料库 SQLite 路径")
     parser.add_argument("--timetable-data", default=None, help="课表数据目录")
     parser.add_argument("--seed", action="store_true", help="首次运行生成演示资料（默认不生成）")
-    parser.add_argument("--no-seed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--selftest", action="store_true", help="自动验证后退出")
-    parser.add_argument("--debug", action="store_true", help="保留桌宠启动调试参数")
     args = parser.parse_args(argv)
 
     from . import petlog
-    from .colors import PALETTE
     petlog.setup_logging()
 
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -149,52 +144,14 @@ def main(argv=None):
         install_fallback(app)
     except Exception:
         pass
-    from .dialogue.ui_kit import NailongTooltipStyle
-    app.setStyle(NailongTooltipStyle(QStyleFactory.create("Fusion")))
-    palette = app.palette()
-    colors = {
-        QPalette.Window: PALETTE["paper"],
-        QPalette.WindowText: PALETTE["ink"],
-        QPalette.Base: PALETTE["card"],
-        QPalette.AlternateBase: PALETTE["paper2"],
-        QPalette.Text: PALETTE["ink"],
-        QPalette.Button: PALETTE["soft_bg"],
-        QPalette.ButtonText: PALETTE["ink"],
-        QPalette.BrightText: PALETTE["gold_hi"],
-        QPalette.Highlight: PALETTE["accent"],
-        QPalette.HighlightedText: PALETTE["card"],
-        QPalette.ToolTipBase: PALETTE["gold_hi"],
-        QPalette.ToolTipText: PALETTE["ink"],
-        QPalette.Light: PALETTE["paper2"],
-        QPalette.Midlight: PALETTE["soft_bg"],
-        QPalette.Mid: PALETTE["border"],
-        QPalette.Dark: PALETTE["muted"],
-        QPalette.Shadow: PALETTE["title"],
-        QPalette.Link: PALETTE["link"],
-    }
-    if hasattr(QPalette, "PlaceholderText"):
-        colors[QPalette.PlaceholderText] = PALETTE["muted"]
-    for role, color in colors.items():
-        palette.setColor(role, QColor(color))
-    disabled = {
-        QPalette.WindowText: PALETTE["muted"],
-        QPalette.Text: PALETTE["muted"],
-        QPalette.ButtonText: PALETTE["muted"],
-        QPalette.Base: PALETTE["soft_bg"],
-        QPalette.Button: PALETTE["paper2"],
-        QPalette.Highlight: PALETTE["hint"],
-        QPalette.HighlightedText: PALETTE["card"],
-    }
-    if hasattr(QPalette, "PlaceholderText"):
-        disabled[QPalette.PlaceholderText] = PALETTE["hint"]
-    for role, color in disabled.items():
-        palette.setColor(QPalette.Disabled, role, QColor(color))
-    app.setPalette(palette)
-
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
-    db_path = (Path(args.db) if args.db else
-               Path(test_dir.name) / "nailongpet.db" if test_dir else
-               MATERIALS_ROOT / "data" / "nailongpet.db")
+    if args.db:
+        db_path = Path(args.db)
+    elif test_dir:
+        db_path = Path(test_dir.name) / "nailongpet.db"
+    else:
+        from .NailongPet_Materials.materials.api import default_db_path
+        db_path = default_db_path()
     service = MaterialsService(db_path)
     if args.seed and not args.selftest:
         service.seed_demo()

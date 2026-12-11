@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from PyQt5.QtCore import QUrl, QSize
 from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
-from ...colors import CHIP_BG, PALETTE
+from ...colors import PALETTE
 from .. import math_render
-from .. import ui_kit as _uic
 from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
 from ..markdown_render import _esc_html, _fit_display_width, _md_html
 from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
@@ -49,19 +48,21 @@ class BubbleContent:
     thinking_elapsed: float | None = None
     live_elapsed: float | None = None
     model: str | None = None
-    show_turn_separator: bool = False
 
 
-TURN_SEPARATOR_HTML = (
-    '<hr size="1" color="#d0d0d0" noshade>'
-)
-
-
-def _classic(win):
-    try:
-        return bool(win._is_classic())
-    except Exception:
-        return False
+def _bubble_body(role, inner, color, error=False, pending=False):
+    if role == "assistant" and not error and not pending:
+        bg, edge = PALETTE["bubble_ai_bg"], PALETTE["bubble_ai_edge"]
+    elif role == "user" and not error:
+        bg, edge = PALETTE["bubble_me_bg"], PALETTE["bubble_me_edge"]
+    else:
+        bg = PALETTE["bubble_err_bg"] if error else PALETTE["soft_bg"]
+        edge = PALETTE["bubble_ai_edge"]
+    align = ' align="right" width="78%"' if role == "user" else ' width="100%"'
+    return ('<table%s cellspacing="0" cellpadding="8" border="1" '
+            'bordercolor="%s" bgcolor="%s"><tr><td>'
+            '<span style="color:%s;">%s</span></td></tr></table>'
+            % (align, edge, bg, color, inner))
 
 
 class BubbleRenderMixin:
@@ -117,37 +118,34 @@ class BubbleRenderMixin:
             href = "attach:%d" % self._attach_hrefs_seq
             self._attach_hrefs[href] = path
             self._attach_hrefs_seq += 1
-        if _classic(self):
-            if is_image and path:
-                icon = ('<img src="%s" width="16" height="16">'
-                        % Path(path).as_posix())
-            else:
-                icon = meta.get("icon") or ("🖼" if is_image else "📄")
-            return ('<a href="%s" style="color:%s; '
-                    'background-color:%s;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
-                    % (href, _uic.CHIP_LINK, _uic.CHIP_BG, icon,
-                       _esc_html(shown)))
-        return '<a href="%s">%s</a>' % (href, _esc_html(shown))
+        if is_image and path:
+            icon = ('<img src="%s" width="16" height="16">'
+                    % Path(path).as_posix())
+        else:
+            icon = meta.get("icon") or ("🖼" if is_image else "📄")
+        return ('<a href="%s" style="color:%s; background-color:%s;">'
+                '&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
+                % (href, PALETTE["title"], PALETTE["chip_bg"], icon,
+                   _esc_html(shown)))
 
     def _greeting_hero_html(self, text):
         title = _esc_html(text or "嗨！有什么想聊的尽管说～")
-        if _classic(self):
-            return (
-                '<table width="100%%" cellspacing="0" cellpadding="0" '
-                'border="1" bordercolor="%s" bgcolor="%s">'
-                '<tr><td bgcolor="%s">'
-                '<div style="font-size:4px;">&nbsp;</div></td></tr>'
-                '<tr><td style="padding:16px;">'
-                '<div style="color:%s; font-size:10px; font-weight:600;">'
-                'WITH NAILONG · EVERY DAY</div>'
-                '<div style="font-size:20px; font-weight:700; color:%s;'
-                ' margin:6px 0 4px 0;">%s</div>'
-                '<div style="font-size:12px; color:%s;">'
-                '随手聊天 · 发图片 · 丢文档进来问</div>'
-                '</td></tr></table>'
-                % (_uic.BUBBLE_AI_EDGE, _uic.BUBBLE_AI_BG, _uic.GOLD,
-                   _uic.ACCENT, _uic.CHIP_LINK, title, _uic.HINT))
-        return '<div><b>奶龙</b><br>%s</div>' % title
+        return (
+            '<table width="100%%" cellspacing="0" cellpadding="0" '
+            'border="1" bordercolor="%s" bgcolor="%s">'
+            '<tr><td bgcolor="%s">'
+            '<div style="font-size:4px;">&nbsp;</div></td></tr>'
+            '<tr><td style="padding:16px;">'
+            '<div style="color:%s; font-size:10px; font-weight:600;">'
+            'WITH NAILONG · EVERY DAY</div>'
+            '<div style="font-size:20px; font-weight:700; color:%s;'
+            ' margin:6px 0 4px 0;">%s</div>'
+            '<div style="font-size:12px; color:%s;">'
+            '随手聊天 · 发图片 · 丢文档进来问</div>'
+            '</td></tr></table>'
+            % (PALETTE["bubble_ai_edge"], PALETTE["bubble_ai_bg"],
+               PALETTE["gold"], PALETTE["accent"], PALETTE["title"],
+               title, PALETTE["hint"]))
 
     @staticmethod
     def _compact_step_line(line):
@@ -171,22 +169,16 @@ class BubbleRenderMixin:
         thinking_expanded = c.thinking_expanded
         thinking_elapsed, live_elapsed = c.thinking_elapsed, c.live_elapsed
         model = c.model
-        show_turn_separator = c.show_turn_separator
-        classic = _classic(self)
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
-        if classic:
-            if role == "assistant":
-                who = ('<img src="nailong-avatar" width="28" height="28">'
-                       ' <span style="vertical-align:middle;">奶龙</span>')
-            else:
-                who = ('<img src="user-avatar" width="28" height="28">'
-                       ' <span style="vertical-align:middle;">我</span>')
-            inner_color = ("#c0392b" if (error and role == "assistant")
-                           else "#6b4a00" if role == "user" else PALETTE["ink"])
+        if role == "assistant":
+            who = ('<img src="nailong-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">奶龙</span>')
         else:
-            who = "<b>%s</b>" % ("奶龙" if role == "assistant" else "我")
-            inner_color = ""
+            who = ('<img src="user-avatar" width="28" height="28">'
+                   ' <span style="vertical-align:middle;">我</span>')
+        inner_color = ("#c0392b" if (error and role == "assistant")
+                       else "#6b4a00" if role == "user" else PALETTE["ink"])
         code_sink = [] if (role == "assistant" and not error
                            and not pending) else None
         if role == "assistant" and not error and not pending:
@@ -207,8 +199,7 @@ class BubbleRenderMixin:
         else:
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
-            shown += ('<span style="color:#e8a020;">▍</span>' if classic
-                      else "▍")
+            shown += '<span style="color:%s;">▍</span>' % PALETTE["accent"]
         steps = list(steps or [])
         has_reasoning = bool(reasoning) and role == "assistant"
         thinking_html = ""
@@ -238,13 +229,10 @@ class BubbleRenderMixin:
             else:
                 head = ("%s 💭 已思考 %.1f 秒" % (arrow, tsecs)) \
                     if tsecs else "%s 💭 已思考" % arrow
-            if classic:
-                out = ['<div style="color:%s; font-size:11px;">'
-                       '<a href="%s" style="color:#8a7a55; '
-                       'text-decoration:none;">%s</a></div>'
-                       % (_uic.MUTED_CLASSIC, anchor, head)]
-            else:
-                out = ['<div><a href="%s">%s</a></div>' % (anchor, head)]
+            out = ['<div style="color:%s; font-size:11px;">'
+                   '<a href="%s" style="color:%s; text-decoration:none;">'
+                   '%s</a></div>'
+                   % (PALETTE["hint"], anchor, PALETTE["link"], head)]
             if thinking_expanded:
                 if has_reasoning:
                     if pending:
@@ -254,41 +242,29 @@ class BubbleRenderMixin:
                         r = reasoning if len(reasoning) <= 2000 \
                             else reasoning[:2000] + "……"
                     r_html = _esc_html(r).replace("\n", "<br>")
-                    if classic:
-                        out.append('<div style="color:%s; font-size:11px;'
-                                   ' border-left:2px solid #e0d5b8;'
-                                   ' padding-left:8px; margin:2px 0;">%s'
-                                   '</div>'
-                                   % (_uic.MUTED_CLASSIC, r_html))
-                    else:
-                        out.append('<div style="border-left:2px solid '
-                                   '#c9c2b4; padding-left:8px;">%s</div>'
-                                   % r_html)
+                    out.append('<div style="color:%s; font-size:11px;'
+                               ' border-left:2px solid #e0d5b8;'
+                               ' padding-left:8px; margin:2px 0;">%s</div>'
+                               % (PALETTE["hint"], r_html))
                 for s in ([steps[-1]] if pending and steps else steps):
                     line = _esc_html(self._compact_step_line(s))
                     out.append('<div style="color:%s; font-size:11px;">%s'
-                               '</div>' % (_uic.MUTED_CLASSIC, line)
-                               if classic else
-                               "<div>%s</div>" % line)
+                               '</div>' % (PALETTE["hint"], line))
             thinking_html = "".join(out)
         pre = []
         if pending and role == "assistant":
             gen = (("生成中 · %.1f 秒" % lsecs) if lsecs is not None
                    else "生成中…")
-            if thinking_html and not think_frozen_pending:
+            if thinking_html:
                 pre.append(thinking_html)
-            else:
-                if thinking_html:
-                    pre.append(thinking_html)
-                pre.append(('<div style="color:%s; font-size:11px;'
-                            ' font-weight:600;">%s</div>'
-                            % (_uic.ACCENT, gen)) if classic
-                           else ("<div><b>%s</b></div>" % gen))
+            if not think_frozen_pending:
+                pre.append('<div style="color:%s; font-size:11px;'
+                           ' font-weight:600;">%s</div>'
+                           % (PALETTE["accent"], gen))
         elif (role == "assistant" and not error and not pending
                 and terminated):
             pre.append('<div style="color:#b09a70; font-size:11px;'
-                       ' font-weight:600;">⏹ 已终止</div>'
-                       if classic else "<div><b>已终止</b></div>")
+                       ' font-weight:600;">⏹ 已终止</div>')
         elif (role == "assistant" and not error and not pending
                 and elapsed):
             try:
@@ -296,8 +272,7 @@ class BubbleRenderMixin:
             except (TypeError, ValueError):
                 secs = 0.0
             pre.append('<div style="color:#b09a70; font-size:11px;">'
-                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs if classic
-                       else "<div>已完成 · 用时 %.1f 秒</div>" % secs)
+                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs)
         if thinking_html:
             if pending:
                 pass
@@ -313,24 +288,14 @@ class BubbleRenderMixin:
                 f.get("path") or "", is_image=False, meta=f,
                 openable=(role == "assistant")))
         chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
-        if classic:
-            body = _uic.classic_bubble_body(role, "%s%s" % (chip_html,
-                                                            shown),
-                                            error=error, pending=pending,
-                                            color=inner_color)
-        else:
-            body = "<div>%s%s</div>" % (chip_html, shown)
-        if not body.strip():
-            body = ('<span style="background-color:%s; color:%s;">'
-                    '（图片）</span>' % (_uic.SOFT_BG, inner_color)
-                    if classic else "<div>（图片）</div>")
+        body = _bubble_body(role, "%s%s" % (chip_html, shown), inner_color,
+                            error=error, pending=pending)
         if (role == "assistant" and not pending and not error
                 and not terminated and model):
             mdisp = _esc_html(str(model))
             body += ('<div style="font-size:10px; color:#b3a066;'
                      ' margin-top:2px;">🤖 本回答由 %s 模型生成</div>'
-                     % mdisp if classic
-                     else "<div>🤖 本回答由 %s 模型生成</div>" % mdisp)
+                     % mdisp)
         if role == "assistant" and not pending and not error and tokens:
             try:
                 total = int(tokens.get("total") or 0)
@@ -344,11 +309,11 @@ class BubbleRenderMixin:
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
                 body += ('<div style="font-size:10px; color:#b3a066;'
-                         ' margin-top:2px;">%s</div>' % tip if classic
-                         else "<div>%s</div>" % tip)
+                         ' margin-top:2px;">%s</div>' % tip)
         if message_id:
             links = []
-            btn = ('color:' + PALETTE["title"] + '; background:' + CHIP_BG + ';'
+            btn = ('color:' + PALETTE["title"] + '; background:'
+                   + PALETTE["chip_bg"] + ';'
                    ' border:1px solid #ecd9a0; font-size:11px;'
                    ' text-decoration:none;')
             btn_retry = ('color:#c0392b; background:#fdf0ee;'
@@ -360,48 +325,32 @@ class BubbleRenderMixin:
             if role == "assistant" and not error and not pending:
                 if terminated:
                     links.append('<a href="cont:%s" style="%s">▶ 继续</a>'
-                                 % (message_id, btn) if classic
-                                 else '<a href="cont:%s">继续</a>'
-                                 % message_id)
+                                 % (message_id, btn))
                 else:
                     links.append('<a href="copymsg:%s" style="%s">'
-                                 '⧉ 复制</a>' % (message_id, btn)
-                                 if classic
-                                 else '<a href="copymsg:%s">复制</a>'
-                                 % message_id)
+                                 '⧉ 复制</a>' % (message_id, btn))
             if role == "assistant" and error:
                 links.append('<a href="retry:%s" style="%s">↻ 重试</a>'
-                             % (message_id, btn_retry) if classic
-                             else '<a href="retry:%s">重试</a>'
-                             % message_id)
+                             % (message_id, btn_retry))
             links.append('<a href="delmsg:%s" style="%s">删除</a>'
-                         % (message_id, btn_del) if classic
-                         else '<a href="delmsg:%s">删除</a>' % message_id)
+                         % (message_id, btn_del))
             body += ('<div style="margin-top:3px;">%s</div>'
-                     % "&nbsp;&nbsp;".join(links) if classic
-                     else "<div>%s</div>" % " | ".join(links))
-        if classic:
-            name_color = PALETTE["accent"] if role == "assistant" else PALETTE["hint"]
-            if role == "assistant":
-                head = ('<div><span style="font-size:11px; color:%s;">'
-                        '%s</span></div>') % (name_color, who)
-            else:
-                head = ('<table align="right" border="0" cellspacing="0" '
-                        'cellpadding="0"><tr><td>'
-                        '<span style="font-size:11px; color:%s;">'
-                        '%s</span></td></tr></table>') % (name_color, who)
-            return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
-        prefix = TURN_SEPARATOR_HTML if show_turn_separator else ""
-        return "%s<div>%s</div>%s" % (prefix, who, body)
+                     % "&nbsp;&nbsp;".join(links))
+        name_color = PALETTE["accent"] if role == "assistant" else PALETTE["hint"]
+        if role == "assistant":
+            head = ('<div><span style="font-size:11px; color:%s;">'
+                    '%s</span></div>') % (name_color, who)
+        else:
+            head = ('<table align="right" border="0" cellspacing="0" '
+                    'cellpadding="0"><tr><td>'
+                    '<span style="font-size:11px; color:%s;">'
+                    '%s</span></td></tr></table>') % (name_color, who)
+        return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
 
     def _append_bubble(self, role, text, pending=False, error=False,
                        image_paths=None, files=None, ghost=False):
         if not pending and self._stream_start is not None:
             self._flush_streaming_bubble()
-        show_turn_separator = (
-            role == "user"
-            and any(not m.get("ghost") for m in self._history_view_messages)
-        )
         message = {"role": role, "text": text or "", "error": bool(error)}
         if role == "assistant" and not pending and not ghost:
             message["id"] = uuid.uuid4().hex
@@ -428,8 +377,7 @@ class BubbleRenderMixin:
                     self, "_stream_thinking_expanded", True)) if pending else False,
                 live_elapsed=(self._stream_live_elapsed() if pending else None),
                 thinking_elapsed=(getattr(self, "_stream_thinking_secs", None)
-                                  if pending else None),
-                show_turn_separator=show_turn_separator)))
+                                  if pending else None))))
         if pending:
             self._stream_bubble_start = start
             self._stream_end = end
@@ -940,7 +888,6 @@ class BubbleRenderMixin:
         self._attach_hrefs.clear()
         self._view_regions = []
         self._stream_resume_region = None
-        has_prior_turn = False
         for m in self._history_view_messages:
             paths = [str(p) for p in (m.get("images") or [])]
             self._ensure_image_resources(paths)
@@ -970,11 +917,8 @@ class BubbleRenderMixin:
                         bool(m.get("stream_thinking_expanded", True))
                         if streaming
                         else bool(m.get("thinking_expanded"))),
-                    greeting=bool(m.get("ghost")),
-                    show_turn_separator=(
-                        m.get("role") == "user" and has_prior_turn))))
+                    greeting=bool(m.get("ghost")))))
             if not m.get("ghost"):
-                has_prior_turn = True
                 self._view_regions.append((start, end, m))
             if streaming:
                 self._stream_resume_region = (start, end)

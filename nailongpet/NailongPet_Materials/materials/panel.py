@@ -12,8 +12,13 @@ from PyQt5.QtWidgets import (
 )
 
 from ...uihelpers import notify
-from .extract import DIALOG_FILTER
 from .service import MaterialsService
+
+
+DIALOG_FILTER = (
+    "资料文件 (*.md *.txt *.pdf *.docx *.pptx *.py *.json *.csv);;"
+    "所有文件 (*)"
+)
 
 
 STATUS_TEXT = {

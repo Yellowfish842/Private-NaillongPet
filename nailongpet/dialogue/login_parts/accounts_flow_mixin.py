@@ -16,16 +16,12 @@ class AccountsFlowMixin:
         self._acc_list = box
 
         btn_add = QPushButton("添加")
-        btn_add.setProperty("role", "ghost")
         btn_add.clicked.connect(self._account_add)
         btn_edit = QPushButton("编辑")
-        btn_edit.setProperty("role", "ghost")
         btn_edit.clicked.connect(self._account_edit)
         btn_del = QPushButton("删除")
-        btn_del.setProperty("role", "ghost")
         btn_del.clicked.connect(self._account_delete)
         btn_default = QPushButton("设为当前")
-        btn_default.setProperty("role", "ghost")
         btn_default.setToolTip("把这个账号设为默认：新建对话与未单独选账号的"
                                "对话都用它连接")
         btn_default.clicked.connect(self._account_set_default)

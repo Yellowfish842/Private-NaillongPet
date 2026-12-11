@@ -6,7 +6,6 @@ from PyQt5.QtWidgets import (
 )
 
 from . import ai_config
-from .ui_kit import TitleBar, apply_chat_style
 
 
 PRESETS = [
@@ -22,15 +21,12 @@ from .login_parts.settings_flow_mixin import SettingsFlowMixin
 
 
 class BrainDialog(SettingsFlowMixin, QDialog):
-    _BRAIN_KEYS = ("persona_enabled", "persona_id", "persona_prompt",
+    _BRAIN_KEYS = ("persona_id", "persona_prompt",
                    "reasoning_effort", "temperature", "max_tokens",
                    "web_search")
 
-    def __init__(self, parent=None, session_brain=None, persona_locked=False,
-                 theme=None):
+    def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
-        self._classic = (theme or ai_config.chat_theme()) == "classic"
-        apply_chat_style(self, theme)
         self._session_brain = session_brain
         self._persona_locked = bool(persona_locked)
         self.setWindowTitle(
@@ -42,18 +38,10 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         self._cfg = ai_config.load_config()
 
         root = QVBoxLayout(self)
-        if self._classic:
-            root.setContentsMargins(2, 2, 2, 10)
-            root.setSpacing(0)
-            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-            root.addWidget(TitleBar(self.windowTitle()))
-        else:
-            root.setContentsMargins(8, 8, 8, 8)
-            root.setSpacing(6)
-            self.setWindowFlags(Qt.Window)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
         body = QFrame()
-        body.setObjectName("body")
         root.addWidget(body, 1)
         body_lay = QVBoxLayout(body)
         body_lay.setContentsMargins(12, 8, 12, 8)
@@ -63,7 +51,6 @@ class BrainDialog(SettingsFlowMixin, QDialog):
                        if session_brain is not None
                        else "我的智能大脑·对话细节")
         banner = QLabel(banner_text)
-        banner.setProperty("role", "title")
         body_lay.addWidget(banner)
 
         self._page_settings = self._build_settings_page()
@@ -84,13 +71,11 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("QScrollArea{background:transparent; border:none;}")
         scroll.setWidget(body)
         scroll.setMinimumHeight(430)
         outer.addWidget(scroll, 1)
 
         sec = QLabel("对话细节")
-        sec.setProperty("role", "title")
         lay.addWidget(sec)
 
         grid = QGridLayout()
@@ -129,7 +114,6 @@ class BrainDialog(SettingsFlowMixin, QDialog):
 
         hint_persona = QLabel(
             "选「傲娇小萝莉奶龙」后，桌面奶龙会自动换成红蝴蝶结形象。")
-        hint_persona.setProperty("role", "hint")
         hint_persona.setWordWrap(True)
         grid.addWidget(hint_persona, row, 1)
         row += 1
@@ -156,7 +140,6 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         row += 1
 
         lab_temp_hint = QLabel("低 = 稳重准确，高 = 跳脱有创意（建议 0.5~0.9，最高 1.0）")
-        lab_temp_hint.setProperty("role", "hint")
         lab_temp_hint.setWordWrap(True)
         lab_temp_hint.setMinimumWidth(0)
         grid.addWidget(lab_temp_hint, row, 1)
@@ -184,7 +167,6 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         hint_reason = QLabel(
             "只对当前这个对话生效；换对话会各自记住自己的强度。"
             "「跟随默认」= 不下发参数，用服务商默认值。")
-        hint_reason.setProperty("role", "hint")
         hint_reason.setWordWrap(True)
         hint_reason.setMinimumWidth(0)
         grid.addWidget(hint_reason, row, 1)
@@ -210,7 +192,6 @@ class BrainDialog(SettingsFlowMixin, QDialog):
             lab_lock = QLabel(
                 "人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
                 "其余参数仍可随时调整。")
-            lab_lock.setProperty("role", "hint")
             lab_lock.setWordWrap(True)
             grid.addWidget(lab_lock, row, 1)
             row += 1

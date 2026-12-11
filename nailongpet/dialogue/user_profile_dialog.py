@@ -8,13 +8,13 @@ from PyQt5.QtWidgets import (
     QFrame,
 )
 
-from ..colors import PALETTE
 from . import avatar as avatar_mod
-from .ui_kit import TitleBar, apply_chat_style
 
 _CARD_SS = (
-    "QFrame#avatarCard{{background:{}; border:{} solid {}; border-radius:12px;}}"
+    "QFrame#avatarCard{{background:#ffffff; border:{} solid {}; "
+    "border-radius:12px;}}"
 ).format
+_ICON_COLOR = "#606060"
 
 
 class _AvatarCard(QFrame):
@@ -40,16 +40,10 @@ class _AvatarCard(QFrame):
         pic.setPixmap(pm)
         pic.setFixedSize(96, 96)
         pic.setAlignment(Qt.AlignCenter)
-        pic.setStyleSheet(
-            ("border:1px solid %s; border-radius:14px;"
-             "background:%s;")
-            % (PALETTE["bubble_ai_edge"], PALETTE["card"]))
+        pic.setFrameShape(QFrame.StyledPanel)
         lay.addWidget(pic, 0, Qt.AlignCenter)
         lab = QLabel(name)
         lab.setAlignment(Qt.AlignCenter)
-        lab.setStyleSheet(
-            ("font-size:12px; font-weight:600; color:%s;"
-             "border:none; background:transparent;") % PALETTE["title"])
         lay.addWidget(lab, 0, Qt.AlignCenter)
         self._apply_style()
 
@@ -71,31 +65,26 @@ class _AvatarCard(QFrame):
         self._apply_style()
 
     def _apply_style(self):
-        if self._selected:
-            self.setStyleSheet(_CARD_SS(PALETTE["paper2"], "2px", "#e0a92f"))
-        else:
-            self.setStyleSheet(_CARD_SS("#fffdf5", "1px", "#e8dcb8"))
+        self.setStyleSheet(_CARD_SS(
+            "2px" if self._selected else "1px",
+            "#3b82f6" if self._selected else "#c7c7c7"))
 
 
 class AvatarPickerDialog(QDialog):
 
     def __init__(self, parent=None, first_time=False):
         super().__init__(parent)
-        apply_chat_style(self)
         self._first_time = bool(first_time)
         self.chosen_path = None
         self._cards = []
 
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setWindowTitle("挑一张初始头像" if self._first_time else "换个头像")
         self.setModal(True)
         self.setMinimumWidth(380)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(2, 2, 2, 10)
-        root.setSpacing(0)
-
-        bar = TitleBar("挑一张初始头像" if self._first_time else "换个头像")
-        root.addWidget(bar)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
 
         body = QFrame()
         lay = QVBoxLayout(body)
@@ -107,7 +96,6 @@ class AvatarPickerDialog(QDialog):
             "选一张做你的头像，点「确定」后就是它啦（以后点侧栏头像随时能换）"
             if self._first_time else
             "点一张换上，或从本机选一张喜欢的图片。")
-        hint.setProperty("role", "hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
@@ -123,8 +111,7 @@ class AvatarPickerDialog(QDialog):
         default_card = None
         if not self._first_time:
             btn_local = QPushButton("从本机选一张图片…")
-            btn_local.setProperty("role", "ghost")
-            btn_local.setIcon(_icon_from_theme("image"))
+            btn_local.setIcon(_icon("image"))
             btn_local.setCursor(Qt.PointingHandCursor)
             btn_local.setToolTip("选择本机图片作为头像（自动居中裁成方形）")
             btn_local.clicked.connect(self._pick_local)
@@ -146,7 +133,6 @@ class AvatarPickerDialog(QDialog):
                             break
 
         self._lbl_preview = QLabel("")
-        self._lbl_preview.setProperty("role", "hint")
         self._lbl_preview.setWordWrap(True)
         lay.addWidget(self._lbl_preview)
 
@@ -209,10 +195,10 @@ def ensure_user_profile(parent=None):
     return bool(dlg.exec_() == QDialog.Accepted)
 
 
-def _icon_from_theme(name):
+def _icon(name):
     try:
         from . import icons
-        return icons.icon(name, PALETTE["icon"], 14)
+        return icons.icon(name, _ICON_COLOR, 14)
     except Exception:
         from PyQt5.QtGui import QIcon
         return QIcon()

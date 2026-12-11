@@ -11,7 +11,9 @@ _DB_PATH: Path | None = None
 
 
 def default_db_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "data" / "nailongpet.db"
+    from ... import appdirs
+    legacy = Path(__file__).resolve().parents[1] / "data"
+    return appdirs.adopt_legacy(legacy, "materials") / "nailongpet.db"
 
 
 def get_service(db_path: str | Path | None = None) -> MaterialsService:

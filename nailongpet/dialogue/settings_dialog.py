@@ -5,20 +5,14 @@ from PyQt5.QtWidgets import (
     QSlider,
 )
 
-from ..colors import PALETTE
 from . import ai_config
 from .login_parts.accounts_flow_mixin import AccountsFlowMixin
-from .ui_kit import TitleBar, apply_chat_style
 
 
 class SettingsDialog(AccountsFlowMixin, QDialog):
 
-    def __init__(self, parent=None, theme=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._theme = theme or ai_config.chat_theme()
-        self._classic = self._theme == "classic"
-        apply_chat_style(self, self._theme)
-
         self.setWindowTitle("设置 · API 接入")
         self.setModal(False)
         self.setMinimumWidth(520)
@@ -27,37 +21,16 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self._cfg = ai_config.load_config()
 
         root = QVBoxLayout(self)
-        if self._classic:
-            root.setContentsMargins(2, 2, 2, 10)
-            root.setSpacing(0)
-            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-            bar = TitleBar("设置 · API 接入")
-            btn_close = QPushButton("✕")
-            btn_close.setFixedSize(30, 30)
-            btn_close.setCursor(Qt.PointingHandCursor)
-            btn_close.setToolTip("关闭设置")
-            btn_close.setStyleSheet(
-                ("QPushButton{background:transparent; border:none;"
-                 " color:%s; font-weight:700; font-size:14px;}"
-                 "QPushButton:hover{background:#f6e7bd; border-radius:8px;"
-                 " color:#7a4f0a;}") % PALETTE["title"])
-            btn_close.clicked.connect(self.close)
-            bar.add_button(btn_close)
-            root.addWidget(bar)
-        else:
-            root.setContentsMargins(8, 8, 8, 8)
-            root.setSpacing(6)
-            self.setWindowFlags(Qt.Window)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
         body = QFrame()
-        body.setObjectName("body")
         root.addWidget(body, 1)
         body_lay = QVBoxLayout(body)
         body_lay.setContentsMargins(14, 8, 14, 8)
         body_lay.setSpacing(10)
 
         banner = QLabel("设置·API 接入（账号与连接，所有奶龙共用）")
-        banner.setProperty("role", "title")
         body_lay.addWidget(banner)
 
         page = QFrame()
@@ -67,8 +40,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        if self._classic:
-            scroll.setStyleSheet("QScrollArea{background:transparent; border:none;}")
         scroll.setWidget(page)
         scroll.setMinimumHeight(380)
         body_lay.addWidget(scroll, 1)
@@ -77,42 +48,22 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         acc_lay = QHBoxLayout(acc)
         acc_lay.setContentsMargins(10, 6, 10, 6)
         lab = QLabel("当前连接")
-        lab.setProperty("role", "title")
         acc_lay.addWidget(lab)
         self._lbl_account = QLabel("")
-        self._lbl_account.setProperty("hint", "role")
         self._lbl_account.setWordWrap(True)
         acc_lay.addWidget(self._lbl_account, 1)
         lay.addWidget(acc)
 
-        ui_row = QHBoxLayout()
-        ui_row.setSpacing(10)
-        ui_row.addWidget(QLabel("聊天窗口主题"))
-        self._cb_theme = QComboBox()
-        self._cb_theme.addItem("经典（奶黄卡片）", "classic")
-        self._cb_theme.addItem("简洁（系统原生）", "minimal")
-        self._cb_theme.setToolTip(
-            "对话/设置/大脑窗口的配色；改完重新打开对话窗口生效")
-        ui_row.addWidget(self._cb_theme, 1)
-        hint_theme = QLabel("改完重新打开对话窗口生效，已有对话和记录不受影响。")
-        hint_theme.setProperty("role", "hint")
-        hint_theme.setWordWrap(True)
-        lay.addLayout(ui_row)
-        lay.addWidget(hint_theme)
-
         sec_acc = QLabel("接口账号库")
-        sec_acc.setProperty("role", "title")
         lay.addWidget(sec_acc)
         self._hint_acc = QLabel(
             "保存多把接口密钥；聊天窗口的模型菜单会按账号分文件夹，"
             "选哪个就用哪把 Key。")
-        self._hint_acc.setProperty("role", "hint")
         self._hint_acc.setWordWrap(True)
         lay.addWidget(self._hint_acc)
         lay.addLayout(self._build_account_area())
 
         sec = QLabel("联网与回答质量")
-        sec.setProperty("role", "title")
         lay.addWidget(sec)
 
         grid = QGridLayout()
@@ -157,9 +108,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
             "能看见抓取过程；无痕不等于匿名，已有无痕窗口可能共享无痕会话。"
             "两种方式都不使用普通窗口的登录态；网页内容可能发送给模型。Safari 暂不支持。")
         browser_warning.setWordWrap(True)
-        browser_warning.setStyleSheet(
-            "QLabel { color: #8a3d00; background: #fff0cf; "
-            "border: 1px solid #d99a39; border-radius: 5px; padding: 8px; }")
         grid.addWidget(browser_warning, row, 0, 1, 2)
         row += 1
 
@@ -185,7 +133,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         reason_hint = QLabel(
             "这里只是新对话的默认值；每个历史对话在自己的「大脑设置」"
             "里有独立滑块，改了只影响那一段对话。")
-        reason_hint.setProperty("role", "hint")
         reason_hint.setWordWrap(True)
         reason_hint.setMinimumWidth(0)
         grid.addWidget(reason_hint, row, 1)
@@ -245,9 +192,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self._lbl_reasoning_val.setText(ai_config.reasoning_label(
             self._sl_reasoning.value()))
         self._ck_remember.setChecked(bool(cfg.get("remember", True)))
-        theme = str(cfg.get("chat_theme") or "classic")
-        idx_t = self._cb_theme.findData(theme)
-        self._cb_theme.setCurrentIndex(idx_t if idx_t >= 0 else 0)
         self._refresh_account_list()
 
     def _save_conn_settings(self):
@@ -258,7 +202,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         cfg["reasoning_effort"] = ai_config.reasoning_value(
             self._sl_reasoning.value())
         cfg["remember"] = self._ck_remember.isChecked()
-        cfg["chat_theme"] = self._cb_theme.currentData() or "classic"
         ai_config.save_config(cfg)
         self._cfg = cfg
         self.config_changed = True

@@ -2,7 +2,8 @@ import json
 import os
 from pathlib import Path
 
-APP_DIR=".nailongpet"
+from .. import appdirs
+
 FILE_NAME="config.json"
 DEFAULT_BASE_URL="https://canvas.westlake.edu.cn"
 
@@ -11,7 +12,7 @@ def config_path():
     override=os.environ.get("NAILONGPET_CONFIG")
     if override:
         return Path(override).expanduser()
-    return Path.home() / APP_DIR / FILE_NAME
+    return appdirs.app_path(FILE_NAME)
 
 
 def load():

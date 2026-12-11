@@ -116,7 +116,8 @@ def _bootstrap_python_candidates() -> list[Path]:
 def _dependencies_for(python: Path) -> tuple[bool, list[str]]:
     code = """import importlib
 mods = {'PyQt5.QtWidgets': 'PyQt5', 'PyQt5.QtWebEngineWidgets': 'PyQtWebEngine',
-        'requests': 'requests', 'pypdf': 'pypdf', 'docx': 'python-docx', 'pptx': 'python-pptx'}
+        'requests': 'requests', 'PIL': 'Pillow', 'keyring': 'keyring',
+        'pypdf': 'pypdf'}
 for module, package in mods.items():
     try:
         importlib.import_module(module)
@@ -467,7 +468,7 @@ def _ensure_dependencies(options) -> int | None:
     ok, problems = dependencies_ok()
     if ok:
         return None
-    optional = ("pypdf:", "python-docx:", "python-pptx:")
+    optional = ("pypdf:",)
     required_missing = any(not issue.startswith(optional) for issue in problems)
     if required_missing and not options.no_bootstrap:
         python = _bootstrap_project_runtime()

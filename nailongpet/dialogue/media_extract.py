@@ -68,10 +68,6 @@ def find_ffmpeg():
     return find_binary("ffmpeg")
 
 
-def reset_probe_cache():
-    _FF_STATE.clear()
-
-
 def _cache_dir():
     return cache_dir(_CACHE_NAME)
 

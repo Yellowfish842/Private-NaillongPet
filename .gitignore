@@ -6,7 +6,9 @@ __pycache__/
 .venv/
 .previews/
 
-# ---- 用户数据（本地生成，删了是真丢，不进版本库）----
+# ---- 过渡：旧版数据目录（已迁到 ~/.nailongpet/library，见 appdirs.adopt_legacy）----
+# 这里捂着是为了让 git status 干净；旧目录里是用户的真实资料，删不删由用户定，
+# 用户清掉之后这两条规则就该跟着删（一次性的把戏，不该长期留着）。
 /nailongpet/NailongPet_Materials/data/
 /nailongpet/NailongPet_Timetable/data/
 

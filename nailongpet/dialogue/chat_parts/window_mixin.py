@@ -1,6 +1,5 @@
 from pathlib import Path
 
-from ...colors import PALETTE
 from PyQt5.QtCore import Qt, QUrl, QSize
 from PyQt5.QtGui import (QPixmap, QCursor, QDesktopServices, QTextDocument)
 from PyQt5.QtWidgets import (QLabel, QTextBrowser, QFrame, QApplication,
@@ -11,7 +10,6 @@ from ...windowops import present
 from ..file_extract import describe_file
 from ..markdown_render import _esc_html
 from .common import IMAGE_EXTS, _flatten_for_model
-from .render_mixin import _classic
 
 
 class WindowChromeMixin:
@@ -24,11 +22,6 @@ class WindowChromeMixin:
         self._view.document().setUndoRedoEnabled(False)
         self._view.setAcceptDrops(False)
         self._view.viewport().setAcceptDrops(False)
-        if _classic(self):
-            self._view.setStyleSheet(
-                "QTextBrowser{background:transparent; border:none;}")
-        else:
-            self._view.setStyleSheet("")
         self._body_lay.addWidget(self._view, 1)
         self._view.anchorClicked.connect(self._on_anchor_clicked)
         self._view.highlighted.connect(self._on_link_hovered)
@@ -323,17 +316,10 @@ class WindowChromeMixin:
     def _show_attach_preview(self, path):
         p = Path(path)
         if self._hover_preview is None:
-            if _classic(self):
-                lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
-                             | Qt.WindowStaysOnTopHint)
-                lbl.setStyleSheet(
-                    "QLabel{background:#fffdf5; border:1px solid #f0dca6;"
-                    " border-radius:8px; padding:8px; color:%s;}" % PALETTE["ink"])
-            else:
-                lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
-                lbl.setWindowTitle("附件预览")
-                lbl.setAlignment(Qt.AlignCenter)
-                lbl.setMargin(4)
+            lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
+            lbl.setWindowTitle("附件预览")
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setMargin(4)
             self._hover_preview = lbl
         lbl = self._hover_preview
         if p.suffix.lower() in IMAGE_EXTS:
@@ -349,8 +335,7 @@ class WindowChromeMixin:
             pm = pm.scaled(280, 280, Qt.KeepAspectRatio,
                            Qt.SmoothTransformation)
             lbl.setPixmap(pm)
-            lbl.resize(pm.size() + QSize(16, 16) if _classic(self)
-                       else pm.size() + QSize(12, 12))
+            lbl.resize(pm.size() + QSize(12, 12))
         else:
             try:
                 meta = describe_file(str(p))
@@ -463,12 +448,6 @@ class WindowChromeMixin:
             a0 = sub.addAction("（该账号没有模型清单）")
             a0.setEnabled(False)
             return
-        try:
-            classic = self._is_classic()
-        except Exception:
-            classic = False
-        hover = "#fff4d6" if classic else "#e8f0fe"
-        sel = "#ffedb3" if classic else "#d3e3fd"
         lw = QListWidget()
         lw.setFrameShape(QFrame.NoFrame)
         lw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -476,11 +455,6 @@ class WindowChromeMixin:
         row_h = 26
         lw.setFixedHeight(min(360, len(models) * row_h + 8))
         lw.setFixedWidth(240)
-        lw.setStyleSheet(
-            "QListWidget{background:transparent; border:none; outline:0;}"
-            "QListWidget::item{padding:4px 10px; border-radius:6px;}"
-            "QListWidget::item:hover{background:%s;}"
-            "QListWidget::item:selected{background:%s;}" % (hover, sel))
         for m in models:
             picked = bool(cur_model) and m == cur_model
             it = QListWidgetItem(("✓ " if picked else "") + m)
@@ -538,17 +512,6 @@ class WindowChromeMixin:
                              % ((self._session or {}).get("title")
                                 or "当前对话", acc_name or acc_id, model))
         self._refresh_model_switcher()
-
-    def _drag_chat_window(self, x, y):
-        bounds = self.screen().availableGeometry() if self.screen() else None
-        if bounds is None:
-            self.move(x, y)
-            return
-        max_x = bounds.right() - self.width() + 1
-        max_y = bounds.bottom() - self.height() + 1
-        clamped_x = max(bounds.left(), min(int(x), max_x))
-        clamped_y = max(bounds.top(), min(int(y), max_y))
-        self.move(clamped_x, clamped_y)
 
     def _show_caps_notice(self, msg):
         self._set_status(msg)

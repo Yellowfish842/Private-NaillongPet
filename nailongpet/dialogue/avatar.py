@@ -181,9 +181,5 @@ def load_avatar(size=28):
     return out
 
 
-def rounded_pixmap(size=26):
-    return QPixmap.fromImage(load_avatar(size))
-
-
 def user_rounded_pixmap(size=26):
     return QPixmap.fromImage(load_user_avatar(size))

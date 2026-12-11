@@ -53,7 +53,6 @@ def _annotate_step(msg):
 
 STEP_THINKING = "💭 思考中 — 模型正在梳理思路、规划回答内容"
 STEP_ORGANIZE = "📝 组织回答 — 把思考与查到的资料整理成回答，逐字输出"
-STEP_SELF_CHECK = "✅ 自检修正 — 复核回答内容，发现问题就用修正稿替换"
 
 
 class SendStreamMixin:
@@ -63,7 +62,7 @@ class SendStreamMixin:
         if not sid:
             return
         try:
-            from ..harness import get_session_log
+            from ..session_log import get_session_log
             get_session_log().append(sid, kind, **data)
         except Exception:      # why: 遥测自己出错不该打断对话，静默即可
             pass
@@ -334,9 +333,6 @@ class SendStreamMixin:
             self._stream_thinking_secs = max(
                 0.0, _time.time() - self._stream_started_at)
         self._stream_mode = "content"
-        if (not self._stream_steps
-                or self._stream_steps[-1] != STEP_SELF_CHECK):
-            self._stream_steps.append(STEP_SELF_CHECK)
         self._rewrite_pending_bubble()
 
     def _on_reset(self, text):
