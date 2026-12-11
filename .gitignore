@@ -13,10 +13,6 @@ canvas_cache.db
 /nailongpet/NailongPet_Materials/data/
 /nailongpet/NailongPet_Timetable/data/
 
-# ---- 演示文稿构建缓存 ----
-/nailongpet/.presentation-build/
-/nailongpet/.presentation-output/
-
 # ---- 桌宠首次运行自动生成的本地配置 ----
 /pet_config.json
 /nailongpet/pet_config.json
