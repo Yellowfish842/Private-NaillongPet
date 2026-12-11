@@ -40,9 +40,9 @@ def _sweep(widget):
 
 def test_canvas_viewer_builds():
     from nailongpet.canvas.viewer import Viewer
-    from nailongpet.canvas import viewer as viewer_mod
-    assert len(viewer_mod.STYLE) > 200, "STYLE 被同名赋值清空了，界面会掉样式"
-    _sweep(Viewer(offline=True))
+    viewer = Viewer(offline=True)
+    assert viewer.styleSheet() == "", "Canvas 界面不应再带局部 QSS"
+    _sweep(viewer)
 
 
 def test_account_dialog_builds():
@@ -65,6 +65,51 @@ def test_user_profile_dialog_builds():
     dlg.close()
     dlg.deleteLater()
     _APP.processEvents()
+
+
+def _scratch_db(suffix):
+    td = tempfile.TemporaryDirectory()
+    return td, os.path.join(td.name, suffix)
+
+
+def test_materials_panel_builds():
+    """资料面板：app.py 模块级 import 到它，但此前没有任何测试构造过。"""
+    from nailongpet.NailongPet_Materials.materials.panel import MaterialsPanel
+    from nailongpet.NailongPet_Materials.materials.service import MaterialsService
+    td, db = _scratch_db("materials.db")
+    try:
+        panel = MaterialsPanel(MaterialsService(db))
+        _sweep(panel)
+    finally:
+        td.cleanup()
+
+
+def test_timetable_panel_builds():
+    """课表面板：app.py 里是 integrate.py 函数内延迟导入，导入测试碰不到它。"""
+    from nailongpet.NailongPet_Timetable.timetable.panel import TimetablePanel
+    from nailongpet.NailongPet_Timetable.timetable.service import TimetableService
+    td = tempfile.TemporaryDirectory()
+    try:
+        panel = TimetablePanel(TimetableService(data_dir=os.path.join(td.name, "tt")))
+        _sweep(panel)
+        panel.wait_for_worker(3000) if hasattr(panel, "wait_for_worker") else None
+    finally:
+        td.cleanup()
+
+
+def test_chat_shell_builds():
+    """对话主窗口 + 两个设置对话框：原先只有 tools/ui_check.py 这个手工入口会构造。"""
+    from nailongpet.dialogue.chat_window import ChatWindow
+    from nailongpet.dialogue.login_dialog import BrainDialog
+    from nailongpet.dialogue.settings_dialog import SettingsDialog
+    win = ChatWindow(theme="minimal")
+    _sweep(win)
+    for cls in (BrainDialog, SettingsDialog):
+        dlg = cls(theme="minimal")
+        assert dlg.windowTitle(), "对话框没设标题，说明构造走进异常分支"
+        dlg.close()
+        dlg.deleteLater()
+        _APP.processEvents()
 
 
 def test_petlog_setup_is_idempotent():
@@ -95,8 +140,10 @@ def test_image_convert_skipped():
 
 if __name__ == "__main__":
     for fn in [test_canvas_viewer_builds, test_account_dialog_builds,
-               test_user_profile_dialog_builds, test_petlog_setup_is_idempotent,
+               test_user_profile_dialog_builds, test_materials_panel_builds,
+               test_timetable_panel_builds, test_chat_shell_builds,
+               test_petlog_setup_is_idempotent,
                test_asr_skipped, test_capslock_skipped, test_image_convert_skipped]:
         fn()
-    print("冒烟通过 4 项，显式跳过 %d 项：%s"
+    print("冒烟通过 7 项，显式跳过 %d 项：%s"
           % (len(SKIPPED), "、".join(n for n, _w in SKIPPED)))

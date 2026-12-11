@@ -2,24 +2,11 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 
-from ...colors import PALETTE, WHITE
 from . import weeks as wk
 from .model import Board, Session, parse_hhmm
 from PyQt5.QtCore import pyqtSignal as Signal, QPoint, QRect, QRectF, QSize, Qt
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QSizePolicy, QToolTip, QWidget
-from .qtcompat import ui_font
-
-BG = "#fffdf5"
-HEADER_BG = "#fff4cf"
-HEADER_LINE = "#eadfbf"
-GRID_LINE = "#f2e8cc"
-WEEKEND_BG = "#fdfbf3"
-TODAY_BG = PALETTE["soft_bg"]
-TODAY_ACCENT = "#d9a520"
-TEXT = "#3f3427"
-MUTED = "#8a7a5c"
-NOW_LINE = "#d9534f"
 
 TIME_W = 84
 TIME_PAD = 16
@@ -31,7 +18,6 @@ HEADER_SMALL_PX = 12
 EMPTY_FONT_PX = 15
 CARD_TITLE_PX = 14
 CARD_SMALL_PX = 12
-GRID_FONT_PX = 13
 
 
 def _sharpen(font):
@@ -71,7 +57,6 @@ class WeekGrid(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFont(ui_font(GRID_FONT_PX))
         self.board: Board | None = None
         self.week = 1
         self.show_weekend = True
@@ -137,11 +122,14 @@ class WeekGrid(QWidget):
         row_h = max(float(MIN_ROW_H), (self.height() - HEADER_H) / float(rows))
         return {"days": days, "rows": rows, "col_w": col_w, "row_h": row_h}
 
+    def _color(self, role: QPalette.ColorRole) -> QColor:
+        return self.palette().color(role)
+
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
-        painter.fillRect(self.rect(), QColor(BG))
+        painter.fillRect(self.rect(), self._color(QPalette.Window))
 
         if self.board is None:
             self._draw_empty(painter)
@@ -158,27 +146,30 @@ class WeekGrid(QWidget):
         for index, day in enumerate(days):
             rect = QRectF(self.time_w + index * col_w, HEADER_H, col_w, rows * row_h)
             if day == today and self.week == current_week:
-                painter.fillRect(rect, QColor(TODAY_BG))
+                today_bg = QColor(self._color(QPalette.Highlight))
+                today_bg.setAlpha(36)
+                painter.fillRect(rect, today_bg)
             elif day.isoweekday() >= 6:
-                painter.fillRect(rect, QColor(WEEKEND_BG))
+                painter.fillRect(rect, self._color(QPalette.AlternateBase))
 
-        painter.fillRect(QRectF(0, 0, self.width(), HEADER_H), QColor(HEADER_BG))
-        painter.setPen(QPen(QColor(HEADER_LINE), 1))
+        painter.fillRect(QRectF(0, 0, self.width(), HEADER_H),
+                         self._color(QPalette.AlternateBase))
+        painter.setPen(QPen(self._color(QPalette.Mid), 1))
         painter.drawLine(0, HEADER_H, self.width(), HEADER_H)
         self._draw_header(painter, days, col_w, today, current_week)
 
         for row in range(1, rows + 1):
             top = HEADER_H + (row - 1) * row_h
             if row > 1:
-                painter.setPen(QPen(QColor(GRID_LINE), 1))
+                painter.setPen(QPen(self._color(QPalette.Midlight), 1))
                 painter.drawLine(0, int(top), self.width(), int(top))
             self._draw_period_label(painter, row, top, row_h)
 
         for index in range(1, metrics["days"]):
             x = self.time_w + index * col_w
-            painter.setPen(QPen(QColor(GRID_LINE), 1))
+            painter.setPen(QPen(self._color(QPalette.Midlight), 1))
             painter.drawLine(int(x), HEADER_H, int(x), int(HEADER_H + rows * row_h))
-        painter.setPen(QPen(QColor(HEADER_LINE), 1))
+        painter.setPen(QPen(self._color(QPalette.Mid), 1))
         painter.drawLine(self.time_w, 0, self.time_w, int(HEADER_H + rows * row_h))
 
         if not self.board.sessions:
@@ -204,7 +195,7 @@ class WeekGrid(QWidget):
         self._draw_now_line(painter, days, col_w, row_h, today, current_week)
 
     def _draw_empty(self, painter: QPainter) -> None:
-        painter.setPen(QColor(MUTED))
+        painter.setPen(self._color(QPalette.Mid))
         painter.setFont(crisp_font(self.font(), EMPTY_FONT_PX))
         painter.drawText(
             self.rect(),
@@ -225,12 +216,12 @@ class WeekGrid(QWidget):
             if is_today:
                 pill = QRectF(x + col_w / 2 - 34, 9, 68, 21)
                 painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(TODAY_ACCENT))
+                painter.setBrush(self._color(QPalette.Highlight))
                 painter.drawRoundedRect(pill, 10, 10)
                 painter.setBrush(Qt.NoBrush)
-                painter.setPen(QColor(WHITE))
+                painter.setPen(self._color(QPalette.HighlightedText))
             else:
-                painter.setPen(QColor(TEXT if day.isoweekday() <= 5 else MUTED))
+                painter.setPen(self._color(QPalette.WindowText))
 
             painter.setFont(bold)
             painter.drawText(
@@ -238,7 +229,8 @@ class WeekGrid(QWidget):
                 int(Qt.AlignHCenter | Qt.AlignVCenter),
                 wk.weekday_name(day.isoweekday()),
             )
-            painter.setPen(QColor(TODAY_ACCENT) if is_today else QColor(MUTED))
+            painter.setPen(self._color(QPalette.Highlight) if is_today
+                           else self._color(QPalette.Mid))
             painter.setFont(small)
             painter.drawText(
                 _int_rect(center.left(), 30, center.width(), 16),
@@ -257,7 +249,7 @@ class WeekGrid(QWidget):
         align = int(Qt.AlignRight | Qt.AlignVCenter)
 
         painter.setFont(bold)
-        painter.setPen(QColor(TEXT))
+        painter.setPen(self._color(QPalette.WindowText))
         painter.drawText(
             _int_rect(left, top + 3, width, 16),
             align,
@@ -265,7 +257,7 @@ class WeekGrid(QWidget):
                 f"第 {row} 节", Qt.ElideRight, int(width)),
         )
         painter.setFont(small)
-        painter.setPen(QColor(MUTED))
+        painter.setPen(self._color(QPalette.Mid))
         if row_h >= 50:
             painter.drawText(_int_rect(left, top + 19, width, 15), align, start)
             painter.drawText(_int_rect(left, top + 33, width, 15), align, end)
@@ -345,7 +337,7 @@ class WeekGrid(QWidget):
         painter.save()
         painter.setClipRect(rect.adjusted(1, 1, -1, -1))
         painter.setFont(title_font)
-        painter.setPen(QColor("#2f271d"))
+        painter.setPen(self._color(QPalette.WindowText))
         painter.drawText(
             _int_rect(inner_left, rect.top() + 4, inner_width, 19),
             int(Qt.AlignLeft | Qt.AlignVCenter),
@@ -357,7 +349,7 @@ class WeekGrid(QWidget):
             room = (session.location or "").strip()
             if room:
                 painter.setFont(small_font)
-                painter.setPen(QColor(MUTED))
+                painter.setPen(self._color(QPalette.Mid))
                 room_metrics = QFontMetrics(small_font)
                 painter.drawText(
                     _int_rect(inner_left, y, inner_width, 16),
@@ -376,8 +368,8 @@ class WeekGrid(QWidget):
 
         if in_progress and rect.height() >= 58 and rect.width() >= 96:
             painter.setFont(small_font)
-            painter.setPen(QColor(WHITE))
-            painter.setBrush(accent)
+            painter.setPen(self._color(QPalette.HighlightedText))
+            painter.setBrush(self._color(QPalette.Highlight))
             chip = _int_rect(rect.right() - 54, rect.bottom() - 21, 48, 17)
             painter.drawRoundedRect(chip, 8, 8)
             painter.drawText(chip, int(Qt.AlignCenter), "进行中")
@@ -422,12 +414,13 @@ class WeekGrid(QWidget):
         y = self._y_for_time(datetime.now().time(), row_h)
         x0 = self.time_w + index * col_w + 2
         x1 = self.time_w + (index + 1) * col_w - 2
-        pen = QPen(QColor(NOW_LINE), 1.4)
+        now_line = self._color(QPalette.Dark)
+        pen = QPen(now_line, 1.4)
         pen.setStyle(Qt.DashLine)
         painter.setPen(pen)
         painter.drawLine(int(x0), int(y), int(x1), int(y))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(NOW_LINE))
+        painter.setBrush(now_line)
         painter.drawEllipse(QRectF(x0 - 2, y - 3, 7, 7))
         painter.setBrush(Qt.NoBrush)
 

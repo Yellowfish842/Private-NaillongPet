@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
-from ...colors import PALETTE
 from ...uihelpers import notify
 from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
 from .grid import WeekGrid
 from .model import Board, Session, Term, parse_hhmm
 from PyQt5.QtCore import pyqtSignal as Signal, QTimer, Qt
-from PyQt5.QtGui import QColor, QKeySequence
-from PyQt5.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QShortcut, QVBoxLayout, QWidget
+from PyQt5.QtGui import QKeySequence, QPalette
+from PyQt5.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QShortcut, QVBoxLayout, QWidget
 from .qtcompat import DIALOG_ACCEPTED, exec_dialog, exec_menu
 from .service import TimetableService
 
@@ -31,7 +30,6 @@ class TimetablePanel(QWidget):
         self._warnings: list[str] = []
         self._closing = False
 
-        self.setObjectName("TimetablePanel")
         self.setWindowTitle("奶龙课表")
         self.resize(1180, 780)
         self.setMinimumSize(920, 620)
@@ -39,7 +37,6 @@ class TimetablePanel(QWidget):
 
         self._build_ui()
         self._apply_responsive_widths()
-        self._apply_style()
         self._load(reset_week=True)
 
         self._timer = QTimer(self)
@@ -60,12 +57,9 @@ class TimetablePanel(QWidget):
         header = QHBoxLayout()
         header.setSpacing(10)
         title = QLabel("课表")
-        title.setObjectName("Title")
         subtitle = QLabel("周视图")
         self.subtitle_label = subtitle
-        subtitle.setObjectName("Subtitle")
         self.source_badge = QLabel("数据源")
-        self.source_badge.setObjectName("Badge")
         if self._host_note:
             self.source_badge.setToolTip("接入方式：" + self._host_note)
         header.addWidget(title)
@@ -75,7 +69,6 @@ class TimetablePanel(QWidget):
         root.addLayout(header)
 
         toolbar = QFrame()
-        toolbar.setObjectName("Toolbar")
         tools = QVBoxLayout(toolbar)
         tools.setContentsMargins(8, 6, 8, 6)
         tools.setSpacing(4)
@@ -86,22 +79,18 @@ class TimetablePanel(QWidget):
         actions.setSpacing(16)
 
         self.prev_btn = QPushButton("上一周")
-        self.prev_btn.setObjectName("Nav")
         self.prev_btn.setToolTip("上一周（Ctrl+←）")
         self.prev_btn.clicked.connect(self._prev_week)
 
         self.week_label = QLabel("第 1 周")
-        self.week_label.setObjectName("WeekLabel")
         self.week_label.setAlignment(Qt.AlignCenter)
         self.week_label.setMinimumWidth(84)
 
         self.next_btn = QPushButton("下一周")
-        self.next_btn.setObjectName("Nav")
         self.next_btn.setToolTip("下一周（Ctrl+→）")
         self.next_btn.clicked.connect(self._next_week)
 
         self.today_btn = QPushButton("本周")
-        self.today_btn.setObjectName("Chip")
         self.today_btn.setToolTip("回到当前周（Ctrl+T）")
         self.today_btn.clicked.connect(self._go_today)
 
@@ -124,7 +113,6 @@ class TimetablePanel(QWidget):
         nav.addStretch(1)
 
         self.new_session_btn = QPushButton("新增课节")
-        self.new_session_btn.setObjectName("Primary")
         self.new_session_btn.setToolTip("新增一节课（Ctrl+N）")
         self.new_session_btn.clicked.connect(lambda: self._new_session())
 
@@ -152,7 +140,6 @@ class TimetablePanel(QWidget):
         content.setSpacing(10)
 
         self.grid_area = QScrollArea()
-        self.grid_area.setObjectName("GridArea")
         self.grid_area.setWidgetResizable(True)
         self.grid_area.setFrameShape(QFrame.NoFrame)
 
@@ -165,7 +152,6 @@ class TimetablePanel(QWidget):
         content.addWidget(self.grid_area, 1)
 
         self.sidebar_scroll = QScrollArea()
-        self.sidebar_scroll.setObjectName("SidebarArea")
         self.sidebar_scroll.setWidgetResizable(True)
         self.sidebar_scroll.setFrameShape(QFrame.NoFrame)
         self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -177,13 +163,10 @@ class TimetablePanel(QWidget):
         footer = QHBoxLayout()
         footer.setSpacing(8)
         self.status_label = QLabel("准备就绪")
-        self.status_label.setObjectName("Status")
         self.warn_btn = QPushButton("")
-        self.warn_btn.setObjectName("Warn")
         self.warn_btn.setVisible(False)
         self.warn_btn.clicked.connect(self._show_warnings)
         self.count_label = QLabel("")
-        self.count_label.setObjectName("Status")
         footer.addWidget(self.status_label, 1)
         footer.addWidget(self.warn_btn)
         footer.addWidget(self.count_label)
@@ -191,17 +174,14 @@ class TimetablePanel(QWidget):
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
         outer = QVBoxLayout(sidebar)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
         card, body = self._card("本周")
         self.week_stat_label = QLabel("—")
-        self.week_stat_label.setObjectName("Stat")
         self.week_stat_label.setWordWrap(True)
         self.week_range_label = QLabel("")
-        self.week_range_label.setObjectName("Subtitle")
         self.week_range_label.setWordWrap(True)
         body.addWidget(self.week_range_label)
         body.addWidget(self.week_stat_label)
@@ -209,10 +189,8 @@ class TimetablePanel(QWidget):
 
         card, body = self._card("今天")
         self.today_label = QLabel("")
-        self.today_label.setObjectName("Subtitle")
         body.addWidget(self.today_label)
         self.today_list = QListWidget()
-        self.today_list.setObjectName("TodayList")
         self.today_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.today_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.today_list.setMaximumHeight(104)
@@ -222,13 +200,10 @@ class TimetablePanel(QWidget):
 
         card, body = self._card("下一节课")
         self.next_name_label = QLabel("—")
-        self.next_name_label.setObjectName("NextName")
         self.next_name_label.setWordWrap(True)
         self.next_meta_label = QLabel("")
-        self.next_meta_label.setObjectName("Subtitle")
         self.next_meta_label.setWordWrap(True)
         self.next_count_label = QLabel("")
-        self.next_count_label.setObjectName("Countdown")
         body.addWidget(self.next_name_label)
         body.addWidget(self.next_meta_label)
         body.addWidget(self.next_count_label)
@@ -239,25 +214,21 @@ class TimetablePanel(QWidget):
 
         card, body = self._card("选中的课")
         self.detail_label = QLabel("点一节课看详情，双击可以直接改。")
-        self.detail_label.setObjectName("Detail")
         self.detail_label.setWordWrap(True)
         body.addWidget(self.detail_label)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(16)
         self.edit_btn = QPushButton("编辑")
-        self.edit_btn.setObjectName("Chip")
         self.edit_btn.clicked.connect(self._edit_selected)
         self.course_btn = QPushButton("课程")
-        self.course_btn.setObjectName("Chip")
         self.course_btn.setToolTip("编辑这门课的名称、教师、配色")
         self.course_btn.clicked.connect(self._edit_selected_course)
         self.delete_btn = QPushButton("删除")
-        self.delete_btn.setObjectName("Danger")
         self.delete_btn.clicked.connect(self._delete_selected)
-        buttons.addWidget(self.edit_btn)
-        buttons.addWidget(self.course_btn)
-        buttons.addWidget(self.delete_btn)
-        body.addLayout(buttons)
+        actions = QGridLayout()
+        actions.setSpacing(8)
+        actions.addWidget(self.edit_btn, 0, 0)
+        actions.addWidget(self.course_btn, 0, 1)
+        actions.addWidget(self.delete_btn, 1, 0, 1, 2)
+        body.addLayout(actions)
         outer.addWidget(card)
         outer.addStretch(1)
         return sidebar
@@ -265,128 +236,13 @@ class TimetablePanel(QWidget):
     @staticmethod
     def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
-        card.setObjectName("Card")
         card.setFrameShape(QFrame.StyledPanel)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 9, 12, 11)
+        layout.setContentsMargins(8, 7, 8, 8)
         layout.setSpacing(5)
         label = QLabel(title)
-        label.setObjectName("CardTitle")
         layout.addWidget(label)
         return card, layout
-
-    def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QWidget#TimetablePanel {
-                background: #fffdf5;
-                color: #3f3427;
-                font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-                font-size: 14px;
-            }
-            QLabel { color: #3f3427; background: transparent; }
-            QLabel#Title { font-size: 21px; font-weight: 700; }
-            QLabel#Subtitle { color: #8a7a5c; }
-            QLabel#Status { color: #8a7a5c; }
-            QLabel#Badge {
-                background: #fff1bf;
-                color: #6b5a3a;
-                border: 1px solid %(border)s;
-                border-radius: 10px;
-                padding: 3px 10px;
-                font-size: 12px;
-            }
-            QLabel#WeekLabel { font-size: 13px; font-weight: 700; color: #3f3427; }
-            QLabel#Stat { font-size: 15px; font-weight: 700; }
-            QLabel#NextName { font-size: 12px; font-weight: 700; }
-            QLabel#Countdown { color: #b4801c; font-weight: 600; }
-            QLabel#Detail { color: #4a3f2f; line-height: 150%%; }
-            QLabel#Preview { color: #6b5a3a; background: #fff8e0; border-radius: 6px; padding: 6px 8px; }
-            QLabel#DialogTitle { font-size: 15px; font-weight: 700; }
-            QLabel#Error { color: #a94435; }
-            QDialog { background: #fffdf5; }
-            QFrame#Toolbar {
-                background: #fff7dd;
-                border: 1px solid #f0dfae;
-                border-radius: 12px;
-            }
-            QFrame#Sidebar { background: transparent; }
-            QFrame#Card {
-                background: %(card)s;
-                border: 1px solid #eadfbf;
-                border-radius: 12px;
-            }
-            QLabel#CardTitle {
-                color: #8a7a5c;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QComboBox, QLineEdit {
-                background: %(card)s;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                border-radius: 8px;
-                padding: 5px 9px;
-                min-height: 20px;
-                selection-background-color: %(gold_fill)s;
-                selection-color: #3f3427;
-            }
-            QComboBox::drop-down { border: none; width: 20px; }
-            QComboBox QAbstractItemView {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                selection-background-color: %(gold_fill)s;
-                selection-color: #3f3427;
-            }
-            QPushButton {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                border-radius: 8px;
-                padding: 5px 12px;
-                min-height: 20px;
-            }
-            QPushButton:hover { background: #fff1bf; }
-            QPushButton:pressed { background: %(gold_hi)s; }
-            QPushButton:disabled { color: #b9ad95; border-color: #eadfc8; background: #faf6e9; }
-            QPushButton#Primary { background: #ffd86b; border: 1px solid #dfb84a; font-weight: 600; }
-            QPushButton#Primary:hover { background: #ffca45; }
-            QPushButton#Chip { padding: 4px 10px; font-size: 13px; background: #fffaf0; }
-            QPushButton#Nav { padding: 4px 0; font-size: 15px; }
-            QPushButton#Danger {
-                background: #fff8f4; color: #a94435; border: 1px solid #e3b2a8;
-                padding: 4px 10px; font-size: 13px;
-            }
-            QPushButton#Danger:hover { background: #ffe3dc; }
-            QPushButton#Danger:disabled { color: #c9b5ad; border-color: #eadfd9; background: #fbf6f2; }
-            QPushButton#Warn {
-                background: #fff4d6; color: #8a6a1a; border: 1px solid %(border)s;
-                padding: 2px 10px; font-size: 12px;
-            }
-            QListWidget#TodayList {
-                background: #fffdf5;
-                border: 1px solid #f2e8cc;
-                border-radius: 8px;
-                padding: 2px;
-            }
-            QListWidget#TodayList::item {
-                padding: 5px 6px;
-                border-radius: 5px;
-                color: #4a3f2f;
-            }
-            QListWidget#TodayList::item:selected { background: %(gold_fill)s; color: #3f3427; }
-            QScrollArea#GridArea { background: #fffdf5; border: none; }
-            QScrollArea#SidebarArea { background: transparent; border: none; }
-            QCheckBox { color: #6b5a3a; }
-            QScrollBar:vertical { background: #fffdf5; width: 10px; margin: 4px 2px; }
-            QScrollBar::handle:vertical { background: #e8d7a8; min-height: 28px; border-radius: 5px; }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-            QScrollBar:horizontal { background: #fffdf5; height: 10px; margin: 2px 4px; }
-            QScrollBar::handle:horizontal { background: #e8d7a8; min-width: 28px; border-radius: 5px; }
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-            """
-        % PALETTE)
 
     def _apply_responsive_widths(self) -> None:
         if not hasattr(self, "sidebar_scroll"):
@@ -491,7 +347,8 @@ class TimetablePanel(QWidget):
                 session.location or "未填地点", "",
                 f"{board.period_label(session)} {board.period_text(session)}"))
             if parse_hhmm(board.period_end(session.end_period), time(9, 40)) < now:
-                row.setForeground(QColor("#b9ad95"))
+                row.setForeground(self.palette().color(
+                    QPalette.Disabled, QPalette.WindowText))
             self.today_list.addItem(row)
 
     def _update_next(self) -> None:
@@ -619,7 +476,6 @@ class TimetablePanel(QWidget):
             QMessageBox.information(self, "找不到课程", "这节课没有关联的课程记录。")
             return
         dialog = CourseDialog(course.as_dict(), parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if exec_dialog(dialog) != DIALOG_ACCEPTED or not dialog.course():
             return
         data = dialog.course()
@@ -659,7 +515,6 @@ class TimetablePanel(QWidget):
         if period is None:
             period = 1
         dialog = SessionDialog(self._board, weekday=weekday, period=period, parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if exec_dialog(dialog) != DIALOG_ACCEPTED:
             return
         payload = dialog.payload()
@@ -689,7 +544,6 @@ class TimetablePanel(QWidget):
         if not isinstance(session, Session):
             return
         dialog = SessionDialog(self._board, session=session, parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if exec_dialog(dialog) != DIALOG_ACCEPTED:
             return
         payload = dialog.payload()
@@ -718,7 +572,6 @@ class TimetablePanel(QWidget):
 
     def _new_course(self) -> None:
         dialog = CourseDialog(parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if exec_dialog(dialog) != DIALOG_ACCEPTED or not dialog.course():
             return
         data = dialog.course()
@@ -730,7 +583,6 @@ class TimetablePanel(QWidget):
 
     def _edit_term(self) -> None:
         dialog = TermDialog(self._board.term, parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if exec_dialog(dialog) != DIALOG_ACCEPTED or not dialog.payload():
             return
         data = dialog.payload()
@@ -743,7 +595,6 @@ class TimetablePanel(QWidget):
 
     def _on_grid_menu(self, session: object, global_pos: object) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(self.styleSheet())
         if isinstance(session, Session):
             self._select(session)
             menu.addAction("编辑这节课", lambda: self._edit_session(session))

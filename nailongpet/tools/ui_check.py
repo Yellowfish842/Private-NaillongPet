@@ -20,7 +20,6 @@ from PyQt5.QtWidgets import (  # noqa: E402
     QApplication, QLabel, QPushButton, QComboBox, QScrollArea, QWidget,
 )
 
-from nailongpet import app as appmod  # noqa: E402
 from nailongpet.dialogue.chat_window import ChatWindow  # noqa: E402
 from nailongpet.dialogue.login_dialog import BrainDialog  # noqa: E402
 from nailongpet.dialogue.settings_dialog import SettingsDialog  # noqa: E402
@@ -30,7 +29,6 @@ from nailongpet.NailongPet_Timetable.timetable.panel import TimetablePanel  # no
 from nailongpet.NailongPet_Timetable.timetable.service import TimetableService  # noqa: E402
 
 app = QApplication([])
-appmod._apply_readable_theme(app)
 
 
 def clipped(w: QWidget) -> str:

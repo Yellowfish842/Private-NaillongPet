@@ -6,16 +6,15 @@ import tempfile
 from pathlib import Path
 
 from PyQt5 import sip
-from PyQt5.QtCore import QEvent, QObject, QTimer, Qt
+from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QStyleFactory
 
 try:
     from PyQt5 import QtWebEngineWidgets  # noqa: F401
 except ImportError:
     pass
 
-from .colors import WHITE
 from .uihelpers import center_on_screen
 from .canvas.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
@@ -27,71 +26,6 @@ from .NailongPet_Timetable.timetable.service import TimetableService
 
 MATERIALS_ROOT = Path(__file__).resolve().parent / "NailongPet_Materials"
 TIMETABLE_WORDS = ("课表", "课程表", "timetable", "schedule")
-
-
-def _apply_readable_theme(app):
-    palette = app.palette()
-    colors = {
-        QPalette.Window: "#f4f4f4",
-        QPalette.WindowText: "#111111",
-        QPalette.Base: WHITE,
-        QPalette.AlternateBase: "#f7f7f7",
-        QPalette.Text: "#111111",
-        QPalette.Button: "#efefef",
-        QPalette.ButtonText: "#111111",
-        QPalette.BrightText: WHITE,
-        QPalette.Highlight: "#2f6fd0",
-        QPalette.HighlightedText: WHITE,
-        QPalette.ToolTipBase: "#ffffdc",
-        QPalette.ToolTipText: "#111111",
-        QPalette.Light: WHITE,
-        QPalette.Midlight: "#e8e8e8",
-        QPalette.Mid: "#c8c8c8",
-        QPalette.Dark: "#8a8a8a",
-        QPalette.Shadow: "#555555",
-        QPalette.Link: "#1c58a8",
-        QPalette.LinkVisited: "#6b4fa2",
-    }
-    if hasattr(QPalette, "PlaceholderText"):
-        colors[QPalette.PlaceholderText] = "#666666"
-    for role, color in colors.items():
-        palette.setColor(role, QColor(color))
-    disabled = {
-        QPalette.WindowText: "#6f6f6f",
-        QPalette.Text: "#6f6f6f",
-        QPalette.ButtonText: "#6f6f6f",
-        QPalette.Base: "#f2f2f2",
-        QPalette.Button: "#e6e6e6",
-        QPalette.Highlight: "#b8c9e5",
-        QPalette.HighlightedText: WHITE,
-    }
-    if hasattr(QPalette, "PlaceholderText"):
-        disabled[QPalette.PlaceholderText] = "#8a8a8a"
-    for role, color in disabled.items():
-        palette.setColor(QPalette.Disabled, role, QColor(color))
-    app.setPalette(palette)
-
-
-class _LightThemeGuard(QObject):
-
-    def __init__(self, app):
-        super().__init__(app)
-        self._app = app
-        app.installEventFilter(self)
-
-    def eventFilter(self, obj, event):
-        if obj is self._app and event.type() == QEvent.ApplicationPaletteChange:
-            QTimer.singleShot(0, self._restore)
-        return False
-
-    def _restore(self):
-        palette = self._app.palette()
-        if (
-            palette.color(QPalette.Window).name() != "#f4f4f4"
-            or palette.color(QPalette.WindowText).name() != "#111111"
-            or palette.color(QPalette.Base).name() != WHITE
-        ):
-            _apply_readable_theme(self._app)
 
 
 class UnifiedApp:
@@ -201,6 +135,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     from . import petlog
+    from .colors import PALETTE
     petlog.setup_logging()
 
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -215,9 +150,46 @@ def main(argv=None):
     except Exception:
         pass
     from .dialogue.ui_kit import NailongTooltipStyle
-    app.setStyle(NailongTooltipStyle("Fusion"))
-    _apply_readable_theme(app)
-    app._light_theme_guard = _LightThemeGuard(app)
+    app.setStyle(NailongTooltipStyle(QStyleFactory.create("Fusion")))
+    palette = app.palette()
+    colors = {
+        QPalette.Window: PALETTE["paper"],
+        QPalette.WindowText: PALETTE["ink"],
+        QPalette.Base: PALETTE["card"],
+        QPalette.AlternateBase: PALETTE["paper2"],
+        QPalette.Text: PALETTE["ink"],
+        QPalette.Button: PALETTE["soft_bg"],
+        QPalette.ButtonText: PALETTE["ink"],
+        QPalette.BrightText: PALETTE["gold_hi"],
+        QPalette.Highlight: PALETTE["accent"],
+        QPalette.HighlightedText: PALETTE["card"],
+        QPalette.ToolTipBase: PALETTE["gold_hi"],
+        QPalette.ToolTipText: PALETTE["ink"],
+        QPalette.Light: PALETTE["paper2"],
+        QPalette.Midlight: PALETTE["soft_bg"],
+        QPalette.Mid: PALETTE["border"],
+        QPalette.Dark: PALETTE["muted"],
+        QPalette.Shadow: PALETTE["title"],
+        QPalette.Link: PALETTE["link"],
+    }
+    if hasattr(QPalette, "PlaceholderText"):
+        colors[QPalette.PlaceholderText] = PALETTE["muted"]
+    for role, color in colors.items():
+        palette.setColor(role, QColor(color))
+    disabled = {
+        QPalette.WindowText: PALETTE["muted"],
+        QPalette.Text: PALETTE["muted"],
+        QPalette.ButtonText: PALETTE["muted"],
+        QPalette.Base: PALETTE["soft_bg"],
+        QPalette.Button: PALETTE["paper2"],
+        QPalette.Highlight: PALETTE["hint"],
+        QPalette.HighlightedText: PALETTE["card"],
+    }
+    if hasattr(QPalette, "PlaceholderText"):
+        disabled[QPalette.PlaceholderText] = PALETTE["hint"]
+    for role, color in disabled.items():
+        palette.setColor(QPalette.Disabled, role, QColor(color))
+    app.setPalette(palette)
 
     test_dir = tempfile.TemporaryDirectory(prefix="nailongpet-selftest-") if args.selftest and not args.db else None
     db_path = (Path(args.db) if args.db else

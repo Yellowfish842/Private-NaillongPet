@@ -36,9 +36,7 @@ class CourseDialog(QDialog):
         root.setSpacing(10)
 
         title = QLabel("课程信息")
-        title.setObjectName("DialogTitle")
         hint = QLabel("名字必填；颜色只影响课表上的配色。")
-        hint.setObjectName("Subtitle")
         hint.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(hint)
@@ -90,7 +88,6 @@ class CourseDialog(QDialog):
         root.addLayout(form)
 
         self.error_label = QLabel("")
-        self.error_label.setObjectName("Error")
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
@@ -143,7 +140,6 @@ class SessionDialog(QDialog):
         root.setSpacing(10)
 
         title = QLabel("课节信息")
-        title.setObjectName("DialogTitle")
         hint = QLabel(
             "{0} · 第 {1} 周起，共 {2} 周。周次可以写成 1-16、1-8,10-16、1-16周(单)。".format(
                 board.term.name or "当前学期",
@@ -151,7 +147,6 @@ class SessionDialog(QDialog):
                 board.total_weeks(),
             )
         )
-        hint.setObjectName("Subtitle")
         hint.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(hint)
@@ -177,8 +172,6 @@ class SessionDialog(QDialog):
         quick.setSpacing(16)
         for label, value in (("1-16", "1-16"), ("单周", "1-16周(单)"), ("双周", "1-16周(双)"), ("全学期", "")):
             button = QPushButton(label)
-            button.setObjectName("Chip")
-            button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, text=value: self.weeks_edit.setText(text))
             quick.addWidget(button)
         quick.addStretch(1)
@@ -216,12 +209,10 @@ class SessionDialog(QDialog):
         root.addLayout(form)
 
         self.preview = QLabel("")
-        self.preview.setObjectName("Preview")
         self.preview.setWordWrap(True)
         root.addWidget(self.preview)
 
         self.error_label = QLabel("")
-        self.error_label.setObjectName("Error")
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
@@ -273,7 +264,6 @@ class SessionDialog(QDialog):
         if data == NEW_COURSE:
             previous = getattr(self, "_last_course_index", 0)
             dialog = CourseDialog(parent=self)
-            dialog.setStyleSheet(self.styleSheet())
             if exec_dialog(dialog) != DIALOG_ACCEPTED or not dialog.course():
                 self.course_combo.blockSignals(True)
                 self.course_combo.setCurrentIndex(previous)
@@ -391,9 +381,7 @@ class TermDialog(QDialog):
         root.setSpacing(10)
 
         title = QLabel("学期")
-        title.setObjectName("DialogTitle")
         hint = QLabel("开学日期决定「第几周」和每列的日期；总周数决定课表能翻到第几周。")
-        hint.setObjectName("Subtitle")
         hint.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(hint)
@@ -426,7 +414,6 @@ class TermDialog(QDialog):
         root.addLayout(form)
 
         preview = QLabel("")
-        preview.setObjectName("Subtitle")
         preview.setWordWrap(True)
         root.addWidget(preview)
         self._preview_label = preview

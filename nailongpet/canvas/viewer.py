@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 try:
     from PyQt5.QtCore import Qt,QThread,QTimer,QUrl,pyqtSignal
-    from PyQt5.QtGui import QBrush,QColor,QDesktopServices,QFont
+    from PyQt5.QtGui import QDesktopServices,QPalette
     from PyQt5.QtWidgets import (QAction,QApplication,QCheckBox,QDialog,
                                  QFormLayout,QFrame,QHBoxLayout,QHeaderView,
                                  QLabel,QLineEdit,QMenu,QPushButton,
@@ -18,47 +18,10 @@ except ImportError:
     print("PyQt5 is missing. Install it first: pip install PyQt5")
     sys.exit(1)
 
-from ..colors import PALETTE
 from . import api
 from . import token_store
 from .canvas_client import CanvasClient,CanvasError
 from .api import group_assignments,group_materials
-
-
-STYLE="""
-QWidget#root { background: #f5f2ea; }
-QFrame#head { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 14px; }
-QFrame#guide { background: #fff8df; border: 1px solid #e8cf80; border-radius: 10px; }
-QLabel#title { font-size: 15pt; font-weight: 600; color: #3c321e; }
-QLabel#sub, QLabel#hint, QLabel#status { color: #8c8371; font-size: 9pt; }
-QLabel#guideTitle { color: #3c321e; font-size: 11pt; font-weight: 600; }
-QLabel#guideBody { color: #6f634c; font-size: 9pt; }
-QLabel#err { color: #a33a2a; background: #fdeeea; border: 1px solid #f3cfc6; border-radius: 8px; padding: 6px 10px; font-size: 9pt; }
-QPushButton { background: %(gold_hi)s; color: #3c321e; border: none; border-radius: 9px; padding: 7px 18px; font-weight: 600; font-size: 9pt; }
-QPushButton:hover { background: #ffd45e; }
-QPushButton:pressed { background: #f3c440; }
-QPushButton#secondary { background: #fffdf7; border: 1px solid #d6cbb2; color: #5f543f; }
-QPushButton#secondary:hover { background: #f5eedf; }
-QPushButton:disabled { background: #eee9dd; color: #aaa18f; }
-QCheckBox { color: #6f6655; font-size: 9pt; spacing: 7px; }
-QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #d6cbb2; background: #fffdf7; }
-QCheckBox::indicator:checked { background: #ffc94a; border-color: #e0ad2b; }
-QTabBar::tab { background: transparent; color: #7a7160; padding: 8px 15px; margin-right: 4px; border-radius: 10px; font-size: 9pt; }
-QTabBar::tab:hover { background: #efe9db; color: #3c321e; }
-QTabBar::tab:selected { background: #fffdf7; color: #3c321e; font-weight: 600; border: 1px solid #e7dfcd; }
-QTabWidget::pane { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 12px; top: -1px; }
-QTreeView, QTableWidget { background: #fffdf7; border: none; alternate-background-color: #fbf8f1; selection-background-color: %(gold_fill)s; selection-color: #3c321e; font-size: 9pt; }
-QTreeView::item { padding: 4px 2px; border: none; }
-QTreeView::item:hover { background: #f7efdc; }
-QTreeView::item:selected { background: %(gold_fill)s; color: #3c321e; }
-QHeaderView::section { background: transparent; border: none; border-bottom: 1px solid #e7dfcd; padding: 7px 8px; color: #857c69; font-weight: 600; font-size: 9pt; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: #ded5c2; border-radius: 5px; min-height: 30px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QDialog { background: #f5f2ea; }
-QLineEdit { background: #fffdf7; border: 1px solid #d7cdb8; border-radius: 8px; padding: 6px 8px; font-size: 9pt; }
-QLineEdit:focus { border-color: #e0ad2b; }
-""" % PALETTE
 
 
 def current_canvas_base():
@@ -137,7 +100,6 @@ class SettingsDialog(QDialog):
             "3. 选择「新建访问令牌」，填写名称并生成。\n"
             "4. 立即复制令牌，粘贴到下方，然后测试并保存。"
         )
-        guide.setObjectName("guideBody")
         guide.setWordWrap(True)
         box.addWidget(guide)
 
@@ -153,8 +115,6 @@ class SettingsDialog(QDialog):
 
         link_row=QHBoxLayout()
         self.open_canvas_btn=QPushButton("打开 Canvas 设置")
-        self.open_canvas_btn.setObjectName("secondary")
-        self.open_canvas_btn.setCursor(Qt.PointingHandCursor)
         self.open_canvas_btn.clicked.connect(self._open_canvas_settings)
         link_row.addWidget(self.open_canvas_btn)
         self.open_canvas_btn.setToolTip("打开 Canvas 账户设置页以创建访问令牌")
@@ -163,7 +123,6 @@ class SettingsDialog(QDialog):
         self.ed_base.textChanged.connect(self._refresh_open_button)
 
         self.msg=QLabel("访问令牌只保存在本机，可随时在 Canvas 中撤销。")
-        self.msg.setObjectName("hint")
         self.msg.setWordWrap(True)
         box.addWidget(self.msg)
         row=QHBoxLayout()
@@ -203,8 +162,6 @@ class Viewer(QWidget):
         self.setWindowTitle("奶龙学习资料 · Canvas")
         self.resize(1000,620)
         self.setMinimumSize(760,480)
-        self.setObjectName("root")
-        self.setStyleSheet(STYLE)
         self._loader=None
         self._pending_reload=False
         self._data=None
@@ -217,39 +174,27 @@ class Viewer(QWidget):
 
 
         head=QFrame()
-        head.setObjectName("head")
+        head.setFrameShape(QFrame.StyledPanel)
         head_box=QHBoxLayout(head)
         head_box.setContentsMargins(16,12,16,12)
 
         titles=QVBoxLayout()
         titles.setSpacing(2)
-        for text,name in (("Canvas 数据","title"),
-                           ("作业、日程和文件","sub")):
+        for text in ("Canvas 数据","作业、日程和文件"):
             lbl=QLabel(text)
-            lbl.setObjectName(name)
             titles.addWidget(lbl)
         head_box.addLayout(titles,1)
 
         self.btn=QPushButton("刷新")
-        self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self.reload)
         head_box.addWidget(self.btn)
 
         self.btn_settings=QPushButton("设置")
-        self.btn_settings.setCursor(Qt.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings)
         head_box.addWidget(self.btn_settings)
 
-        self.btn_close=QPushButton("✕")
-        self.btn_close.setObjectName("closeBtn")
-        self.btn_close.setCursor(Qt.PointingHandCursor)
-        self.btn_close.setFixedSize(32,32)
+        self.btn_close=QPushButton("关闭")
         self.btn_close.setToolTip("关闭 Canvas 窗口")
-        self.btn_close.setStyleSheet(
-            "QPushButton#closeBtn{background:transparent;border:none;"
-            "color:#8c8371;font-size:15px;padding:0;}"
-            "QPushButton#closeBtn:hover{background:#efe4c9;"
-            "border-radius:8px;color:#3c321e;}")
         self.btn_close.clicked.connect(self.close)
         head_box.addWidget(self.btn_close)
 
@@ -284,7 +229,6 @@ class Viewer(QWidget):
 
 
         self.lbl_err=QLabel("")
-        self.lbl_err.setObjectName("err")
         self.lbl_err.setWordWrap(True)
         self.lbl_err.hide()
         root.addWidget(self.lbl_err)
@@ -294,7 +238,6 @@ class Viewer(QWidget):
         foot=QHBoxLayout(self.footer_widget)
         foot.setContentsMargins(0,0,0,0)
         self.lbl_status=QLabel("准备就绪")
-        self.lbl_status.setObjectName("status")
         foot.addWidget(self.lbl_status,1)
         self.chk_offline=QCheckBox("使用离线缓存")
         self.chk_offline.setChecked(offline)
@@ -315,7 +258,7 @@ class Viewer(QWidget):
         t.setEditTriggers(QTableWidget.NoEditTriggers)
         t.setAlternatingRowColors(True)
         t.setSelectionBehavior(QTableWidget.SelectRows)
-        t.setShowGrid(False)
+        t.setShowGrid(True)
         t.verticalHeader().setDefaultSectionSize(30)
 
         h=t.horizontalHeader()
@@ -346,32 +289,28 @@ class Viewer(QWidget):
 
     def _make_token_guide(self):
         frame=QFrame()
-        frame.setObjectName("guide")
         frame.setMinimumWidth(460)
         frame.setMaximumWidth(560)
+        frame.setFrameShape(QFrame.StyledPanel)
         box=QVBoxLayout(frame)
         box.setContentsMargins(24,22,24,22)
         box.setSpacing(10)
         box.setAlignment(Qt.AlignCenter)
 
         self.guide_title=QLabel("连接 Canvas")
-        self.guide_title.setObjectName("guideTitle")
         self.guide_title.setAlignment(Qt.AlignCenter)
         title_font=self.guide_title.font()
         title_font.setBold(True)
-        title_font.setPointSize(title_font.pointSize() + 2)
         self.guide_title.setFont(title_font)
         box.addWidget(self.guide_title)
 
         self.guide_body=QLabel("")
-        self.guide_body.setObjectName("guideBody")
         self.guide_body.setWordWrap(True)
         self.guide_body.setAlignment(Qt.AlignCenter)
         box.addWidget(self.guide_body)
 
         row=QHBoxLayout()
         self.btn_guide_add=QPushButton("连接 Canvas")
-        self.btn_guide_add.setCursor(Qt.PointingHandCursor)
         self.btn_guide_add.setMinimumWidth(140)
         self.btn_guide_add.clicked.connect(self.open_settings)
         row.addStretch(1)
@@ -442,10 +381,8 @@ class Viewer(QWidget):
             names[c.get("code")]=c.get("name","")
         return names
 
-    def _style_item(self,item,color=None,bold=False,columns=2):
+    def _style_item(self,item,bold=False,columns=2):
         for col in range(columns):
-            if color:
-                item.setForeground(col,QBrush(QColor(color)))
             if bold:
                 font=item.font(col)
                 font.setBold(True)
@@ -674,8 +611,10 @@ class Viewer(QWidget):
 
             title=f"{section}（{counts[section]}）"
             sec_item=QTreeWidgetItem([title,"",""])
-            grey="#888" if section=="无需提交" else None
-            tree.addTopLevelItem(self._style_item(sec_item,grey,True,1))
+            if section=="无需提交":
+                sec_item.setForeground(0,self.palette().color(
+                    QPalette.Disabled,QPalette.WindowText))
+            tree.addTopLevelItem(self._style_item(sec_item,True,1))
 
             for course_code,rows in courses_list:
                 full=name_of.get(course_code,"")
@@ -701,10 +640,11 @@ class Viewer(QWidget):
                     leaf.setData(0,Qt.UserRole,url)
 
                     if overdue:
-                        self._style_item(leaf,"#c00",True)
                         leaf.setText(1,(a.get("due") or "") + "（已逾期）")
+                        self._style_item(leaf,True)
                     elif not need:
-                        self._style_item(leaf,"#888")
+                        leaf.setForeground(0,self.palette().color(
+                            QPalette.Disabled,QPalette.WindowText))
 
                     tip="{0}  [{1} · {2}]\n双击在浏览器中打开\n{3}".format(
                         a.get("title",""),a.get("state",""),
@@ -755,7 +695,7 @@ class Viewer(QWidget):
 
             c_item=QTreeWidgetItem([f"{label}（{total}）","",""])
             c_item.setToolTip(0,full or code)
-            tree.addTopLevelItem(self._style_item(c_item,None,True,1))
+            tree.addTopLevelItem(self._style_item(c_item,True,1))
 
 
             counts={}
@@ -777,7 +717,7 @@ class Viewer(QWidget):
                         count=counts.get(key,0)
                         child=QTreeWidgetItem([f"{key[-1]}/  （{count}）","",""])
                         child.setToolTip(0,"/".join(key))
-                        self._style_item(child,"#444",False,1)
+                        self._style_item(child,columns=1)
                         nodes[key[:-1]].addChild(child)
                         nodes[key]=child
                     depth=depth + 1
@@ -804,9 +744,6 @@ class Viewer(QWidget):
 
 def run_shot(outdir,offline,focus=None):
     app=QApplication(sys.argv)
-    _cjk="PingFang SC" if sys.platform=="darwin" else (
-        "Microsoft YaHei UI" if sys.platform=="win32" else "Noto Sans CJK SC")
-    app.setFont(QFont(_cjk,9))
     w=Viewer(offline=offline,focus=focus)
     w.show()
 
@@ -854,9 +791,6 @@ def main():
         return run_shot(args.shot,args.offline,args.focus)
 
     app=QApplication(sys.argv)
-    _cjk="PingFang SC" if sys.platform=="darwin" else (
-        "Microsoft YaHei UI" if sys.platform=="win32" else "Noto Sans CJK SC")
-    app.setFont(QFont(_cjk,9))
     w=Viewer(offline=args.offline,focus=args.focus,settings=args.settings)
     w.show()
     return app.exec_()

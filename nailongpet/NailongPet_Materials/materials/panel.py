@@ -11,7 +11,6 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ...colors import PALETTE
 from ...uihelpers import notify
 from .extract import DIALOG_FILTER
 from .service import MaterialsService
@@ -77,9 +76,7 @@ class CourseDialog(QDialog):
         root.setSpacing(10)
 
         title = QLabel("这份资料放到哪个类别？")
-        title.setObjectName("DialogTitle")
         hint = QLabel("可以选择已有类别，也可以选“＋ 新建类别…”直接创建。")
-        hint.setObjectName("Subtitle")
         hint.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(hint)
@@ -103,7 +100,6 @@ class CourseDialog(QDialog):
         new_layout.setContentsMargins(0, 0, 0, 0)
         new_layout.setSpacing(8)
         new_label = QLabel("新类别名称")
-        new_label.setObjectName("FieldLabel")
         self.new_edit = QLineEdit()
         self.new_edit.setPlaceholderText("例如：大学物理")
         self.new_edit.setMaxLength(60)
@@ -112,7 +108,6 @@ class CourseDialog(QDialog):
         root.addWidget(self.new_row)
 
         self.error_label = QLabel("")
-        self.error_label.setObjectName("Error")
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
@@ -174,14 +169,12 @@ class MaterialsPanel(QWidget):
         self._close_pending = False
         self._busy = False
 
-        self.setObjectName("MaterialsPanel")
         self.setWindowTitle("奶龙资料库")
         self.resize(980, 640)
         self.setMinimumSize(760, 480)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
 
         self._build_ui()
-        self._apply_style()
         self._refresh_courses()
         self._refresh()
         self._update_open_button()
@@ -199,22 +192,18 @@ class MaterialsPanel(QWidget):
         header = QHBoxLayout()
         header.setSpacing(10)
         title = QLabel("资料库")
-        title.setObjectName("Title")
         subtitle = QLabel("按科目整理资料")
-        subtitle.setObjectName("Subtitle")
         header.addWidget(title)
         header.addWidget(subtitle)
         header.addStretch(1)
         root.addLayout(header)
 
         toolbar = QFrame()
-        toolbar.setObjectName("Toolbar")
         tools = QHBoxLayout(toolbar)
         tools.setContentsMargins(8, 6, 8, 6)
         tools.setSpacing(16)
 
         course_label = QLabel("科目")
-        course_label.setObjectName("FieldLabel")
         self.course_combo = QComboBox()
         self.course_combo.setMinimumWidth(110)
         self.course_combo.currentIndexChanged.connect(self._on_course_changed)
@@ -225,7 +214,6 @@ class MaterialsPanel(QWidget):
         self.search_edit.returnPressed.connect(self._on_search)
 
         self.search_btn = QPushButton("搜索")
-        self.search_btn.setObjectName("Primary")
         self.search_btn.clicked.connect(self._on_search)
 
         self.add_btn = QPushButton("添加资料")
@@ -268,16 +256,12 @@ class MaterialsPanel(QWidget):
         footer = QHBoxLayout()
         footer.setSpacing(16)
         self.status_label = QLabel("准备就绪")
-        self.status_label.setObjectName("Status")
         self.count_label = QLabel("")
-        self.count_label.setObjectName("Status")
         self.folder_btn = QPushButton("资料文件夹")
         self.folder_btn.clicked.connect(self._on_open_folder)
         self.delete_btn = QPushButton("删除资料")
-        self.delete_btn.setObjectName("Danger")
         self.delete_btn.clicked.connect(self._on_delete)
         self.open_btn = QPushButton("打开选中资料")
-        self.open_btn.setObjectName("Primary")
         self.open_btn.clicked.connect(self._on_open)
         footer.addWidget(self.status_label, 1)
         footer.addWidget(self.count_label)
@@ -285,142 +269,6 @@ class MaterialsPanel(QWidget):
         footer.addWidget(self.delete_btn)
         footer.addWidget(self.open_btn)
         root.addLayout(footer)
-
-    def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QWidget#MaterialsPanel {
-                background: #fffdf5;
-                color: #3f3427;
-                font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
-                font-size: 10.5pt;
-            }
-            QLabel#Title {
-                font-size: 21px;
-                font-weight: 700;
-                color: #3f3427;
-            }
-            QLabel#Subtitle, QLabel#Status, QLabel#FieldLabel {
-                color: #8a7a5c;
-            }
-            QDialog {
-                background: #fffdf5;
-            }
-            QLabel {
-                color: #3f3427;
-            }
-            QLabel#DialogTitle {
-                font-size: 15px;
-                font-weight: 700;
-                color: #3f3427;
-            }
-            QLabel#Error {
-                color: #a94435;
-            }
-            QFrame#Toolbar {
-                background: #fff7dd;
-                border: 1px solid #f0dfae;
-                border-radius: 12px;
-            }
-            QComboBox, QLineEdit {
-                background: %(card)s;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                border-radius: 8px;
-                padding: 6px 10px;
-                min-height: 20px;
-                selection-background-color: %(gold_fill)s;
-                selection-color: #3f3427;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 22px;
-            }
-            QComboBox QAbstractItemView {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                selection-background-color: %(gold_fill)s;
-                selection-color: #3f3427;
-            }
-            QPushButton {
-                background: #fffdf5;
-                color: #3f3427;
-                border: 1px solid %(border)s;
-                border-radius: 8px;
-                padding: 6px 14px;
-                min-height: 20px;
-            }
-            QPushButton:hover {
-                background: #fff1bf;
-            }
-            QPushButton:pressed {
-                background: %(gold_hi)s;
-            }
-            QPushButton:disabled {
-                color: #b9ad95;
-                border-color: #eadfc8;
-                background: #faf6e9;
-            }
-            QPushButton#Primary {
-                background: #ffd86b;
-                border: 1px solid #dfb84a;
-                font-weight: 600;
-            }
-            QPushButton#Primary:hover {
-                background: #ffca45;
-            }
-            QPushButton#Danger {
-                background: #fff8f4;
-                color: #a94435;
-                border: 1px solid #e3b2a8;
-            }
-            QPushButton#Danger:hover {
-                background: #ffe3dc;
-            }
-            QPushButton#Danger:disabled {
-                color: #c9b5ad;
-                border-color: #eadfd9;
-                background: #fbf6f2;
-            }
-            QTableWidget {
-                background: %(card)s;
-                color: #3f3427;
-                border: 1px solid #eadfbf;
-                border-radius: 10px;
-                gridline-color: #f2e8cc;
-                alternate-background-color: #fffaf0;
-                selection-background-color: %(gold_fill)s;
-                selection-color: #3f3427;
-            }
-            QTableWidget::item {
-                color: #3f3427;
-                padding: 6px 10px;
-                border-bottom: 1px solid #f6eed8;
-            }
-            QHeaderView::section {
-                background: #fff4cf;
-                color: #6b5a3a;
-                border: none;
-                border-bottom: 1px solid #eadfbf;
-                padding: 8px 10px;
-                font-weight: 600;
-            }
-            QScrollBar:vertical {
-                background: #fffdf5;
-                width: 10px;
-                margin: 4px 2px;
-            }
-            QScrollBar::handle:vertical {
-                background: #e8d7a8;
-                min-height: 28px;
-                border-radius: 5px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
-            }
-            """
-        % PALETTE)
 
     def _current_course(self) -> str | None:
         text = self.course_combo.currentText().strip()
@@ -627,7 +475,6 @@ class MaterialsPanel(QWidget):
         except Exception:  # noqa: BLE001
             courses = []
         dialog = CourseDialog(courses, current=self._current_course(), parent=self)
-        dialog.setStyleSheet(self.styleSheet())
         if dialog.exec_() != QDialog.Accepted:
             return
         course = dialog.course() or "未分类"
