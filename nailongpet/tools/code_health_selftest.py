@@ -24,11 +24,14 @@ FILES = {
     "pkg/entry.py": """
         from .mod_dead import Holder
         from .mod_transitive import top
+        from .mod_prop import Box
 
 
         def main():
             Holder()
             top()
+            box = Box()
+            box.width = 2
     """,
     "pkg/mod_dead.py": """
         class Holder:
@@ -46,6 +49,13 @@ FILES = {
         def local_user():
             refresh = 3
             return refresh
+    """,
+    "pkg/mod_exempt.py": """
+        TOOL_NAMES = ("unused_save",)
+
+
+        def unused_save():
+            return 1
     """,
     "pkg/mod_dup.py": """
         def fmt():
@@ -97,6 +107,19 @@ FILES = {
         def b():
             return 2
     """,
+    "pkg/mod_prop.py": """
+        class Box:
+            def __init__(self):
+                self._w = 1
+
+            @property
+            def width(self):
+                return self._w
+
+            @width.setter
+            def width(self, value):
+                self._w = value
+    """,
     "pkg/mod_hooks.py": """
         class Widget:
             def paintEvent(self, event):
@@ -104,6 +127,23 @@ FILES = {
 
             def eventFilter(self, obj, event):
                 return False
+    """,
+    "pkg/probe/__init__.py": "",
+    "pkg/probe/p2/__init__.py": "",
+    "pkg/probe/p2/m.py": """
+        from ..p3 import m
+
+
+        def two():
+            return m.three()
+    """,
+    "pkg/probe/p3/__init__.py": "",
+    "pkg/probe/p3/m.py": """
+        from ..p2 import m
+
+
+        def three():
+            return m.two()
     """,
     "pkg/mod_types.py": """
         from typing import List
@@ -155,7 +195,7 @@ def main():
         check("同名重复定义被抓到",
               any(q == "fmt" for _m, q, _f, _s in dups), dups)
 
-        dead = ch.check_dead(scans)
+        dead, exempt = ch.check_dead(scans)
         dead_names = {q for _m, q, _l, _k in dead}
         check("方法级死代码被抓到", "Holder.unused_method" in dead_names, dead_names)
         check("同名局部变量遮蔽不掩护死函数", "refresh" in dead_names, dead_names)
@@ -173,6 +213,13 @@ def main():
               any("mod_cycle_a" in c and "mod_cycle_b" in c for c in flat), flat)
         check("包 __init__ 与子模块的父子边不误报",
               not any("pkg" in c.split(" → ") for c in flat), flat)
+        check("property setter 不报重名", not any(q.endswith(".width") for _m, q, _f, _s in dups), dups)
+        check("property 存取器不报死方法",
+              not any(q.endswith(".width") for _m, q, _l, _k in dead), dead_names)
+        check("from ..pkg import 子模块的循环边被抓到",
+              any("pkg.probe.p2.m" in c and "pkg.probe.p3.m" in c for c in flat), flat)
+        check("--show-exempt 能列出字符串豁免",
+              any(q == "unused_save" for _m, q, _l, _k, _w in exempt), exempt)
 
     print("PASS %d / FAIL %d" % (ok, len(fail)))
     for item in fail:

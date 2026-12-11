@@ -94,6 +94,8 @@ class ModuleScan(ast.NodeVisitor):
         self._names.append({})
         for sub in node.body:
             if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _is_property_accessor(sub):
+                    continue
                 qual = node.name + "." + sub.name
                 sym = Symbol(self.module, qual, "method", sub.lineno, node.name)
                 self.methods.append(sym)
@@ -188,6 +190,14 @@ class ModuleScan(ast.NodeVisitor):
         self.local_scopes.pop()
         self.kinds.pop()
         self.owner = prev
+
+
+def _is_property_accessor(node):
+    for deco in node.decorator_list:
+        if isinstance(deco, ast.Attribute) and deco.attr in (
+                "setter", "deleter", "getter"):
+            return True
+    return False
 
 
 def _bindings(func):
@@ -347,12 +357,11 @@ def _import_edges(module, scan, top_level_only=False):
                 up = node.level - (1 if is_pkg else 0)
                 base = parts[:len(parts) - up] if up else parts[:]
                 if node.module:
-                    base += node.module.split(".")
+                    base = base + node.module.split(".")
                 target = ".".join(base)
                 edges.add(target)
-                if node.module is None:
-                    for alias in node.names:
-                        edges.add(target + "." + alias.name)
+                for alias in node.names:
+                    edges.add(target + "." + alias.name)
             elif node.module:
                 edges.add(node.module)
         elif isinstance(node, ast.Import):
@@ -421,6 +430,7 @@ def _tarjan(deps):
 def check_dead(scans):
     """方法级 + 传递性死代码：只被死代码引用的符号不会因为被引用而复活。"""
     strings = set()
+    dynamic = set()
     name_to_syms = collections.defaultdict(list)
     all_syms = []
     for module, (_p, _src, scan) in scans.items():
@@ -429,7 +439,17 @@ def check_dead(scans):
             name_to_syms[sym.qual.rsplit(".", 1)[-1]].append(sym)
         for node in ast.walk(scan.tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                strings.add(node.value)
+                text = node.value.strip()
+                # 只认"整串就是一个名字"的情况；文档/句子不算动态派发
+                if text and len(text) < 60 and not any(c.isspace() for c in text):
+                    strings.add(text)
+            elif (isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name)
+                  and node.func.id in ("getattr", "setattr", "hasattr", "delattr")
+                  and len(node.args) >= 2
+                  and isinstance(node.args[1], ast.Constant)
+                  and isinstance(node.args[1].value, str)):
+                dynamic.add(node.args[1].value)
 
     live_modules = _live_modules(scans)
     alive = set()
@@ -470,7 +490,7 @@ def check_dead(scans):
                 if target.module == module:
                     mark(target.qual, module)
 
-    dead = []
+    dead, exempt = [], []
     for sym in all_syms:
         if ".tools." in sym.module or sym.module.endswith(".tools"):
             continue
@@ -481,11 +501,17 @@ def check_dead(scans):
             continue
         if sym.qual in scans[sym.module][2]._exports:
             continue
-        if base in strings:          # 动态派发：名字出现在字符串里就放过
+        if base in dynamic:
+            exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, "getattr 派发"))
+            continue
+        if base in strings and sym.kind != "method":   # 方法不走名字派发
+            why = ("公开导出" if sym.qual in scans[sym.module][2]._exports
+                   else "字符串派发")
+            exempt.append((sym.module, sym.qual, sym.lineno, sym.kind, why))
             continue
         if sym.module + ":" + sym.qual not in alive:
             dead.append((sym.module, sym.qual, sym.lineno, sym.kind))
-    return dead
+    return dead, exempt
 
 
 def _live_modules(scans):
@@ -547,7 +573,7 @@ def main(argv):
     unused = check_unused_imports(scans)
     dups = check_duplicates(scans)
     redefs = check_redefinitions(scans)
-    dead = check_dead(scans)
+    dead, exempt = check_dead(scans)
     cycles = check_cycles(scans)
     longs = report_long(scans)
     silent = report_silent(scans)
@@ -566,6 +592,12 @@ def main(argv):
     print("死代码（含传递性）: %d" % len(dead))
     for module, qual, line, kind in dead[:20]:
         print("  %s %s（%s，第 %d 行）" % (module, qual, kind, line))
+    if "--show-exempt" in argv:
+        by_why = collections.Counter(e[4] for e in exempt)
+        print("豁免: %d（%s），逐条如下：" % (
+            len(exempt), "，".join("%s %d" % (k, v) for k, v in by_why.items())))
+        for module, qual, line, _kind, why in exempt[:40]:
+            print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
     print("循环 import: %d 组" % len(cycles))
     for cycle in cycles[:5]:
         print("  " + " ↔ ".join(cycle))

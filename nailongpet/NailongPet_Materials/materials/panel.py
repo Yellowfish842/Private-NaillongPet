@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from ...colors import PALETTE
 from ...uihelpers import center_on_screen, notify
 from .extract import DIALOG_FILTER
 from .service import MaterialsService
@@ -322,13 +323,13 @@ class MaterialsPanel(QWidget):
                 border-radius: 12px;
             }
             QComboBox, QLineEdit {
-                background: #ffffff;
+                background: %(card)s;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
+                border: 1px solid %(border)s;
                 border-radius: 8px;
                 padding: 6px 10px;
                 min-height: 20px;
-                selection-background-color: #ffe9a8;
+                selection-background-color: %(gold_fill)s;
                 selection-color: #3f3427;
             }
             QComboBox::drop-down {
@@ -338,14 +339,14 @@ class MaterialsPanel(QWidget):
             QComboBox QAbstractItemView {
                 background: #fffdf5;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
-                selection-background-color: #ffe9a8;
+                border: 1px solid %(border)s;
+                selection-background-color: %(gold_fill)s;
                 selection-color: #3f3427;
             }
             QPushButton {
                 background: #fffdf5;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
+                border: 1px solid %(border)s;
                 border-radius: 8px;
                 padding: 6px 14px;
                 min-height: 20px;
@@ -354,7 +355,7 @@ class MaterialsPanel(QWidget):
                 background: #fff1bf;
             }
             QPushButton:pressed {
-                background: #ffe08a;
+                background: %(gold_hi)s;
             }
             QPushButton:disabled {
                 color: #b9ad95;
@@ -383,13 +384,13 @@ class MaterialsPanel(QWidget):
                 background: #fbf6f2;
             }
             QTableWidget {
-                background: #ffffff;
+                background: %(card)s;
                 color: #3f3427;
                 border: 1px solid #eadfbf;
                 border-radius: 10px;
                 gridline-color: #f2e8cc;
                 alternate-background-color: #fffaf0;
-                selection-background-color: #ffe9a8;
+                selection-background-color: %(gold_fill)s;
                 selection-color: #3f3427;
             }
             QTableWidget::item {
@@ -419,7 +420,7 @@ class MaterialsPanel(QWidget):
                 height: 0;
             }
             """
-        )
+        % PALETTE)
 
     def _current_course(self) -> str | None:
         text = self.course_combo.currentText().strip()

@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (
     QSizePolicy, QApplication, QSlider,
 )
 
+from ..colors import PALETTE
 from . import ai_config
 from .ui_kit import (HINT, MUTED_CLASSIC, MUTED_MINIMAL, TitleBar,
                      apply_chat_style)
@@ -120,7 +121,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._stream_mode = "content"
         self._stream_model = ""
         self._fmt_muted = QTextCharFormat()
-        self._fmt_muted.setForeground(QBrush(QColor("#8a97b0")))
+        self._fmt_muted.setForeground(QBrush(QColor(MUTED_MINIMAL)))
 
         if self._classic:
             win_lay = QVBoxLayout(self)
@@ -129,9 +130,10 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
             bar = TitleBar("和奶龙聊天")
             tag = QLabel("AI 对话")
             tag.setStyleSheet(
-                "QLabel{color:#e8862e; background:#fdf1e2;"
-                "border:1px solid #f3d9b6; border-radius:8px;"
-                "font-size:10px; font-weight:600; padding:1px 8px;}")
+                ("QLabel{color:%s; background:#fdf1e2;"
+                 "border:1px solid #f3d9b6; border-radius:8px;"
+                 "font-size:10px; font-weight:600; padding:1px 8px;}")
+                % PALETTE["accent"])
             tag.setToolTip("奶龙 AI 对话 · 奶黄新装")
             bar.layout().insertWidget(2, tag)
             self._btn_close = QPushButton("✕")
@@ -143,7 +145,8 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
                 "QPushButton{border:1px solid #e8d7b5;background:#fff8e8;"
                 "color:#6b5426;font-size:16px;font-weight:600;"
                 "border-radius:8px;padding:0;}"
-                "QPushButton:hover{background:#ffe9a8;border-color:#e0c276;}")
+                "QPushButton:hover{background:%s;border-color:#e0c276;}"
+                % PALETTE["gold_fill"])
             self._btn_close.clicked.connect(self.close)
             bar.add_button(self._btn_close)
             win_lay.addWidget(bar)
@@ -183,7 +186,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         input_row.setSpacing(8)
         if self._ui["attach_icon"]:
             self._btn_image = QPushButton()
-            self._btn_image.setIcon(_icons.icon("plus", "#c8860d", 18))
+            self._btn_image.setIcon(_icons.icon("plus", PALETTE["icon"], 18))
             self._btn_image.setIconSize(QSize(18, 18))
             self._btn_image.setCursor(Qt.PointingHandCursor)
         else:
@@ -217,7 +220,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._btn_brain = QPushButton("大脑设置")
         if self._classic:
             self._btn_brain.setProperty("role", "ghost")
-            self._btn_brain.setIcon(_icons.icon("gear", "#c8860d", 15))
+            self._btn_brain.setIcon(_icons.icon("gear", PALETTE["icon"], 15))
             self._btn_brain.setIconSize(QSize(15, 15))
             self._btn_brain.setFixedHeight(28)
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")

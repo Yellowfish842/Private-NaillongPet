@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (
     QSlider,
 )
 
+from ..colors import PALETTE
 from . import ai_config
 from .login_parts.accounts_flow_mixin import AccountsFlowMixin
 from .ui_kit import TitleBar, apply_chat_style
@@ -36,10 +37,10 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
             btn_close.setCursor(Qt.PointingHandCursor)
             btn_close.setToolTip("关闭设置")
             btn_close.setStyleSheet(
-                "QPushButton{background:transparent; border:none;"
-                " color:#8a5a12; font-weight:700; font-size:14px;}"
-                "QPushButton:hover{background:#f6e7bd; border-radius:8px;"
-                " color:#7a4f0a;}")
+                ("QPushButton{background:transparent; border:none;"
+                 " color:%s; font-weight:700; font-size:14px;}"
+                 "QPushButton:hover{background:#f6e7bd; border-radius:8px;"
+                 " color:#7a4f0a;}") % PALETTE["title"])
             btn_close.clicked.connect(self.close)
             bar.add_button(btn_close)
             root.addWidget(bar)

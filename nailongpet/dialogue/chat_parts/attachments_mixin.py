@@ -1,6 +1,7 @@
 import base64
 from pathlib import Path
 
+from ...colors import PALETTE
 from PyQt5.QtCore import Qt, QUrl, QBuffer, QIODevice, QRect, QRectF, \
     QPointF
 from PyQt5.QtGui import (QFont, QFontMetrics, QPixmap, QTextDocument,
@@ -59,7 +60,7 @@ class _DragOverlay(QWidget):
             f.setPixelSize(15)
             f.setBold(True)
             p.setFont(f)
-            p.setPen(QColor("#8a5a12"))
+            p.setPen(QColor(PALETTE["title"]))
             p.drawText(QRectF(0, cy + r + 12, w, 22),
                        Qt.AlignHCenter | Qt.AlignTop, "松开添加到对话")
             f2 = QFont(self.font())
@@ -186,7 +187,7 @@ class AttachmentsMixin:
                 self._draw_capsule_icon(
                     p, font, 8, icon_w, h, _input_capsule_label(path, False)[0])
             p.setFont(font)
-            p.setPen(QColor("#8a5a12"))
+            p.setPen(QColor(PALETTE["title"]))
             p.drawText(QRect(8 + icon_w + 4, 0, text_w + 2, h),
                        Qt.AlignVCenter | Qt.AlignLeft, label)
         finally:

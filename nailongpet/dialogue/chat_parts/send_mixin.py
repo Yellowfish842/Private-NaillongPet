@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from PyQt5.QtCore import QTimer
@@ -11,6 +12,8 @@ from ..compaction import build_model_history
 from ..file_extract import MAX_FILE_CHARS, extract_dir_tree, \
     extract_full_text, select_relevant
 from ..media_extract import extract_media, VIDEO_EXTS
+
+_LOG = logging.getLogger(__name__)
 from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
                      _sessions_save, _usage_to_tokens, _generated_files_meta)
 from .img_worker import ImageFetchWorker
@@ -226,8 +229,8 @@ class SendStreamMixin:
             self._session["memo"] = new_memo
             try:
                 _sessions_save(self._sessions_data)
-            except Exception:
-                pass
+            except Exception as exc:      # 历史落盘失败会丢用户对话，必须留痕
+                _LOG.warning("会话历史保存失败（%s），本轮对话可能没落盘", exc)
         client_cfg = dict(self._cfg)
         client_cfg["_session_id"] = str(
             (self._session or {}).get("id") or "")

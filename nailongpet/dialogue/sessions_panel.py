@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
+from ..colors import PALETTE
 from . import ai_config
 from . import avatar as avatar_mod
 from . import icons
@@ -19,8 +20,8 @@ _SKINS = {
         "item_avatar": True,
         "hover_bg": True,
         "button_size": (20, 20),
-        "button_ink": "#b08d4f",
-        "title_color": "#a16207",
+        "button_ink": PALETTE["hint"],
+        "title_color": PALETTE["link"],
         "title_color_idle": "#33415e",
         "sub_color": "#b09a70",
         "label_style": (
@@ -303,8 +304,9 @@ class SessionsSidebar(QStackedWidget):
         if classic:
             self._btn_user_mini.setCursor(Qt.PointingHandCursor)
             self._btn_user_mini.setStyleSheet(
-                "QToolButton{background:#fffdf5; border:1px solid #e8c96a;"
-                "border-radius:18px; padding:1px;}")
+                ("QToolButton{background:%s; border:1px solid %s;"
+                 "border-radius:18px; padding:1px;}")
+                % (PALETTE["paper"], PALETTE["border"]))
         self._btn_user_mini.clicked.connect(self._change_avatar)
         lay.addWidget(self._btn_user_mini, 0, Qt.AlignHCenter)
         self._refresh_user_mini()
@@ -325,7 +327,7 @@ class SessionsSidebar(QStackedWidget):
         btn = QToolButton()
         btn.setText(text)
         if classic:
-            btn.setIcon(icons.icon(icon_name, "#c8860d", 18))
+            btn.setIcon(icons.icon(icon_name, PALETTE["icon"], 18))
             btn.setIconSize(QSize(18, 18))
             btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
             btn.setProperty("role", "ghost")
@@ -346,14 +348,15 @@ class SessionsSidebar(QStackedWidget):
         head.setSpacing(5)
         if classic:
             ic = QLabel()
-            ic.setPixmap(icons.pixmap("clock", "#c8860d", 14))
+            ic.setPixmap(icons.pixmap("clock", PALETTE["icon"], 14))
             ic.setFixedSize(14, 14)
             ic.setStyleSheet("border:none; background:transparent;")
             head.addWidget(ic)
         title = QLabel("对话历史")
         if classic:
             title.setStyleSheet(
-                "font-weight:700; font-size:13px; border:none; color:#8a5a12;")
+                "font-weight:700; font-size:13px; border:none; color:%s;"
+                % PALETTE["title"])
         head.addWidget(title, 1)
         btn_fold = QToolButton()
         btn_fold.setText("⟨")
@@ -387,8 +390,9 @@ class SessionsSidebar(QStackedWidget):
         user_card.setObjectName("userCard")
         if classic:
             user_card.setStyleSheet(
-                "QFrame#userCard{background:#fffdf5;"
-                "border:1px solid #f0e2b6; border-radius:10px;}")
+                ("QFrame#userCard{background:%s;"
+                 "border:1px solid %s; border-radius:10px;}")
+                % (PALETTE["paper"], PALETTE["bubble_ai_edge"]))
         else:
             user_card.setFrameShape(QFrame.StyledPanel)
         u = QHBoxLayout(user_card)
@@ -408,8 +412,8 @@ class SessionsSidebar(QStackedWidget):
                 "font-weight:700; font-size:12px; border:none; color:#6b4a00;"
                 "background:transparent;")
             lab_tip.setStyleSheet(
-                "font-size:9px; border:none; color:#b08d4f;"
-                "background:transparent;")
+                "font-size:9px; border:none; color:%s;"
+                "background:transparent;" % PALETTE["hint"])
         col.addWidget(lab_me)
         col.addWidget(lab_tip)
         u.addLayout(col, 1)
@@ -420,7 +424,7 @@ class SessionsSidebar(QStackedWidget):
         btn_set2.setText("设置" if classic else "⚙ 设置")
         btn_set2.setAutoRaise(True)
         if classic:
-            btn_set2.setIcon(icons.icon("gear", "#c8860d", 15))
+            btn_set2.setIcon(icons.icon("gear", PALETTE["icon"], 15))
             btn_set2.setIconSize(QSize(15, 15))
             btn_set2.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             btn_set2.setProperty("role", "ghost")
@@ -449,8 +453,9 @@ class SessionsSidebar(QStackedWidget):
             self._btn_user.setPixmap(pm)
             self._btn_user.setFixedSize(30, 30)
             self._btn_user.setStyleSheet(
-                "border:1px solid #e0a92f; border-radius:15px;"
-                "background:#ffffff;" if self._skin["icon_buttons"] else "")
+                ("border:1px solid #e0a92f; border-radius:15px;"
+                 "background:%s;" % PALETTE["card"])
+                if self._skin["icon_buttons"] else "")
 
     def _refresh_user_mini(self):
         if getattr(self, "_btn_user_mini", None) is None:

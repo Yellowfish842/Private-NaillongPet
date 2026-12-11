@@ -14,7 +14,8 @@ except Exception:
     _QTWEBENGINE = False
 
 RENDER_VERSION = 3
-COLOR_ASSISTANT = "#4a3b22"
+from ..colors import PALETTE
+COLOR_ASSISTANT = PALETTE["ink"]
 COLOR_USER = "#6b4a00"
 
 EX_PX_INLINE = 7.6

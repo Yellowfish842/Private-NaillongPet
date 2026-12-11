@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 
+from ...colors import PALETTE, WHITE
 from . import weeks as wk
 from .model import Board, Session, parse_hhmm
 from .qtcompat import (
@@ -28,7 +29,7 @@ HEADER_BG = "#fff4cf"
 HEADER_LINE = "#eadfbf"
 GRID_LINE = "#f2e8cc"
 WEEKEND_BG = "#fdfbf3"
-TODAY_BG = "#fff7e0"
+TODAY_BG = PALETTE["soft_bg"]
 TODAY_ACCENT = "#d9a520"
 TEXT = "#3f3427"
 MUTED = "#8a7a5c"
@@ -245,7 +246,7 @@ class WeekGrid(QWidget):
                 painter.setBrush(QColor(TODAY_ACCENT))
                 painter.drawRoundedRect(pill, 10, 10)
                 painter.setBrush(Qt.NoBrush)
-                painter.setPen(QColor("#ffffff"))
+                painter.setPen(QColor(WHITE))
             else:
                 painter.setPen(QColor(TEXT if day.isoweekday() <= 5 else MUTED))
 
@@ -393,7 +394,7 @@ class WeekGrid(QWidget):
 
         if in_progress and rect.height() >= 58 and rect.width() >= 96:
             painter.setFont(small_font)
-            painter.setPen(QColor("#ffffff"))
+            painter.setPen(QColor(WHITE))
             painter.setBrush(accent)
             chip = _int_rect(rect.right() - 54, rect.bottom() - 21, 48, 17)
             painter.drawRoundedRect(chip, 8, 8)

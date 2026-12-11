@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
+from ...colors import PALETTE
 from ...uihelpers import center_on_screen, notify
 from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
@@ -311,7 +312,7 @@ class TimetablePanel(QWidget):
             QLabel#Badge {
                 background: #fff1bf;
                 color: #6b5a3a;
-                border: 1px solid #e8c96a;
+                border: 1px solid %(border)s;
                 border-radius: 10px;
                 padding: 3px 10px;
                 font-size: 12px;
@@ -320,7 +321,7 @@ class TimetablePanel(QWidget):
             QLabel#Stat { font-size: 15px; font-weight: 700; }
             QLabel#NextName { font-size: 12px; font-weight: 700; }
             QLabel#Countdown { color: #b4801c; font-weight: 600; }
-            QLabel#Detail { color: #4a3f2f; line-height: 150%; }
+            QLabel#Detail { color: #4a3f2f; line-height: 150%%; }
             QLabel#Preview { color: #6b5a3a; background: #fff8e0; border-radius: 6px; padding: 6px 8px; }
             QLabel#DialogTitle { font-size: 15px; font-weight: 700; }
             QLabel#Error { color: #a94435; }
@@ -332,7 +333,7 @@ class TimetablePanel(QWidget):
             }
             QFrame#Sidebar { background: transparent; }
             QFrame#Card {
-                background: #ffffff;
+                background: %(card)s;
                 border: 1px solid #eadfbf;
                 border-radius: 12px;
             }
@@ -342,33 +343,33 @@ class TimetablePanel(QWidget):
                 font-weight: 600;
             }
             QComboBox, QLineEdit {
-                background: #ffffff;
+                background: %(card)s;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
+                border: 1px solid %(border)s;
                 border-radius: 8px;
                 padding: 5px 9px;
                 min-height: 20px;
-                selection-background-color: #ffe9a8;
+                selection-background-color: %(gold_fill)s;
                 selection-color: #3f3427;
             }
             QComboBox::drop-down { border: none; width: 20px; }
             QComboBox QAbstractItemView {
                 background: #fffdf5;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
-                selection-background-color: #ffe9a8;
+                border: 1px solid %(border)s;
+                selection-background-color: %(gold_fill)s;
                 selection-color: #3f3427;
             }
             QPushButton {
                 background: #fffdf5;
                 color: #3f3427;
-                border: 1px solid #e8c96a;
+                border: 1px solid %(border)s;
                 border-radius: 8px;
                 padding: 5px 12px;
                 min-height: 20px;
             }
             QPushButton:hover { background: #fff1bf; }
-            QPushButton:pressed { background: #ffe08a; }
+            QPushButton:pressed { background: %(gold_hi)s; }
             QPushButton:disabled { color: #b9ad95; border-color: #eadfc8; background: #faf6e9; }
             QPushButton#Primary { background: #ffd86b; border: 1px solid #dfb84a; font-weight: 600; }
             QPushButton#Primary:hover { background: #ffca45; }
@@ -381,7 +382,7 @@ class TimetablePanel(QWidget):
             QPushButton#Danger:hover { background: #ffe3dc; }
             QPushButton#Danger:disabled { color: #c9b5ad; border-color: #eadfd9; background: #fbf6f2; }
             QPushButton#Warn {
-                background: #fff4d6; color: #8a6a1a; border: 1px solid #e8c96a;
+                background: #fff4d6; color: #8a6a1a; border: 1px solid %(border)s;
                 padding: 2px 10px; font-size: 12px;
             }
             QListWidget#TodayList {
@@ -395,7 +396,7 @@ class TimetablePanel(QWidget):
                 border-radius: 5px;
                 color: #4a3f2f;
             }
-            QListWidget#TodayList::item:selected { background: #ffe9a8; color: #3f3427; }
+            QListWidget#TodayList::item:selected { background: %(gold_fill)s; color: #3f3427; }
             QScrollArea#GridArea { background: #fffdf5; border: none; }
             QScrollArea#SidebarArea { background: transparent; border: none; }
             QCheckBox { color: #6b5a3a; }
@@ -406,7 +407,7 @@ class TimetablePanel(QWidget):
             QScrollBar::handle:horizontal { background: #e8d7a8; min-width: 28px; border-radius: 5px; }
             QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
             """
-        )
+        % PALETTE)
 
     def _apply_responsive_widths(self) -> None:
         if not hasattr(self, "sidebar_scroll"):

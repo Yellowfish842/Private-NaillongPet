@@ -7,6 +7,7 @@ from PyQt5.QtGui import (
     QFont, QFontMetrics, QColor, QPainter, QPen, QBrush, QPainterPath)
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
+from ..colors import WHITE
 MAX_W = 560
 
 C_M = (14, 8, 14, 26)
@@ -17,7 +18,7 @@ C_CARD_FILL = QColor("#fffff7")
 C_CARD_LINE = QColor("#ecd9a0")
 
 M_MIN = (4, 4, 4, 4)
-M_CARD_FILL = QColor("#ffffff")
+M_CARD_FILL = QColor(WHITE)
 M_CARD_LINE = QColor("#808080")
 
 

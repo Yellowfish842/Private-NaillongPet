@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
     QFrame,
 )
 
+from ..colors import PALETTE
 from . import avatar as avatar_mod
 from .ui_kit import TitleBar, apply_chat_style
 
@@ -40,14 +41,15 @@ class _AvatarCard(QFrame):
         pic.setFixedSize(96, 96)
         pic.setAlignment(Qt.AlignCenter)
         pic.setStyleSheet(
-            "border:1px solid #f0e2b6; border-radius:14px;"
-            "background:#ffffff;")
+            ("border:1px solid %s; border-radius:14px;"
+             "background:%s;")
+            % (PALETTE["bubble_ai_edge"], PALETTE["card"]))
         lay.addWidget(pic, 0, Qt.AlignCenter)
         lab = QLabel(name)
         lab.setAlignment(Qt.AlignCenter)
         lab.setStyleSheet(
-            "font-size:12px; font-weight:600; color:#8a5a12;"
-            "border:none; background:transparent;")
+            ("font-size:12px; font-weight:600; color:%s;"
+             "border:none; background:transparent;") % PALETTE["title"])
         lay.addWidget(lab, 0, Qt.AlignCenter)
         self._apply_style()
 
@@ -70,7 +72,7 @@ class _AvatarCard(QFrame):
 
     def _apply_style(self):
         if self._selected:
-            self.setStyleSheet(_CARD_SS("#fff3cf", "2px", "#e0a92f"))
+            self.setStyleSheet(_CARD_SS(PALETTE["paper2"], "2px", "#e0a92f"))
         else:
             self.setStyleSheet(_CARD_SS("#fffdf5", "1px", "#e8dcb8"))
 
@@ -210,7 +212,7 @@ def ensure_user_profile(parent=None):
 def _icon_from_theme(name):
     try:
         from . import icons
-        return icons.icon(name, "#c8860d", 14)
+        return icons.icon(name, PALETTE["icon"], 14)
     except Exception:
         from PyQt5.QtGui import QIcon
         return QIcon()

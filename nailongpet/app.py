@@ -15,6 +15,7 @@ try:
 except ImportError:
     pass
 
+from .colors import WHITE
 from .canvas.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
 from .windowops import present
@@ -32,17 +33,17 @@ def _apply_readable_theme(app):
     colors = {
         QPalette.Window: "#f4f4f4",
         QPalette.WindowText: "#111111",
-        QPalette.Base: "#ffffff",
+        QPalette.Base: WHITE,
         QPalette.AlternateBase: "#f7f7f7",
         QPalette.Text: "#111111",
         QPalette.Button: "#efefef",
         QPalette.ButtonText: "#111111",
-        QPalette.BrightText: "#ffffff",
+        QPalette.BrightText: WHITE,
         QPalette.Highlight: "#2f6fd0",
-        QPalette.HighlightedText: "#ffffff",
+        QPalette.HighlightedText: WHITE,
         QPalette.ToolTipBase: "#ffffdc",
         QPalette.ToolTipText: "#111111",
-        QPalette.Light: "#ffffff",
+        QPalette.Light: WHITE,
         QPalette.Midlight: "#e8e8e8",
         QPalette.Mid: "#c8c8c8",
         QPalette.Dark: "#8a8a8a",
@@ -61,7 +62,7 @@ def _apply_readable_theme(app):
         QPalette.Base: "#f2f2f2",
         QPalette.Button: "#e6e6e6",
         QPalette.Highlight: "#b8c9e5",
-        QPalette.HighlightedText: "#ffffff",
+        QPalette.HighlightedText: WHITE,
     }
     if hasattr(QPalette, "PlaceholderText"):
         disabled[QPalette.PlaceholderText] = "#8a8a8a"
@@ -87,7 +88,7 @@ class _LightThemeGuard(QObject):
         if (
             palette.color(QPalette.Window).name() != "#f4f4f4"
             or palette.color(QPalette.WindowText).name() != "#111111"
-            or palette.color(QPalette.Base).name() != "#ffffff"
+            or palette.color(QPalette.Base).name() != WHITE
         ):
             _apply_readable_theme(self._app)
 

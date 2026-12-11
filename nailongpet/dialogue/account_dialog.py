@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (
 
 from . import icons
 from .login_parts.login_flow_mixin import _ModelListWorker, _TestWorker
+from ..colors import PALETTE
 from .ui_kit import apply_chat_style
 
 
@@ -61,7 +62,7 @@ class AccountDialog(QDialog):
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（只存本机，不上传）")
         eye = QPushButton()
-        eye.setIcon(icons.icon("eye", "#c8860d", 14))
+        eye.setIcon(icons.icon("eye", PALETTE["icon"], 14))
         eye.setIconSize(QSize(14, 14))
         eye.setFixedSize(34, 28)
         eye.setToolTip("显示 / 隐藏接口密钥")
@@ -146,7 +147,7 @@ class AccountDialog(QDialog):
         self._ed_key.setEchoMode(QLineEdit.Normal if hidden
                                  else QLineEdit.Password)
         self._eye_btn.setIcon(icons.icon(
-            "eye_off" if hidden else "eye", "#c8860d", 14))
+            "eye_off" if hidden else "eye", PALETTE["icon"], 14))
 
     def _model_lines(self):
         return [ln.strip() for ln in

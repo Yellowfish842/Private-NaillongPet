@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from ...colors import PALETTE
 from PyQt5.QtCore import Qt, QUrl, QSize
 from PyQt5.QtGui import (QPixmap, QCursor, QDesktopServices, QTextDocument)
 from PyQt5.QtWidgets import (QLabel, QTextBrowser, QFrame, QApplication,
@@ -327,7 +328,7 @@ class WindowChromeMixin:
                              | Qt.WindowStaysOnTopHint)
                 lbl.setStyleSheet(
                     "QLabel{background:#fffdf5; border:1px solid #f0dca6;"
-                    " border-radius:8px; padding:8px; color:#4a3b22;}")
+                    " border-radius:8px; padding:8px; color:%s;}" % PALETTE["ink"])
             else:
                 lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
                 lbl.setWindowTitle("附件预览")

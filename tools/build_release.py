@@ -19,10 +19,13 @@ TOP_DIRS = ("奶龙桌宠.app",)
 SKIP_DIRS = {"__pycache__", "tests", "data", ".venv", "docs", "tools",
              ".ruff_cache", ".pytest_cache", ".git"}
 SKIP_SUFFIXES = {".pyc", ".pyo", ".db", ".log", ".pptx", ".zip"}
+SKIP_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 
 
 def _keep(path: Path) -> bool:
     if any(part in SKIP_DIRS for part in path.parts):
+        return False
+    if path.name in SKIP_NAMES:
         return False
     return path.suffix.lower() not in SKIP_SUFFIXES
 

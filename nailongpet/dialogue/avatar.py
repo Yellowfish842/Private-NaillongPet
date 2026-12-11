@@ -2,6 +2,7 @@ from pathlib import Path
 import shutil
 
 from PyQt5.QtCore import QRectF, Qt
+from ..colors import WHITE
 from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 
 from . import ai_config
@@ -149,7 +150,7 @@ def _drawn_user_avatar(size):
         p.setClipPath(path)
         p.fillRect(0, 0, size, size, QColor("#3b6ff0"))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(QColor(WHITE))
         s = r / 28.0
         head_r = 4.6 * s
         p.drawEllipse(QRectF(r / 2.0 - head_r, r * 0.40 - head_r,

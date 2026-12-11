@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from PyQt5.QtCore import QUrl, QSize
 from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
+from ...colors import PALETTE
 from .. import math_render
 from .. import ui_kit as _uic
 from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
@@ -168,7 +169,7 @@ class BubbleRenderMixin:
                 who = ('<img src="user-avatar" width="28" height="28">'
                        ' <span style="vertical-align:middle;">我</span>')
             inner_color = ("#c0392b" if (error and role == "assistant")
-                           else "#6b4a00" if role == "user" else "#4a3b22")
+                           else "#6b4a00" if role == "user" else PALETTE["ink"])
         else:
             who = "<b>%s</b>" % ("奶龙" if role == "assistant" else "我")
             inner_color = ""
@@ -333,7 +334,7 @@ class BubbleRenderMixin:
                          else "<div>%s</div>" % tip)
         if message_id:
             links = []
-            btn = ('color:#8a5a12; background:#fdf6e3;'
+            btn = ('color:' + PALETTE["title"] + '; background:#fdf6e3;'
                    ' border:1px solid #ecd9a0; font-size:11px;'
                    ' text-decoration:none;')
             btn_retry = ('color:#c0392b; background:#fdf0ee;'
@@ -366,7 +367,7 @@ class BubbleRenderMixin:
                      % "&nbsp;&nbsp;".join(links) if classic
                      else "<div>%s</div>" % " | ".join(links))
         if classic:
-            name_color = "#e8862e" if role == "assistant" else "#b08d4f"
+            name_color = PALETTE["accent"] if role == "assistant" else PALETTE["hint"]
             if role == "assistant":
                 head = ('<div><span style="font-size:11px; color:%s;">'
                         '%s</span></div>') % (name_color, who)
