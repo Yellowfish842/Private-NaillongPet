@@ -5,6 +5,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+try:
+    from .cachedir import cache_dir
+except ImportError:                 # 按文件单独加载时（测试/工具）没有包上下文
+    from cachedir import cache_dir
+
 MAX_FRAMES = 8
 MIN_UNIFORM = 3
 SCENE_THRESHOLD = 0.30
@@ -78,18 +83,7 @@ def reset_probe_cache():
 
 
 def _cache_dir():
-    home_fallback = Path.home() / ".nailongpet" / _CACHE_NAME
-    for d in (Path(tempfile.gettempdir()) / _CACHE_NAME, home_fallback):
-        try:
-            if d.is_dir():
-                return d
-            if d.exists():
-                d.unlink()
-            d.mkdir(parents=True)
-            return d
-        except OSError:
-            continue
-    return None
+    return cache_dir(_CACHE_NAME)
 
 
 def _media_key(p):

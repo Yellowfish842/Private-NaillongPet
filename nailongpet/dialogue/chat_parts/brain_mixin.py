@@ -43,14 +43,10 @@ class BrainSettingsMixin:
         self._set_status("当前对话思考强度：%s（其他对话不受影响）" % label)
 
     def _open_brain_dialog(self, brain, persona_locked=False):
-        try:
-            classic = self._is_classic()
-        except Exception:
-            classic = False
-        if classic:
-            from ..login_dialog_legacy import BrainDialog
+        from ..login_dialog import BrainDialog
         return BrainDialog(self, session_brain=brain,
-                           persona_locked=persona_locked)
+                           persona_locked=persona_locked,
+                           theme=getattr(self, "_theme", None))
 
     def open_brain(self):
         if self._session is None:

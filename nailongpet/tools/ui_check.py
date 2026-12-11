@@ -17,12 +17,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from PyQt5.QtWidgets import (  # noqa: E402
-    QApplication, QLabel, QPushButton, QComboBox, QWidget,
+    QApplication, QLabel, QPushButton, QComboBox, QScrollArea, QWidget,
 )
 
 from nailongpet import app as appmod  # noqa: E402
 from nailongpet.dialogue import ai_config  # noqa: E402
 from nailongpet.dialogue.chat_window import ChatWindow  # noqa: E402
+from nailongpet.dialogue.login_dialog import BrainDialog  # noqa: E402
+from nailongpet.dialogue.settings_dialog import SettingsDialog  # noqa: E402
 from nailongpet.NailongPet_Materials.materials.panel import MaterialsPanel  # noqa: E402
 from nailongpet.NailongPet_Materials.materials.service import MaterialsService  # noqa: E402
 from nailongpet.NailongPet_Timetable.timetable.panel import TimetablePanel  # noqa: E402
@@ -53,6 +55,13 @@ def audit(root: QWidget, name: str, out: Path) -> int:
     app.processEvents()
     root.grab().save(str(out / (name + ".png")))
     bad = 0
+    for area in root.findChildren(QScrollArea):
+        if not area.isVisible():
+            continue
+        over = area.horizontalScrollBar().maximum()
+        if over > 0:
+            print("  [横向溢出] %-12s %d px" % (name, over))
+            bad += 1
     for w in root.findChildren(QWidget):
         if not w.isVisible() or w.width() <= 0:
             continue
@@ -77,7 +86,11 @@ def main(argv):
         win.resize(1100, 760)
         total += audit(win, "chat_" + theme, out)
         win.close()
-    ai_config.save_config({**cfg, "chat_theme": cfg.get("chat_theme", "minimal")})
+        for cls, tag in ((BrainDialog, "brain"), (SettingsDialog, "settings")):
+            dlg = cls()
+            total += audit(dlg, "%s_%s" % (tag, theme), out)
+            dlg.close()
+    ai_config.save_config({**cfg, "chat_theme": cfg.get("chat_theme", "classic")})
 
     materials = MaterialsPanel(MaterialsService(out / "materials.db"))
     materials.resize(980, 680)

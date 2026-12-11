@@ -1,14 +1,9 @@
+from .textutil import estimate_tokens
+
 DEFAULT_CONTEXT_BUDGET = 60000
 MEMO_TRIGGER_RATIO = 0.9
 KEEP_RECENT_TOKENS = 12000
 MEMO_MAX_CHARS = 3200
-
-
-def estimate_tokens(text):
-    text = text or ""
-    zh = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-    other = len(text) - zh
-    return max(1, int(zh * 0.6 + other * 0.25))
 
 
 def _content_of(m):

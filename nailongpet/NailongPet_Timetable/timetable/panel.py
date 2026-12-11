@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
+from ...uihelpers import center_on_screen, notify
 from . import weeks as wk
 from .dialogs import CourseDialog, SessionDialog, TermDialog
 from .grid import WeekGrid
@@ -9,7 +10,6 @@ from .model import Board, Session, Term, parse_hhmm
 from .qtcompat import (
     DIALOG_ACCEPTED,
     QAbstractItemView,
-    QApplication,
     QCheckBox,
     QColor,
     QComboBox,
@@ -212,7 +212,6 @@ class TimetablePanel(QWidget):
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setMinimumWidth(286)
         outer = QVBoxLayout(sidebar)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
@@ -812,19 +811,7 @@ class TimetablePanel(QWidget):
         self.status_label.setText(text)
 
     def _bubble(self, text: str) -> None:
-        if not self._notify_callback:
-            return
-        try:
-            self._notify_callback(text)
-        except Exception:  # noqa: BLE001 - 气泡炸了也不能影响面板
-            pass
+        notify(self, text)
 
     def center_on_screen(self) -> None:
-        screen = QApplication.primaryScreen()
-        if screen is None:
-            return
-        area = screen.availableGeometry()
-        self.move(
-            area.center().x() - self.width() // 2,
-            area.center().y() - self.height() // 2,
-        )
+        center_on_screen(self)

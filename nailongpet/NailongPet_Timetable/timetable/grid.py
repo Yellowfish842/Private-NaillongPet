@@ -71,7 +71,7 @@ def crisp_font(base, pixel_size, bold=False):
     return _sharpen(font)
 HEADER_H = 48
 MIN_ROW_H = 44
-MIN_COL_W = 92
+MIN_COL_W = 80
 BLOCK_GAP = 3
 BLOCK_RADIUS = 8
 

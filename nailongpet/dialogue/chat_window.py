@@ -6,7 +6,8 @@ from PyQt5.QtWidgets import (
 )
 
 from . import ai_config
-from .ui_kit import apply_chat_style
+from .ui_kit import TitleBar, apply_chat_style
+from .sessions_panel import SessionsSidebar
 
 from .chat_parts.window_mixin import WindowChromeMixin
 from .chat_parts.attachments_mixin import AttachmentsMixin
@@ -15,6 +16,38 @@ from .chat_parts.render_mixin import BubbleRenderMixin
 from .chat_parts.brain_mixin import BrainSettingsMixin
 from .chat_parts.sessions_mixin import SessionsMixin
 from .chat_parts.autotitle_mixin import AutoTitleMixin
+
+# 两套主题的布局差异集中在这里，控件树只读数值，不再到处写 if _classic。
+_LAYOUT = {
+    "classic": {
+        "body_margins": (14, 6, 14, 4),
+        "body_spacing": 8,
+        "attach_icon": True,
+        "attach_size": (48, 48),
+        "input_height": 48,
+        "send_size": (72, 48),
+        "tools_spacing": 6,
+        "window": (1280, 820),
+        "ratio": (0.90, 0.92),
+        "placeholder": (
+            "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
+            "拖入的文件会以胶囊嵌在这里）"),
+    },
+    "minimal": {
+        "body_margins": (8, 8, 8, 8),
+        "body_spacing": 6,
+        "attach_icon": False,
+        "attach_size": (0, 0),
+        "input_height": 64,
+        "send_size": (0, 0),
+        "tools_spacing": 16,
+        "window": (1100, 760),
+        "ratio": (0.80, 0.86),
+        "placeholder": (
+            "跟奶龙说点什么…（回车发送，Shift+回车换行；"
+            "文件可直接拖进窗口）"),
+    },
+}
 
 
 class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
@@ -25,7 +58,9 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cfg = ai_config.load_config()
-        self._classic = self._chat_theme() == "classic"
+        self._theme = ai_config.chat_theme()
+        self._classic = self._theme == "classic"
+        self._ui = _LAYOUT[self._theme]
         self.setWindowTitle("和奶龙聊天")
         self.setWindowFlags(
             (Qt.Window | Qt.FramelessWindowHint) if self._classic else Qt.Window)
@@ -87,17 +122,10 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._fmt_muted.setForeground(QBrush(QColor("#8a97b0")))
 
         if self._classic:
-            from .sessions_panel_legacy import SessionsSidebar
-        else:
-            from .sessions_panel import SessionsSidebar
-
-        if self._classic:
-            from .ui_kit_legacy import TitleBar
             win_lay = QVBoxLayout(self)
             win_lay.setContentsMargins(0, 0, 0, 0)
             win_lay.setSpacing(0)
             bar = TitleBar("和奶龙聊天")
-            bar.setObjectName("titlebar")
             tag = QLabel("AI 对话")
             tag.setStyleSheet(
                 "QLabel{color:#e8862e; background:#fdf1e2;"
@@ -126,7 +154,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
             outer = QHBoxLayout(self)
         outer.setContentsMargins(2, 2, 2, 10)
         outer.setSpacing(0)
-        self._sidebar = SessionsSidebar(None, self)
+        self._sidebar = SessionsSidebar(None, self, self._theme)
         self._sidebar.setFixedWidth(SessionsSidebar.WIDTH_COLLAPSED)
         outer.addWidget(self._sidebar)
 
@@ -139,12 +167,8 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
 
         body = QWidget()
         body_lay = QVBoxLayout(body)
-        if self._classic:
-            body_lay.setContentsMargins(14, 6, 14, 4)
-            body_lay.setSpacing(8)
-        else:
-            body_lay.setContentsMargins(8, 8, 8, 8)
-            body_lay.setSpacing(6)
+        body_lay.setContentsMargins(*self._ui["body_margins"])
+        body_lay.setSpacing(self._ui["body_spacing"])
         root.addWidget(body, 1)
 
         self._history_view_messages = []
@@ -156,14 +180,15 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         input_row = QHBoxLayout(input_card)
         input_row.setContentsMargins(8, 8, 8, 8)
         input_row.setSpacing(8)
-        if self._classic:
+        if self._ui["attach_icon"]:
             self._btn_image = QPushButton()
             self._btn_image.setIcon(_icons.icon("plus", "#c8860d", 18))
             self._btn_image.setIconSize(QSize(18, 18))
-            self._btn_image.setFixedSize(48, 48)
             self._btn_image.setCursor(Qt.PointingHandCursor)
         else:
             self._btn_image = QPushButton("附件")
+        if self._ui["attach_size"][0]:
+            self._btn_image.setFixedSize(*self._ui["attach_size"])
         self._btn_image.setProperty("role", "soft")
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
@@ -172,22 +197,22 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._input = QTextEdit()
         self._input.setAcceptRichText(False)
         self._input.setPlaceholderText(self._input_placeholder())
-        self._input.setFixedHeight(48 if self._classic else 64)
+        self._input.setFixedHeight(self._ui["input_height"])
         self._input.setAcceptDrops(False)
         self._input.viewport().setAcceptDrops(False)
         self._input.installEventFilter(self)
         self._input.textChanged.connect(self._sync_chips_with_document)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
-        if self._classic:
-            self._btn_send.setFixedSize(72, 48)
+        if self._ui["send_size"][0]:
+            self._btn_send.setFixedSize(*self._ui["send_size"])
         self._btn_send.setToolTip("发送消息；生成中点它可停止回复")
         self._btn_send.clicked.connect(self.send)
         input_row.addWidget(self._btn_send)
         body_lay.addWidget(input_card)
 
         tools = QHBoxLayout()
-        tools.setSpacing(6 if self._classic else 16)
+        tools.setSpacing(self._ui["tools_spacing"])
         self._btn_brain = QPushButton("大脑设置")
         if self._classic:
             self._btn_brain.setProperty("role", "ghost")
@@ -229,22 +254,11 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._session_init()
         self._apply_chat_theme()
 
-    def _chat_theme(self):
-        try:
-            t = self._cfg.get("chat_theme")
-        except AttributeError:
-            t = "minimal"
-        return "classic" if t == "classic" else "minimal"
-
     def _is_classic(self):
         return getattr(self, "_classic", False)
 
     def _apply_chat_theme(self):
-        if self._classic:
-            from . import ui_kit_legacy as uik
-            uik.apply_chat_style(self)
-        else:
-            apply_chat_style(self)
+        apply_chat_style(self, self._theme)
         self.ensurePolished()
         self._fmt_muted.setForeground(QBrush(QColor(
             "#a8946a" if self._classic else "#8a97b0")))
@@ -267,12 +281,8 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
             self.resize(1100, 780)
             return
         area = screen.availableGeometry()
-        if self._classic:
-            target_w, target_h = 1280, 820
-            ratio_w, ratio_h = 0.90, 0.92
-        else:
-            target_w, target_h = 1100, 760
-            ratio_w, ratio_h = 0.80, 0.86
+        target_w, target_h = self._ui["window"]
+        ratio_w, ratio_h = self._ui["ratio"]
         width = min(target_w, max(520, int(area.width() * ratio_w)))
         height = min(target_h, max(560, int(area.height() * ratio_h)))
         width = min(width, max(self.minimumWidth(), area.width() - 48))
@@ -280,13 +290,11 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self.resize(width, height)
 
     def _input_placeholder(self):
-        if self._is_classic():
-            return ("跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
-                    "拖入的文件会以胶囊嵌在这里）")
+        if self._classic:
+            return self._ui["placeholder"]
         if self.width() < 620:
             return "输入消息… 回车发送，Shift+回车换行"
-        return ("跟奶龙说点什么…（回车发送，Shift+回车换行；"
-                "文件可直接拖进窗口）")
+        return self._ui["placeholder"]
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

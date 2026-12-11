@@ -5,12 +5,13 @@ from pathlib import Path
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
+from ...uihelpers import center_on_screen, notify
 from .extract import DIALOG_FILTER
 from .service import MaterialsService
 
@@ -542,12 +543,7 @@ class MaterialsPanel(QWidget):
         self.delete_btn.setEnabled(enabled)
 
     def _bubble(self, text: str) -> None:
-        if not self._notify_callback:
-            return
-        try:
-            self._notify_callback(text)
-        except Exception:  # noqa: BLE001 - a bubble must never break the panel
-            pass
+        notify(self, text)
 
     def _on_course_changed(self, _index: int) -> None:
         self._refresh()
@@ -754,14 +750,7 @@ class MaterialsPanel(QWidget):
         super().closeEvent(event)
 
     def center_on_screen(self) -> None:
-        screen = QApplication.primaryScreen()
-        if screen is None:
-            return
-        area = screen.availableGeometry()
-        self.move(
-            area.center().x() - self.width() // 2,
-            area.center().y() - self.height() // 2,
-        )
+        center_on_screen(self)
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
         if self._worker is not None and self._worker.isRunning():

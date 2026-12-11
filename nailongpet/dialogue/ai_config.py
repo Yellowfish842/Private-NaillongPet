@@ -235,6 +235,11 @@ def _config_dir():
     return Path.home() / ".config" / APP_NAME
 
 
+def chat_theme():
+    """当前聊天窗口主题：classic（奶黄金）或 minimal（原生）。"""
+    return "classic" if load_config().get("chat_theme") == "classic" else "minimal"
+
+
 def load_persona_presets():
     return list(PERSONA_PRESETS)
 
@@ -521,26 +526,6 @@ def is_logged_in(cfg=None):
     if cfg is None:
         cfg = load_config()
     return bool(str(cfg.get("api_key") or "").strip())
-
-
-def login_prefill_key(cfg=None):
-    if cfg is None:
-        cfg = load_config()
-    cur = str(cfg.get("api_key") or "").strip()
-    if cur:
-        return cur
-    if cfg.get("remember_key") and str(cfg.get("last_api_key") or "").strip():
-        return str(cfg["last_api_key"]).strip()
-    return ""
-
-
-def clear_credentials():
-    with _LOCK:
-        cfg = load_config()
-        cfg["api_key"] = ""
-        if not cfg.get("remember_key"):
-            cfg["last_api_key"] = ""
-        save_config(cfg)
 
 
 def new_account_id():

@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import ai_config
-from .ui_kit import apply_chat_style
+from .ui_kit import TitleBar, apply_chat_style
 
 
 PRESETS = [
@@ -21,20 +21,16 @@ PRESETS = [
 from .login_parts.settings_flow_mixin import SettingsFlowMixin
 
 
-_LOCK_SLIDER_SS = ""
-_LOCK_SPIN_SS = ""
-_LOCK_CHECK_SS = ""
-_LOCK_PROMPT_SS = ""
-
-
 class BrainDialog(SettingsFlowMixin, QDialog):
     _BRAIN_KEYS = ("persona_enabled", "persona_id", "persona_prompt",
                    "reasoning_effort", "temperature", "max_tokens",
                    "web_search")
 
-    def __init__(self, parent=None, session_brain=None, persona_locked=False):
+    def __init__(self, parent=None, session_brain=None, persona_locked=False,
+                 theme=None):
         super().__init__(parent)
-        apply_chat_style(self)
+        self._classic = (theme or ai_config.chat_theme()) == "classic"
+        apply_chat_style(self, theme)
         self._session_brain = session_brain
         self._persona_locked = bool(persona_locked)
         self.setWindowTitle(
@@ -46,17 +42,22 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         self._cfg = ai_config.load_config()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
-
-        self.setWindowFlags(Qt.Window)
+        if self._classic:
+            root.setContentsMargins(2, 2, 2, 10)
+            root.setSpacing(0)
+            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+            root.addWidget(TitleBar(self.windowTitle()))
+        else:
+            root.setContentsMargins(8, 8, 8, 8)
+            root.setSpacing(6)
+            self.setWindowFlags(Qt.Window)
 
         body = QFrame()
         body.setObjectName("body")
         root.addWidget(body, 1)
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(4, 4, 4, 4)
-        body_lay.setSpacing(8)
+        body_lay.setContentsMargins(12, 8, 12, 8)
+        body_lay.setSpacing(10)
 
         banner_text = ("这个奶龙的大脑·人设与参数（每个奶龙独立）"
                        if session_brain is not None
@@ -83,6 +84,7 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea{background:transparent; border:none;}")
         scroll.setWidget(body)
         scroll.setMinimumHeight(430)
         outer.addWidget(scroll, 1)
@@ -109,7 +111,8 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         row += 1
         self._lab_preset = lab_persona
 
-        lab_prompt = QLabel("人设卡（只读预览：身份·性格·口吻）")
+        lab_prompt = QLabel("人设卡（只读）")
+        lab_prompt.setWordWrap(True)
         self._ed_prompt = QPlainTextEdit()
         self._ed_prompt.setFixedHeight(110)
         self._ed_prompt.setReadOnly(True)
@@ -196,6 +199,7 @@ class BrainDialog(SettingsFlowMixin, QDialog):
 
 
         grid.setColumnMinimumWidth(1, 260)
+        grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
 
         if self._session_brain is not None and self._persona_locked:
@@ -220,7 +224,7 @@ class BrainDialog(SettingsFlowMixin, QDialog):
         self._btn_save.clicked.connect(self._save_settings)
         btns.addStretch(1)
         btns.addWidget(self._btn_save)
-        lay.addLayout(btns)
+        outer.addLayout(btns)
         return page
 
     def _load_values(self):

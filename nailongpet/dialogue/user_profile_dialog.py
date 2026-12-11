@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import avatar as avatar_mod
-from .ui_kit_legacy import apply_chat_style, TitleBar
+from .ui_kit import TitleBar, apply_chat_style
 
 _CARD_SS = (
     "QFrame#avatarCard{{background:{}; border:{} solid {}; border-radius:12px;}}"

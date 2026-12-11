@@ -87,7 +87,7 @@ def _looks_like_context_overflow(msg):
 
 
 def _trim_messages_for_overflow(messages):
-    from .compaction import estimate_tokens
+    from .textutil import estimate_tokens
     total = sum(estimate_tokens(str(m.get("content") or ""))
                 for m in messages if isinstance(m, dict))
     if total < 2000:

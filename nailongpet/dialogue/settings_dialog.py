@@ -7,18 +7,14 @@ from PyQt5.QtWidgets import (
 
 from . import ai_config
 from .login_parts.accounts_flow_mixin import AccountsFlowMixin
+from .ui_kit import TitleBar, apply_chat_style
 
 
 class SettingsDialog(AccountsFlowMixin, QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._classic = (
-            ai_config.load_config().get("chat_theme") == "classic")
-        if self._classic:
-            from .ui_kit_legacy import apply_chat_style
-        else:
-            from .ui_kit import apply_chat_style
+        self._classic = ai_config.chat_theme() == "classic"
         apply_chat_style(self)
 
         self.setWindowTitle("设置 · API 接入")
@@ -33,7 +29,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
             root.setContentsMargins(2, 2, 2, 10)
             root.setSpacing(0)
             self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-            from .ui_kit_legacy import TitleBar
             bar = TitleBar("设置 · API 接入")
             btn_close = QPushButton("✕")
             btn_close.setFixedSize(30, 30)
@@ -56,7 +51,7 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         body.setObjectName("body")
         root.addWidget(body, 1)
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(18, 6, 18, 4 if self._classic else 8)
+        body_lay.setContentsMargins(14, 8, 14, 8)
         body_lay.setSpacing(10)
 
         banner = QLabel("设置·API 接入（账号与连接，所有奶龙共用）")
@@ -87,6 +82,21 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self._lbl_account.setWordWrap(True)
         acc_lay.addWidget(self._lbl_account, 1)
         lay.addWidget(acc)
+
+        ui_row = QHBoxLayout()
+        ui_row.setSpacing(10)
+        ui_row.addWidget(QLabel("聊天窗口主题"))
+        self._cb_theme = QComboBox()
+        self._cb_theme.addItem("经典（奶黄卡片）", "classic")
+        self._cb_theme.addItem("简洁（系统原生）", "minimal")
+        self._cb_theme.setToolTip(
+            "对话/设置/大脑窗口的配色；改完重新打开对话窗口生效")
+        ui_row.addWidget(self._cb_theme, 1)
+        hint_theme = QLabel("改完重新打开对话窗口生效，已有对话和记录不受影响。")
+        hint_theme.setProperty("role", "hint")
+        hint_theme.setWordWrap(True)
+        lay.addLayout(ui_row)
+        lay.addWidget(hint_theme)
 
         sec_acc = QLabel("接口账号库")
         sec_acc.setProperty("role", "title")
@@ -184,8 +194,9 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         grid.addWidget(self._ck_remember, row, 1)
         row += 1
 
-        grid.setColumnMinimumWidth(1, 280)
+        grid.setColumnMinimumWidth(1, 200)
         lay.addLayout(grid)
+
         lay.addStretch(1)
 
         btns = QHBoxLayout()
@@ -195,7 +206,7 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self._btn_save.clicked.connect(self._save_conn_settings)
         btns.addStretch(1)
         btns.addWidget(self._btn_save)
-        lay.addLayout(btns)
+        body_lay.addLayout(btns)
 
         self._load_values()
 
@@ -232,6 +243,9 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self._lbl_reasoning_val.setText(ai_config.reasoning_label(
             self._sl_reasoning.value()))
         self._ck_remember.setChecked(bool(cfg.get("remember", True)))
+        theme = str(cfg.get("chat_theme") or "classic")
+        idx_t = self._cb_theme.findData(theme)
+        self._cb_theme.setCurrentIndex(idx_t if idx_t >= 0 else 0)
         self._refresh_account_list()
 
     def _save_conn_settings(self):
@@ -242,6 +256,7 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         cfg["reasoning_effort"] = ai_config.reasoning_value(
             self._sl_reasoning.value())
         cfg["remember"] = self._ck_remember.isChecked()
+        cfg["chat_theme"] = self._cb_theme.currentData() or "classic"
         ai_config.save_config(cfg)
         self._cfg = cfg
         self.config_changed = True

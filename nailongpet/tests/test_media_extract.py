@@ -1,10 +1,13 @@
 import importlib.util
 import os
+import sys
 import tempfile
 from pathlib import Path
 
-_MOD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "dialogue", "media_extract.py")
+_DLG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "dialogue")
+sys.path.insert(0, _DLG)
+_MOD = os.path.join(_DLG, "media_extract.py")
 spec = importlib.util.spec_from_file_location("media_extract", _MOD)
 me = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(me)

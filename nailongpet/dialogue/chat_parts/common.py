@@ -4,6 +4,7 @@ from pathlib import Path
 from .. import ai_config
 from ..file_extract import describe_file, SUPPORTED_EXTS
 from ..markdown_render import _fit_display_width
+from ..textutil import estimate_tokens
 
 
 HISTORY_LIMIT = 1000
@@ -232,10 +233,7 @@ def _clean_desc(text, limit=12):
 
 
 def _estimate_tokens(text):
-    text = text or ""
-    zh = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-    other = len(text) - zh
-    return max(1, int(zh * 0.6 + other * 0.25))
+    return estimate_tokens(text)
 
 
 def _usage_to_tokens(usage, reply_text):
