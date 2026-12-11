@@ -9,10 +9,21 @@
 """
 
 # 预算参考：max_tokens 是「输出」预留；输入预算给足但仍设上界。
-DEFAULT_CONTEXT_BUDGET = 8000        # 输入侧 token 上限（可配置 context_budget）
+# 2026-12-08 额度对齐主流 Agent（8000→24000）；2026-12-09 v9 再对齐
+# （24000→60000）：deepseek-chat 官方窗口自 V3.1 起为 128K，24000 是按
+# 64K 窗口给的安全上界，已过保守——长对话/多工具结果仍很早被摘要掉。
+# 60000 估算 + 8192 输出，即便估算偏低（中文 ≈0.6 token/字）
+# 仍在 128K 窗口内；更小窗口的模型由 ai_client 超限裁剪重试兜底。
+# 大窗口模型可自行配大，小窗口模型可自行配小。
+DEFAULT_CONTEXT_BUDGET = 60000       # 输入侧 token 上限（可配置 context_budget）
 MEMO_TRIGGER_RATIO = 0.9             # 历史估算超过预算 90% 才触发摘要
-KEEP_RECENT_TOKENS = 3000            # 无论怎么压，最近内容至少保留这么多 token
-MEMO_MAX_CHARS = 800                 # 纪要文本长度上限（字）
+KEEP_RECENT_TOKENS = 12000           # 无论怎么压，最近内容至少保留这么多
+#                                    # token（v9 6000→12000：主流 Agent
+#                                    # 对近期消息基本全量保真，摘要只压
+#                                    # 远期历史）
+MEMO_MAX_CHARS = 3200                # 纪要文本长度上限（字）（v9 1600→
+#                                    # 3200，与 autotitle_mixin 纪要请求
+#                                    # max_tokens=2400/提示 1600 字口径匹配）
 
 
 def estimate_tokens(text):

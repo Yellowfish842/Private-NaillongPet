@@ -11,3 +11,8 @@ python-pptx>=1.0
 
 # AI chat streaming (dialogue/chat_window.py)
 requests>=2.31
+
+# macOS native drag-and-drop bridge (dialogue/dnd_bridge.py)
+# <10: 10+ 在 Python 3.9 上没有预编译 wheel，源码编译会失败（2026-12-07 实测）。
+pyobjc-core>=9,<10 ; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=9,<10 ; sys_platform == "darwin"

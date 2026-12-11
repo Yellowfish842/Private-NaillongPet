@@ -48,6 +48,44 @@ def extract_image_urls(text, cap=None):
     return out
 
 
+def _full_for_preview(url):
+    """缩略图直链对应的原图直链（imgfetch.preview_map 查询）。
+
+    延迟导入：imgfetch 模块级引用本模块的 extract_image_urls，
+    顶层互相 import 会成环；查询失败一律当没有。
+    """
+    try:
+        from .ai_parts.imgfetch import full_for_preview
+        return full_for_preview(url)
+    except Exception:
+        return ""
+
+
+def _href_part(s):
+    """href 参数段：base64url（去 = padding）。字母表只有 [A-Za-z0-9_-]，
+    没有 % 和任何会被 QUrl 序列化改写的字符（百分号编码会被 QUrl 解码
+    %20/%E5… 反把 | 编码成 %7C，实测往返不稳）；两段用 ~ 拼接——~ 不在
+    base64 字母表里，切分无歧义。窗口侧 _image_chip_parts 还原。"""
+    import base64
+    return base64.urlsafe_b64encode(
+        str(s or "").encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def name_from_url(url, alt=""):
+    """图片展示名：URL 路径最后一段（unquote 后），没有就用 alt。"""
+    from urllib.parse import unquote, urlparse
+    alt = (alt or "").strip()
+    try:
+        path = urlparse(url or "").path
+    except Exception:
+        path = url or ""
+    base = unquote(path.rsplit("/", 1)[-1]).strip()
+    base = "".join(c for c in base if c not in '\\/:*?"<>|').strip()
+    if not base:
+        return alt or "图片"
+    return _fit_display_width(base, 28)
+
+
 class _ImgTokens:
     """图片 markdown ↔ 占位 token 的双向转换（保护 URL 过渲染管线）。
 
@@ -88,15 +126,33 @@ class _ImgTokens:
     def substitute(self, html, images=None):
         if not self.items:
             return html
+
         def _sub(m):
             alt, url = self.items[int(m.group(1))]
             local = (images or {}).get(url)
+            full = _full_for_preview(url)
+            # 图片不再整张内嵌（2026-12-11 用户要求）：渲染成
+            # 「🖼 文件名」图标 + 「⬇ 下载」按钮。悬停图标弹悬浮窗
+            # 预览完整图（window_mixin._on_link_hovered 的 img: 分支），
+            # 点图标打开/按需取原图（img: 分支），点 ⬇ 保存到
+            # ~/Downloads（dl: 分支）。href 参数段 = 编码本地路径|编码直链
+            # 参数段 = base64url(本地路径) ~ base64url(直链)
+            payload = "%s~%s" % (_href_part(local or ""), _href_part(url))
+            name = name_from_url(full or url, alt)
+            icon = ('<a href="img:%s">\N{FRAME WITH PICTURE} %s</a>'
+                    % (payload, _esc_html(name)))
+            save = ('<a href="dl:%s" style="color:#a16207; '
+                    'text-decoration:none;">&nbsp;⬇&nbsp;下载</a>'
+                    % payload)
             if local:
-                return '<img src="%s">' % _esc_html(str(local))
-            label = alt.strip() or "图片"
-            return ('<a href="%s" style="color:#a16207;">'
-                    '\N{FRAME WITH PICTURE} %s（查看原图）</a>'
-                    % (_esc_html(url), _esc_html(label)))
+                hint = ("悬停图标预览 · 点 ⬇ 保存原图" if full
+                        else "悬停图标预览 · 点 ⬇ 保存图片")
+                return ('%s%s<div style="font-size:10px; color:#a16207;">'
+                        '%s</div>' % (icon, save, hint))
+            # 还没缓存好（后台下载中/失败）：图标即下载入口，
+            # 下载完成后整泡重画自动换成可预览形态
+            return ('%s%s<div style="font-size:10px; color:#b09a70;">'
+                    '图片尚未缓存，点 ⬇ 下载</div>' % (icon, save))
         return _IMG_TOKEN_RE.sub(_sub, html)
 
 

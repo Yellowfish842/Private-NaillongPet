@@ -1,10 +1,14 @@
-"""认真模式与大脑设置 mixin：会话级认真开关、对话框入口、状态与 token 统计。"""
+"""大脑设置 mixin：大脑对话框入口、状态栏与 token 统计。
+
+（原 SeriousModeMixin——2026-12-10 认真模式退役，会话级认真开关随
+之删除；本 mixin 保留与认真模式无关的大脑/设置/状态职责并改名。）
+"""
 
 from .. import ai_config
 from ..login_dialog import BrainDialog
 
 
-class SeriousModeMixin(object):
+class BrainSettingsMixin(object):
     # ================= 工具 =================
     def refresh_config(self):
         """重读全局配置并按当前会话大脑合并（send 前调用，无副作用）。
@@ -13,57 +17,36 @@ class SeriousModeMixin(object):
         提供缺省值与连接层（Key/服务商/搜索引擎）。改全局不再清空对话。
         """
         self._cfg = self._effective_cfg()
-        if getattr(self, "_btn_serious", None) is not None:
-            self._sync_serious_btn()
-
-    # ================= 认真模式开关 =================
-    def _on_serious_clicked(self, checked):
-        """切换认真模式：会话内写会话 brain（每个奶龙独立），否则写全局。
-
-        会话级开关让左侧栏的「认真中」图标有 per-对话语义；旧会话
-        （brain 无此键）回落全局配置。
-        """
-        if self._session is not None:
-            brain = self._session_brain_of(self._session)
-            brain["serious_mode"] = bool(checked)
-            self._session["brain"] = dict(brain)
-            self._session_sync()
-            self._refresh_sidebar()      # 侧栏「认真中」图标实时增减
-        else:
-            cfg = ai_config.load_config()
-            cfg["serious_mode"] = bool(checked)
-            ai_config.save_config(cfg)
-        self.refresh_config()
-        # 状态反馈：开启=明确告知奶龙已经「卸下人设、化身强力助手」
-        # （状态栏 + 鼠标附近气泡双保险，确保用户看见）
-        self._flash_feedback(
-            "奶龙停止角色扮演，化身强力智能助手：先联网查证再回答"
-            if checked else "已切回闲聊模式，奶龙的人设回来啦")
-
-    def _sync_serious_btn(self):
-        """按当前配置同步认真模式按钮的选中态与外观。"""
-        on = bool(self._cfg.get("serious_mode"))
-        self._btn_serious.setChecked(on)     # clicked 信号不会因程序触发
-        self._btn_serious.setText("认真中" if on else "认真模式")
-        # 勾选状态本身已经足够表达开关，保持系统默认按钮外观。
-        self._btn_serious.setStyleSheet("")
+        # 账号库可能被大脑设置改过：模型/账号下拉同步刷新
+        self._refresh_model_switcher()
 
     def _open_brain_dialog(self, brain, persona_locked=False):
         """打开大脑对话框；brain 为 dict 时是会话模式，None 时全局模式。
 
         persona_locked：会话模式下人设是否只读（已创建的对话锁定，
         新建对话可填写）。
+        classic 主题用旧版奶龙黄对话框（login_dialog_legacy 逐字版）。
         """
+        try:
+            classic = self._is_classic()
+        except Exception:
+            classic = False
+        if classic:
+            from ..login_dialog_legacy import BrainDialog
         return BrainDialog(self, session_brain=brain,
                            persona_locked=persona_locked)
 
     def open_brain(self):
-        """打开「这个奶龙的大脑」（会话独立人设/参数；Key/服务商仍全局）。
+        """打开「这个奶龙的大脑」（会话独立人设/参数）。
 
         已创建的对话人设只读（创建时定好），其余参数可调。
-        未登录时对话框先显示登录页（Key 存全局，所有奶龙共用连接）。
+        2026-12-09 拆分：API 接入不再在本窗口管理——全局模式未登录时
+        直接转开统一「设置」窗口（open_settings），页面形式只有这一套。
         """
         if self._session is None:
+            if not ai_config.is_logged_in(self._effective_cfg()):
+                self.open_settings()
+                return
             dlg = self._open_brain_dialog(None)
             dlg.exec_()
             if dlg.config_changed:
@@ -81,8 +64,20 @@ class SeriousModeMixin(object):
             self._session_sync()
             self._cfg = self._effective_cfg()
             self._refresh_sidebar()
+            self._refresh_model_switcher()
         elif dlg.config_changed:
-            self.refresh_config()            # 只动了全局（如登录 Key）
+            self.refresh_config()            # 只动了全局（如引导页里登录）
+
+    def open_settings(self):
+        """打开独立「设置」窗口：API 接入（账号库/当前连接/搜索引擎…）。
+
+        连接层设置所有奶龙共用；保存后刷新配置与模型下拉。
+        """
+        from ..settings_dialog import SettingsDialog
+        dlg = SettingsDialog(self)
+        dlg.exec_()
+        if dlg.config_changed:
+            self.refresh_config()
 
     def _set_status(self, text):
         self._lbl_status.setText(text)

@@ -226,6 +226,11 @@ def load_avatar(size=28):
     return out
 
 
+def rounded_pixmap(size=26):
+    """圆角头像 QPixmap（侧栏 QLabel 直接 setPixmap 用）。"""
+    return QPixmap.fromImage(load_avatar(size))
+
+
 def user_rounded_pixmap(size=26):
     """用户头像 QPixmap（侧栏用户卡直接 setPixmap 用）。"""
     return QPixmap.fromImage(load_user_avatar(size))

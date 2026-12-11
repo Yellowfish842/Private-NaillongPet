@@ -69,7 +69,7 @@ def _draw(p, name, color):
         _dot(p, c, c, 1.7, color)
 
     elif name == "target":
-        # 认真模式：靶心（双环 + 圆心）
+        # 靶心（双环 + 圆心）
         p.setPen(_pen(color, 2.0))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(4.0, 4.0, 16.0, 16.0))

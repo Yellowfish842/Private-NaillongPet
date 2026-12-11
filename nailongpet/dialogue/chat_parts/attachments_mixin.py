@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (QFileDialog, QWidget, QGraphicsBlurEffect,
 
 from ..file_extract import describe_file
 from .common import (MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS,
-                     _input_capsule_label)
+                     MEDIA_EXTS, _input_capsule_label)
 
 
 class _DragOverlay(QWidget):
@@ -80,7 +80,7 @@ class _DragOverlay(QWidget):
             p.setPen(QColor("#b09a70"))
             p.drawText(QRectF(0, cy + r + 36, w, 18),
                        Qt.AlignHCenter | Qt.AlignTop,
-                       "图片、文档、代码等文件都能识别")
+                       "图片、视频、文档、代码、文件夹都能识别")
         finally:
             p.end()
 
@@ -94,20 +94,25 @@ class AttachmentsMixin(object):
         room = MAX_ATTACHMENTS - self._attachment_count()
         paths, _f = QFileDialog.getOpenFileNames(
             self, "选择图片或文件（可多选）", "",
-            "常用文件 (*.png *.jpg *.jpeg *.webp *.gif *.bmp "
+            "常用文件 (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.heic *.heif "
             "*.md *.markdown *.txt *.log *.csv *.json *.xml *.yml *.yaml "
             "*.py *.js *.ts *.jsx *.tsx *.java *.c *.h *.cpp *.hpp *.cs "
             "*.go *.rs *.rb *.php *.sh *.sql *.html *.css *.ipynb "
-            "*.docx *.pptx *.xlsx *.pdf *.rtf *.doc *.odt);;"
+            "*.docx *.pptx *.xlsx *.pdf *.rtf *.doc *.odt *.pages *.ppt *.xls);;"
+            "视频/音频 (*.mp4 *.mov *.avi *.mkv *.webm *.flv *.wmv *.m4v "
+            "*.mpg *.mpeg *.3gp *.mp3 *.wav *.m4a *.aac *.flac *.ogg "
+            "*.opus *.wma *.amr *.aiff);;"
             "所有文件 (*)")
         self._add_attachments(paths[:room])
 
     def _attachment_count(self):
-        return len(self._pending_images) + len(self._pending_files)
+        return (len(self._pending_images) + len(self._pending_files)
+                + len(self._pending_dirs) + len(self._pending_media))
 
     def _add_attachments(self, paths):
-        """把拖入/选择的文件分流：图片进 _pending_images，文档进
-        _pending_files；新增的以胶囊图片字符嵌入输入框光标处。"""
+        """把拖入/选择的文件分流：图片进 _pending_images、文档进
+        _pending_files、文件夹进 _pending_dirs（发送时转目录树清单）；
+        新增的以胶囊图片字符嵌入输入框光标处。"""
         added_paths = []
         unsupported = []
         for p in paths:
@@ -117,11 +122,15 @@ class AttachmentsMixin(object):
                 self._set_status("一次最多带 %d 个附件哦" % MAX_ATTACHMENTS)
                 break
             path = Path(p)
-            if not path.is_file():
-                continue
             suffix = path.suffix.lower()
-            if suffix in IMAGE_EXTS:
+            if path.is_dir():
+                pending, dup = self._pending_dirs, (p in self._pending_dirs)
+            elif not path.is_file():
+                continue
+            elif suffix in IMAGE_EXTS:
                 pending, dup = self._pending_images, (p in self._pending_images)
+            elif suffix in MEDIA_EXTS:
+                pending, dup = self._pending_media, (p in self._pending_media)
             elif suffix in _SUPPORTED_EXTS:
                 pending, dup = self._pending_files, (p in self._pending_files)
             else:
@@ -139,14 +148,14 @@ class AttachmentsMixin(object):
             else:
                 self._set_status("")
         elif unsupported:
-            self._set_status("暂不支持「%s」这类文件（图片/md/docx/pptx/xlsx/pdf/代码等可以）"
+            self._set_status("暂不支持「%s」（图片/md/docx/pptx/xlsx/pdf/代码/文件夹等可以）"
                              % "、".join(unsupported[:3]))
 
     def _file_meta(self, path):
         return describe_file(path)
 
     # ================= 输入框内嵌附件胶囊 =================
-    def _capsule_pixmap(self, path, is_image):
+    def _capsule_pixmap(self, path, is_image, is_media=False):
         """渲染输入框内嵌的附件胶囊位图（QPainter 画，视觉与气泡 chip
         同风格：浅灰圆角底 + 图标 + 文件名[类型]）。按 2x 渲染保证
         高分屏清晰，QTextImageFormat 里写逻辑尺寸。"""
@@ -175,15 +184,27 @@ class AttachmentsMixin(object):
             p.setPen(QPen(QColor("#e8dcb8"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect, 8, 8)
-            # 图标：图片用真实缩略图，文档用 emoji
+            # 图标：图片用真实缩略图，文档用 emoji（heic 等 Qt 不认的
+            # 格式先读转码产物，转不了退回 emoji 图标）
             if is_image:
                 thumb = QPixmap(str(path))
+                if thumb.isNull():
+                    from ..image_convert import convert_image
+                    converted = convert_image(path)
+                    if converted:
+                        thumb = QPixmap(converted)
                 if not thumb.isNull():
                     thumb = thumb.scaled(icon_w, icon_w, Qt.KeepAspectRatio,
                                          Qt.SmoothTransformation)
                     p.drawPixmap(8, (h - thumb.height()) // 2, thumb)
                 else:
                     self._draw_capsule_icon(p, font, 8, icon_w, h, "🖼")
+            elif is_media:
+                self._draw_capsule_icon(
+                    p, font, 8, icon_w, h,
+                    "🎬" if Path(path).suffix.lower() not in (
+                        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
+                        ".opus", ".wma", ".amr", ".aiff") else "🎵")
             else:
                 self._draw_capsule_icon(
                     p, font, 8, icon_w, h, _input_capsule_label(path, False)[0])
@@ -214,11 +235,14 @@ class AttachmentsMixin(object):
         """
         cursor = self._input.textCursor()
         for p in paths:
-            is_image = Path(p).suffix.lower() in IMAGE_EXTS
+            is_image = (Path(p).is_file()
+                        and Path(p).suffix.lower() in IMAGE_EXTS)
+            is_media = (Path(p).is_file()
+                        and Path(p).suffix.lower() in MEDIA_EXTS)
             cid = "c%d" % self._chip_seq
             self._chip_seq += 1
             self._file_chips[cid] = str(p)
-            pm = self._capsule_pixmap(p, is_image)
+            pm = self._capsule_pixmap(p, is_image, is_media=is_media)
             name = "chip:%s" % cid
             self._input.document().addResource(
                 QTextDocument.ImageResource, QUrl(name), pm)
@@ -269,10 +293,16 @@ class AttachmentsMixin(object):
                 self._pending_images.remove(path)
             if path in self._pending_files:
                 self._pending_files.remove(path)
+            if path in self._pending_dirs:
+                self._pending_dirs.remove(path)
+            if path in self._pending_media:
+                self._pending_media.remove(path)
 
     def _clear_pending_attachments(self):
         self._pending_images = []
         self._pending_files = []
+        self._pending_dirs = []
+        self._pending_media = []
         self._file_chips = {}
 
     def _thumb_data_url(self, path, side=320):
@@ -288,6 +318,11 @@ class AttachmentsMixin(object):
             return cached
         url = ""
         pm = QPixmap(path)
+        if pm.isNull():
+            from ..image_convert import convert_image
+            converted = convert_image(path)
+            if converted:
+                pm = QPixmap(converted)
         if not pm.isNull():
             scaled = pm.scaled(side, side, Qt.KeepAspectRatio,
                                Qt.SmoothTransformation)

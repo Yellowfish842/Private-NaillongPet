@@ -1,12 +1,20 @@
-"""气泡渲染 mixin：普通文本气泡、Markdown/公式渲染、流式重画、历史重建。"""
+"""气泡渲染 mixin：Markdown/公式渲染、流式重画、历史重建。
 
+双主题（2026-12-07 用户要求保留两版）：渲染逻辑单一管线，仅「视觉皮肤」
+按 chat_theme 分支——minimal（默认）=普通文本排版；classic=旧版奶龙黄
+（头像发送者行、白卡/奶油黄卡气泡、hero 问候卡、橙色状态、灰棕思考、
+附件小胶囊）。分支只碰 HTML 字符串，流式/撤销/索引逻辑完全共用。
+"""
+
+import re
 import uuid
 from pathlib import Path
 
-from PyQt5.QtCore import QUrl
-from PyQt5.QtGui import QTextCursor, QImage, QTextDocument
+from PyQt5.QtCore import QUrl, QSize
+from PyQt5.QtGui import QTextCursor, QImage, QImageReader, QTextDocument
 
 from .. import math_render
+from .. import ui_kit_classic as _uic
 from ..ai_parts.imgfetch import cached_image_path
 from ..markdown_render import (_esc_html, _md_html, _fit_display_width,
                                extract_image_urls)
@@ -17,6 +25,14 @@ from .common import (HISTORY_LIMIT, THINKING_TEXT, _flatten_for_model,
 TURN_SEPARATOR_HTML = (
     '<hr size="1" color="#d0d0d0" noshade>'
 )
+
+
+def _classic(win):
+    """当前是否经典奶龙黄主题（混入类可独立实例化，缺省回 minimal）。"""
+    try:
+        return bool(win._is_classic())
+    except Exception:
+        return False
 
 
 class BubbleRenderMixin(object):
@@ -55,12 +71,17 @@ class BubbleRenderMixin(object):
             src, rest = m.group(1), m.group(2)
             if src.startswith(skip_prefix) or "width=" in rest:
                 return m.group(0)
-            img = QImage(src)
-            if img.isNull():
+            # 只读文件头拿尺寸（QImageReader.size 不解码像素）：
+            # 之前整张 QImage(src) 全量解码一次只为拿宽高，和
+            # _ensure_image_resources 的解码重复，带图会话切换翻倍耗时。
+            # autoTransform 让 size() 返回 EXIF 转正后的显示尺寸
+            # （与旧 QImage(src) 行为一致，Qt≥5.5）
+            _reader = QImageReader(src)
+            _reader.setAutoTransform(True)
+            size = _reader.size()
+            if not size.isValid() or size.width() <= 0 or size.height() <= 0:
                 return m.group(0)
-            w, h = img.width(), img.height()
-            if w <= 0 or h <= 0:
-                return m.group(0)
+            w, h = size.width(), size.height()
             if w > max_w:
                 h = max(1, round(h * max_w / w))
                 w = max_w
@@ -94,26 +115,86 @@ class BubbleRenderMixin(object):
             href = "attach:%d" % self._attach_hrefs_seq
             self._attach_hrefs[href] = path
             self._attach_hrefs_seq += 1
+        if _classic(self):
+            # 旧版小胶囊：图标（图片=缩略图，文件=emoji）+ 焦糖字浅黄底
+            if is_image and path:
+                icon = ('<img src="%s" width="16" height="16">'
+                        % Path(path).as_posix())
+            else:
+                icon = meta.get("icon") or ("🖼" if is_image else "📄")
+            return ('<a href="%s" style="color:%s; '
+                    'background-color:%s;">&nbsp;%s&nbsp;<b>%s</b>&nbsp;</a>'
+                    % (href, _uic.CHIP_LINK, _uic.CHIP_BG, icon,
+                       _esc_html(shown)))
         return '<a href="%s">%s</a>' % (href, _esc_html(shown))
 
     def _greeting_hero_html(self, text):
-        """空会话问候：普通文本欢迎语。"""
+        """空会话问候：classic=旧版 hero 卡（金顶条+橙眉标+焦糖大标题）；
+        minimal=普通文本欢迎语。"""
         title = _esc_html(text or "嗨！有什么想聊的尽管说～")
+        if _classic(self):
+            return (
+                '<table width="100%%" cellspacing="0" cellpadding="0" '
+                'border="1" bordercolor="%s" bgcolor="%s">'
+                '<tr><td bgcolor="%s">'
+                '<div style="font-size:4px;">&nbsp;</div></td></tr>'
+                '<tr><td style="padding:16px;">'
+                '<div style="color:%s; font-size:10px; font-weight:600;">'
+                'WITH NAILONG · EVERY DAY</div>'
+                '<div style="font-size:20px; font-weight:700; color:%s;'
+                ' margin:6px 0 4px 0;">%s</div>'
+                '<div style="font-size:12px; color:%s;">'
+                '随手聊天 · 发图片 · 丢文档进来问</div>'
+                '</td></tr></table>'
+                % (_uic.BUBBLE_AI_EDGE, _uic.BUBBLE_AI_BG, _uic.GOLD,
+                   _uic.ACCENT, _uic.CHIP_LINK, title, _uic.HINT))
         return '<div><b>奶龙</b><br>%s</div>' % title
+
+    @staticmethod
+    def _compact_step_line(line):
+        """步骤行精简（DeepSeek 式）：去掉长注释，只留 emoji 短动词 +
+        实际动作。"🔍 联网搜索 — 检索网页资料… — 正在搜索: xxx" →
+        "🔍 联网搜索 · 搜索: xxx"；历史里已落盘的长行同样适用。"""
+        s = str(line or "")
+        parts = [p.strip() for p in s.split(" — ")]
+        if len(parts) >= 3:
+            tail = parts[-1]
+            for pre in ("继续", "正在"):
+                if tail.startswith(pre):
+                    tail = tail[len(pre):]
+                    break
+            return "%s · %s" % (parts[0], tail)
+        return parts[0] if parts and parts[0] else s
 
     def _bubble_html(self, role, text, pending=False, error=False,
                      terminated=False, image_paths=None, files=None,
-                     message_id=None, tokens=None, sources=None, steps=None,
+                     message_id=None, tokens=None, steps=None,
                      reasoning=None, elapsed=None, greeting=False,
-                     body_html=None, thinking_expanded=False,
+                     body_html=None,                      thinking_expanded=False,
+                     thinking_elapsed=None, live_elapsed=None,
+                     model=None,
                      show_turn_separator=False):
         # thinking_expanded：思考过程区块展开态。完成态调用方按视图状
         # 态传入（默认收起）；流式三处调用显式传 True（生成中展开）。
+        classic = _classic(self)
         # 问候卡（空会话欢迎语）走 hero 渲染，不进普通气泡管线
         if greeting and role == "assistant" and not error and not pending:
             return self._greeting_hero_html(text)
-        # 发送者只用普通文字标签，不使用头像和彩色气泡。
-        who = "<b>%s</b>" % ("奶龙" if role == "assistant" else "我")
+        if classic:
+            # 旧版发送者行：奶龙=圆角头像图；「我」=用户头像照片
+            if role == "assistant":
+                who = ('<img src="nailong-avatar" width="28" height="28">'
+                       ' <span style="vertical-align:middle;">奶龙</span>')
+            else:
+                who = ('<img src="user-avatar" width="28" height="28">'
+                       ' <span style="vertical-align:middle;">我</span>')
+            # 气泡文字色（旧版：错误红、我=深咖金、其余深咖）
+            inner_color = ("#c0392b" if (error and role == "assistant")
+                           else "#6b4a00" if role == "user" else "#4a3b22")
+        else:
+            # 发送者只用普通文字标签，不使用头像和彩色气泡。
+            who = "<b>%s</b>" % ("奶龙" if role == "assistant" else "我")
+            inner_color = ""
         # 流式期间同样走渲染（用户要求「先渲染再流式输出」）：每个
         # 批次到达后整泡重画 Markdown/公式渲染结果，而非先吐纯文本
         # 最后一次性渲染。复制代码登记与「复制代码」链接留到完成后。
@@ -147,17 +228,110 @@ class BubbleRenderMixin(object):
             # 错误提示：纯文本 + 换行
             shown = _esc_html(text or "").replace("\n", "<br>")
         if pending:
-            shown += "▍"
+            shown += ('<span style="color:#e8a020;">▍</span>' if classic
+                      else "▍")
+        # 思考过程区块（流式与完成后同款，DeepSeek Harness 式极简）：
+        # 标题行只有「▸/▾ 💭 深度思考中」（生成中）或「▸/▾ 💭 已思考
+        # X.X 秒」（完成），think: 锚点点击整块展开/收起，不再显示步数
+        # 和「点击展开/收起」提示。展开后是思考流原文（灰字 + 左竖线，
+        # 生成中只显示尾部几行滚动预览、自动跟随最新；完成后全文），
+        # agent 动作行精简成「emoji 短动词 · 实际动作」一行跟在后面，
+        # 生成中只展示当前这一步。流式中默认展开、完成默认收起。
+        # （2026-12-08 用户要求学习 DeepSeek harness 的展现方式）
+        steps = list(steps or [])
+        has_reasoning = bool(reasoning) and role == "assistant"
+        thinking_html = ""
+        think_frozen_pending = False   # 生成中但思考已定格（正文流式中）
+        try:
+            tsecs = max(0.0, float(thinking_elapsed))
+        except (TypeError, ValueError):
+            tsecs = None
+        try:
+            lsecs = max(0.0, float(live_elapsed))
+        except (TypeError, ValueError):
+            lsecs = None
+        if (steps or has_reasoning) and role == "assistant" \
+                and not error and not terminated:
+            anchor = ("think:stream" if pending
+                      else "think:%s" % (message_id or "-"))
+            arrow = "▾" if thinking_expanded else "▸"
+            if pending:
+                # 生成中标题：思考期间实时跟随生成时钟显示「深度思考中 ·
+                # X.X 秒」；正文一开始（思考耗时定格）标题收口为「已思考
+                # X.X 秒」，实时用时改由「生成中 · X.X 秒」状态行接手
+                if tsecs is not None:
+                    head = ("%s 💭 已思考 %.1f 秒" % (arrow, tsecs)) \
+                        if tsecs else "%s 💭 已思考" % arrow
+                    think_frozen_pending = True
+                elif lsecs is not None:
+                    head = "%s 💭 深度思考中 · %.1f 秒" % (arrow, lsecs)
+                else:
+                    head = "%s 💭 深度思考中" % arrow
+            else:
+                head = ("%s 💭 已思考 %.1f 秒" % (arrow, tsecs)) \
+                    if tsecs else "%s 💭 已思考" % arrow
+            if classic:
+                out = ['<div style="color:%s; font-size:11px;">'
+                       '<a href="%s" style="color:#8a7a55; '
+                       'text-decoration:none;">%s</a></div>'
+                       % (_uic.MUTED_CLASSIC, anchor, head)]
+            else:
+                out = ['<div><a href="%s">%s</a></div>' % (anchor, head)]
+            if thinking_expanded:
+                if has_reasoning:
+                    if pending:
+                        # 生成中：只留尾部一小段滚动预览（DeepSeek 式
+                        # 自动跟随最新，长思考不再顶屏）
+                        r = reasoning if len(reasoning) <= 160 \
+                            else "…" + reasoning[-160:]
+                    else:
+                        r = reasoning if len(reasoning) <= 2000 \
+                            else reasoning[:2000] + "……"
+                    r_html = _esc_html(r).replace("\n", "<br>")
+                    if classic:
+                        out.append('<div style="color:%s; font-size:11px;'
+                                   ' border-left:2px solid #e0d5b8;'
+                                   ' padding-left:8px; margin:2px 0;">%s'
+                                   '</div>'
+                                   % (_uic.MUTED_CLASSIC, r_html))
+                    else:
+                        out.append('<div style="border-left:2px solid '
+                                   '#c9c2b4; padding-left:8px;">%s</div>'
+                                   % r_html)
+                # 动作行：生成中只展示「当前这步」（状态条式），完成后列全
+                for s in ([steps[-1]] if pending and steps else steps):
+                    line = _esc_html(self._compact_step_line(s))
+                    out.append('<div style="color:%s; font-size:11px;">%s'
+                               '</div>' % (_uic.MUTED_CLASSIC, line)
+                               if classic else
+                               "<div>%s</div>" % line)
+            thinking_html = "".join(out)
         # 气泡顶部状态区（生成中/已终止/已完成），思考过程区块随后追加
         pre = []
         if pending and role == "assistant":
-            # 生成状态行：回答生成期间固定显示在回答上部（用户要求）
-            pre.append("<div><b>生成中…</b></div>")
+            gen = (("生成中 · %.1f 秒" % lsecs) if lsecs is not None
+                   else "生成中…")
+            if thinking_html and not think_frozen_pending:
+                # 思考进行中标题自带实时用时，不再重复状态行
+                pre.append(thinking_html)
+            else:
+                if thinking_html:
+                    # 思考定格后标题不再变化，先放标题再由状态行接着
+                    # 实时报时（正文生成期间）
+                    pre.append(thinking_html)
+                # 生成状态行：回答生成期间固定显示在回答上部，用时随
+                # 250ms 生成时钟实时刷新（见 _on_stream_clock）
+                pre.append(('<div style="color:%s; font-size:11px;'
+                            ' font-weight:600;">%s</div>'
+                            % (_uic.ACCENT, gen)) if classic
+                           else ("<div><b>%s</b></div>" % gen))
         elif (role == "assistant" and not error and not pending
                 and terminated):
             # 用户点「■ 停止」中止：顶部标「已终止」（替代完成态），
             # 动作行以「继续」替代「复制」（2026-11-30 用户要求）
-            pre.append("<div><b>已终止</b></div>")
+            pre.append('<div style="color:#b09a70; font-size:11px;'
+                       ' font-weight:600;">⏹ 已终止</div>'
+                       if classic else "<div><b>已终止</b></div>")
         elif (role == "assistant" and not error and not pending
                 and elapsed):
             # 完成状态行：已完成 + 用时（随历史沉淀，重开仍可见）
@@ -165,36 +339,14 @@ class BubbleRenderMixin(object):
                 secs = max(0.0, float(elapsed))
             except (TypeError, ValueError):
                 secs = 0.0
-            pre.append("<div>已完成 · 用时 %.1f 秒</div>" % secs)
-        # 思考过程区块（流式与完成后同款）：标题行「▸/▾ 思考过程（共 N 步）」
-        # 是 think: 锚点，点一下整块展开/收起；展开后逐行展示 agent 每一步
-        # 做了什么（🔍搜索/📖读网页/💭思考…）+ 思考流全文。流式中默认展开
-        # （过程透明，随增量实时刷新），完成后默认收起成一行（回答不再被
-        # 大段灰字顶着，点开随时回看，2026-12-01 用户要求）。
-        steps = list(steps or [])
-        has_reasoning = bool(reasoning) and role == "assistant"
-        if (steps or has_reasoning) and role == "assistant" \
-                and not error and not terminated:
-            anchor = ("think:stream" if pending
-                      else "think:%s" % (message_id or "-"))
-            n = len(steps) + (1 if has_reasoning else 0)
-            arrow = "▾" if thinking_expanded else "▸"
-            out = ['<div><a href="%s">%s 思考过程（共 %d 步·%s）</a></div>'
-                   % (anchor, arrow, n,
-                      "点击收起" if thinking_expanded else "点击展开")]
-            if thinking_expanded:
-                for s in steps:
-                    out.append("<div>%s</div>" % _esc_html(s))
-                if has_reasoning:
-                    r = (reasoning if len(reasoning) <= 600
-                         else reasoning[:600] + "……")
-                    out.append('<div>思考过程：%s</div>'
-                               % _esc_html(r).replace("\n", "<br>"))
-            block = "".join(out)
+            pre.append('<div style="color:#b09a70; font-size:11px;">'
+                       '✓ 已完成 · 用时 %.1f 秒</div>' % secs if classic
+                       else "<div>已完成 · 用时 %.1f 秒</div>" % secs)
+        if thinking_html:
             if pending:
-                pre.append(block)
+                pass   # 已随状态区插入 pre
             else:
-                shown = block + shown
+                shown = thinking_html + shown
         if pre:
             shown = "".join(pre) + shown
         # 附件 chip：文件/图片以「图标+文件名」小胶囊内嵌文字流。
@@ -208,10 +360,29 @@ class BubbleRenderMixin(object):
                 f.get("path") or "", is_image=False, meta=f,
                 openable=(role == "assistant")))
         chip_html = (" ".join(chips) + "&nbsp;") if chips else ""
-        # 消息正文保持普通文档排版，不套卡片、底色或右对齐表格。
-        body = "<div>%s%s</div>" % (chip_html, shown)
+        if classic:
+            # 旧版气泡卡片：奶龙=白卡靠左；我=奶油黄卡靠右；流式/错误=色块
+            body = _uic.classic_bubble_body(role, "%s%s" % (chip_html,
+                                                            shown),
+                                            error=error, pending=pending,
+                                            color=inner_color)
+        else:
+            # 消息正文保持普通文档排版，不套卡片、底色或右对齐表格。
+            body = "<div>%s%s</div>" % (chip_html, shown)
         if not body.strip():
-            body = "<div>（图片）</div>"
+            body = ('<span style="background-color:%s; color:%s;">'
+                    '（图片）</span>' % (_uic.SOFT_BG, inner_color)
+                    if classic else "<div>（图片）</div>")
+        # 回答末尾标注生成该回答所用模型（「🤖 本回答由 xxx 模型生成」）：
+        # 让用户清楚每条回复背后的模型，多模型/多账号切换时尤其有用。
+        # 仅助手正常完成的回复展示（流式/错误/终止/用户消息不展示）。
+        if (role == "assistant" and not pending and not error
+                and not terminated and model):
+            mdisp = _esc_html(str(model))
+            body += ('<div style="font-size:10px; color:#b3a066;'
+                     ' margin-top:2px;">🤖 本回答由 %s 模型生成</div>'
+                     % mdisp if classic
+                     else "<div>🤖 本回答由 %s 模型生成</div>" % mdisp)
         # 本次回复的 token 消耗（气泡下方小字）
         if role == "assistant" and not pending and not error and tokens:
             try:
@@ -225,42 +396,62 @@ class BubbleRenderMixin(object):
                     tip = ("本次消耗 %d 令牌（提问 %d + 回复 %d）"
                            % (total, int(tokens.get("prompt") or 0),
                               int(tokens.get("completion") or 0)))
-                body += "<div>%s</div>" % tip
-        # 认真模式来源引用区：[n] 编号链接，点击用系统浏览器打开。
-        # 编号用来源自带的 n（模型回答里 [n] 对应的全局序号），保持
-        # 正文引用与链接区一一对应；旧数据/无 n 时按展示顺序编号。
-        if (sources and role == "assistant" and not pending
-                and not error):
-            cite = []
-            for i, s in enumerate(sources[:8]):
-                if not isinstance(s, dict) or not (s.get("url") or ""):
-                    continue
-                title = str(s.get("title") or s.get("url") or "来源")
-                t = title if len(title) <= 34 else title[:33] + "…"
-                try:
-                    num = int(s.get("n") or (i + 1))
-                except (TypeError, ValueError):
-                    num = i + 1
-                cite.append('<a href="%s">[%d] %s</a>'
-                            % (_esc_html(str(s.get("url"))), num,
-                               _esc_html(t)))
-            if cite:
-                body += "<div>来源：%s</div>" % " ".join(cite)
+                body += ('<div style="font-size:10px; color:#b3a066;'
+                         ' margin-top:2px;">%s</div>' % tip if classic
+                         else "<div>%s</div>" % tip)
         # 动作行：独立小按钮（复制 / 删除 / 失败重试）。
         # 删除=连着上面的提问一起删（一对）；多选模式已按需求移除。
         if message_id:
             links = []
+            # 旧版小按钮内联样式（classic）；minimal 用裸链接
+            btn = ('color:#8a5a12; background:#fdf6e3;'
+                   ' border:1px solid #ecd9a0; font-size:11px;'
+                   ' text-decoration:none;')
+            btn_retry = ('color:#c0392b; background:#fdf0ee;'
+                         ' border:1px solid #ecc8c2; font-size:11px;'
+                         ' text-decoration:none;')
+            btn_del = ('color:#a2402c; background:#faf1ee;'
+                       ' border:1px solid #e8cfc6; font-size:11px;'
+                       ' text-decoration:none;')
             if role == "assistant" and not error and not pending:
                 if terminated:
                     # 已终止：不显示「复制」，改为「继续」——点了从
                     # 半截回答处接着生成（见 _continue_terminated）
-                    links.append('<a href="cont:%s">继续</a>' % message_id)
+                    links.append('<a href="cont:%s" style="%s">▶ 继续</a>'
+                                 % (message_id, btn) if classic
+                                 else '<a href="cont:%s">继续</a>'
+                                 % message_id)
                 else:
-                    links.append('<a href="copymsg:%s">复制</a>' % message_id)
+                    links.append('<a href="copymsg:%s" style="%s">'
+                                 '⧉ 复制</a>' % (message_id, btn)
+                                 if classic
+                                 else '<a href="copymsg:%s">复制</a>'
+                                 % message_id)
             if role == "assistant" and error:
-                links.append('<a href="retry:%s">重试</a>' % message_id)
-            links.append('<a href="delmsg:%s">删除</a>' % message_id)
-            body += "<div>%s</div>" % " | ".join(links)
+                links.append('<a href="retry:%s" style="%s">↻ 重试</a>'
+                             % (message_id, btn_retry) if classic
+                             else '<a href="retry:%s">重试</a>'
+                             % message_id)
+            links.append('<a href="delmsg:%s" style="%s">删除</a>'
+                         % (message_id, btn_del) if classic
+                         else '<a href="delmsg:%s">删除</a>' % message_id)
+            body += ('<div style="margin-top:3px;">%s</div>'
+                     % "&nbsp;&nbsp;".join(links) if classic
+                     else "<div>%s</div>" % " | ".join(links))
+        if classic:
+            # 旧版发送者行：奶龙靠左（名字=点缀橙）；我靠右（名字=浅棕）。
+            # append() 会丢弃 div 的 align/text-align（实验实证），所以右
+            # 对齐用无边框小表格实现。
+            name_color = "#e8862e" if role == "assistant" else "#b08d4f"
+            if role == "assistant":
+                head = ('<div><span style="font-size:11px; color:%s;">'
+                        '%s</span></div>') % (name_color, who)
+            else:
+                head = ('<table align="right" border="0" cellspacing="0" '
+                        'cellpadding="0"><tr><td>'
+                        '<span style="font-size:11px; color:%s;">'
+                        '%s</span></td></tr></table>') % (name_color, who)
+            return '<div style="margin:6px 0;">%s%s</div>' % (head, body)
         prefix = TURN_SEPARATOR_HTML if show_turn_separator else ""
         return "%s<div>%s</div>%s" % (prefix, who, body)
 
@@ -300,12 +491,20 @@ class BubbleRenderMixin(object):
             greeting=ghost,
             thinking_expanded=bool(getattr(self, "_stream_thinking_expanded",
                                           True)) if pending else False,
+            live_elapsed=(self._stream_live_elapsed() if pending else None),
+            thinking_elapsed=(getattr(self, "_stream_thinking_secs", None)
+                              if pending else None),
             show_turn_separator=show_turn_separator))
         if pending:
             self._stream_bubble_start = start
             self._stream_end = end
             self._stream_start = end - len(
                 (text + "▍").encode("utf-16-le")) // 2
+            # 生成时钟开表：状态区「X.X 秒」实时走字（收尾见
+            # _reset_stream_pending）
+            clock = getattr(self, "_stream_clock", None)
+            if clock is not None:
+                clock.start(250)
         self._scroll_bottom()
 
     def _append_html_region(self, html):
@@ -335,13 +534,39 @@ class BubbleRenderMixin(object):
         return start, cursor.position()
 
     def _ensure_image_resources(self, paths):
-        """把本地图片注册进 QTextDocument 供 <img> 显示。"""
+        """把本地图片注册进 QTextDocument 供 <img> 显示。
+
+        解码钳到显示尺寸（气泡宽 ×2 高清屏余量）：`<img>` 排版宽度
+        已被 `_fit_local_imgs` 钳进气泡宽，注册原图只是白白多解码——
+        手机原图几千万像素，单张解码上百 ms，而文档每次 `clear()` 后
+        资源缓存清零，切换/删除会话都要全部重解码（真机卡顿主因之一）。
+        """
         doc = self._view.document()
+        cap = max(1024, self._math_max_width() * 2)
         for p in (paths or []):
-            if doc.resource(QTextDocument.ImageResource,
-                            QUrl(Path(p).as_posix())).isNull():
-                doc.addResource(QTextDocument.ImageResource,
-                                QUrl(Path(p).as_posix()), QImage(p))
+            url = QUrl(Path(p).as_posix())
+            if not doc.resource(QTextDocument.ImageResource, url).isNull():
+                continue
+            img = None
+            try:
+                reader = QImageReader(str(p))
+                # 还原 EXIF 方向——QImage(path) 构造函数默认会做，
+                # 换 QImageReader 后必须显式打开，否则 iPhone 照片会歪
+                reader.setAutoTransform(True)
+                size = reader.size()
+                if size.isValid():
+                    longest = max(size.width(), size.height())
+                    if longest > cap:
+                        s = cap / float(longest)
+                        reader.setScaledSize(
+                            QSize(max(1, int(size.width() * s)),
+                                  max(1, int(size.height() * s))))
+                img = reader.read()
+            except Exception:
+                img = None
+            if img is None or img.isNull():
+                img = QImage(str(p))
+            doc.addResource(QTextDocument.ImageResource, url, img)
 
     # ---------------- 公式渲染（MathJax SVG -> 高清图片内嵌） ----------------
     def _math_max_width(self):
@@ -623,6 +848,29 @@ class BubbleRenderMixin(object):
         self._user_scrolling = True
         self._scroll_pause_timer.start()
 
+    # ---------------- 生成时钟（状态区「X.X 秒」实时刷新） ----------------
+    def _stream_live_elapsed(self):
+        """本轮生成已进行秒数（未开始流式返回 None）。"""
+        started = getattr(self, "_stream_started_at", None)
+        if not started:
+            return None
+        import time as _time
+        return max(0.0, _time.time() - started)
+
+    def _on_stream_clock(self):
+        """生成时钟（250ms）：没有增量到达时（思考停顿、工具跑长任务）
+        也让「💭 深度思考中 · X.X 秒 / 生成中 · X.X 秒」实时走字。
+        增量驱动的重画本身已带最新时刻，无需额外处理；用户滚轮暂停
+        期间不重画（停滚后定时器自然恢复）；流式结束就地停表。"""
+        if self._stream_start is None:
+            clock = getattr(self, "_stream_clock", None)
+            if clock is not None and clock.isActive():
+                clock.stop()
+            return
+        if getattr(self, "_user_scrolling", False):
+            return
+        self._rewrite_pending_bubble()
+
     def _rewrite_pending_bubble(self, force=False):
         """整泡重画待回复气泡（渲染式流式的唯一上屏路径）。
 
@@ -655,6 +903,10 @@ class BubbleRenderMixin(object):
         at_bottom = old_value >= sb.maximum() - 12
         reasoning = self._stream_reasoning \
             if self._stream_reasoning_shown else None
+        # 实时用时（时钟/增量都重新取一次当前时刻）与已定格的思考耗时
+        live = max(0.0, _time.time() - self._stream_started_at) \
+            if self._stream_started_at else None
+        frozen = getattr(self, "_stream_thinking_secs", None)
         text = self._full_reply
         placeholder = not (reasoning or text)
         body_html = None
@@ -676,7 +928,8 @@ class BubbleRenderMixin(object):
             start, end = self._append_html_region(self._bubble_html(
                 "assistant", text, pending=True, steps=self._stream_steps,
                 reasoning=reasoning, body_html=body_html,
-                thinking_expanded=self._stream_thinking_expanded))
+                thinking_expanded=self._stream_thinking_expanded,
+                thinking_elapsed=frozen, live_elapsed=live))
             edit.endEditBlock()
         finally:
             view.setUpdatesEnabled(True)
@@ -699,6 +952,9 @@ class BubbleRenderMixin(object):
     def _reset_stream_pending(self):
         if self._stream_timer.isActive():
             self._stream_timer.stop()
+        clock = getattr(self, "_stream_clock", None)
+        if clock is not None and clock.isActive():
+            clock.stop()          # 生成时钟随流式收尾停下
         self._stream_pending_text = ""
         self._stream_last_rewrite = 0.0
         self._stream_rewrite_interval = 0.12   # 自适应节流复位
@@ -711,8 +967,9 @@ class BubbleRenderMixin(object):
         self._stream_bubble_start = None
 
     def _replace_pending_bubble(self, text, error=False, terminated=False,
-                                tokens=None, sources=None, reasoning=None,
-                                elapsed=None, files=None, steps=None):
+                                tokens=None, reasoning=None,
+                                elapsed=None, files=None, steps=None,
+                                thinking_elapsed=None, model=None):
         if self._stream_start is None:
             return
         # 移除流式占位区域，重画完整气泡（带 id/选择链接/附件/公式图片）
@@ -723,10 +980,12 @@ class BubbleRenderMixin(object):
             "id": uuid.uuid4().hex}
         if tokens and not error:
             self._history_view_messages[idx]["tokens"] = dict(tokens)
-        if sources:
-            self._history_view_messages[idx]["sources"] = list(sources)
         if reasoning:
             self._history_view_messages[idx]["reasoning"] = str(reasoning)
+        if (thinking_elapsed and not error):
+            # 思考耗时（「💭 已思考 X.X 秒」标题，随历史沉淀）
+            self._history_view_messages[idx]["thinking_elapsed"] = \
+                float(thinking_elapsed)
         if steps and not error:
             # agent 步骤沉淀进气泡（思考过程区块展开时逐行可见）
             self._history_view_messages[idx]["steps"] = list(steps)
@@ -737,6 +996,10 @@ class BubbleRenderMixin(object):
             self._history_view_messages[idx]["elapsed"] = elapsed
         if files and not error:
             self._history_view_messages[idx]["files"] = list(files)
+        if model and not error:
+            # 生成该回答所用模型（气泡末尾「🤖 本回答由 xxx 模型生成」，
+            # 随历史沉淀，重开会话仍显示）
+            self._history_view_messages[idx]["model"] = str(model)
         sb = self._view.verticalScrollBar()
         old_value = sb.value()
         at_bottom = old_value >= sb.maximum() - 12
@@ -755,9 +1018,11 @@ class BubbleRenderMixin(object):
                 "assistant", m["text"], error=bool(error),
                 terminated=bool(m.get("terminated")),
                 message_id=m["id"],
-                tokens=m.get("tokens"), sources=m.get("sources"),
+                tokens=m.get("tokens"),
                 reasoning=m.get("reasoning"), elapsed=m.get("elapsed"),
+                thinking_elapsed=m.get("thinking_elapsed"),
                 files=m.get("files") or [], steps=m.get("steps"),
+                model=m.get("model"),
                 thinking_expanded=bool(m.get("thinking_expanded"))))
             edit.endEditBlock()
         finally:
@@ -818,6 +1083,8 @@ class BubbleRenderMixin(object):
                     "reasoning": self._stream_reasoning,
                     "reasoning_shown": self._stream_reasoning_shown,
                     "thinking_expanded": self._stream_thinking_expanded,
+                    "thinking_secs": getattr(self, "_stream_thinking_secs",
+                                             None),
                     "mode": self._stream_mode,
                     "started_at": self._stream_started_at}
         self._reset_stream_pending()
@@ -870,6 +1137,14 @@ class BubbleRenderMixin(object):
                                   (int, float)):
                         message["elapsed"] = float(
                             history_message["elapsed"])
+                    if history_message.get("model"):
+                        # 重开会话后回答末尾仍标注生成该回答的模型
+                        message["model"] = str(history_message["model"])
+                    if isinstance(history_message.get("thinking_elapsed"),
+                                  (int, float)):
+                        # 重开会话后「💭 已思考 X.X 秒」标题仍带耗时
+                        message["thinking_elapsed"] = float(
+                            history_message["thinking_elapsed"])
                     self._reply_history_indices[message_id] = {
                         "assistant": index,
                         "users": pending_users[:],
@@ -887,6 +1162,9 @@ class BubbleRenderMixin(object):
                               snap.get("thinking_expanded", True))}
             if snap["reasoning_shown"]:
                 stream_msg["stream_reasoning"] = snap["reasoning"]
+            if snap.get("thinking_secs") is not None:
+                # 思考已定格：整页重画后标题仍是「已思考 X.X 秒」
+                stream_msg["stream_thinking_secs"] = snap["thinking_secs"]
             self._history_view_messages.append(stream_msg)
             snap["index"] = len(self._history_view_messages) - 1
         self._render_native_history()
@@ -899,6 +1177,7 @@ class BubbleRenderMixin(object):
         self._ensure_avatar_resource()   # clear() 会顺带清掉文档资源缓存
         self._code_blocks.clear()        # 重画后各消息重新登记自己的代码块
         self._attach_hrefs.clear()       # 重画后各 chip 重新登记悬停预览路径
+        self._view_regions = []          # 消息→文档区间表（右键命中用）
         self._stream_resume_region = None   # 流式续接区域（见 _resume_streaming）
         has_prior_turn = False
         for m in self._history_view_messages:
@@ -915,12 +1194,17 @@ class BubbleRenderMixin(object):
                 terminated=bool(m.get("terminated")),
                 image_paths=paths, files=m.get("files") or [],
                 message_id=mid if deletable and not streaming else None,
-                tokens=m.get("tokens"), sources=m.get("sources"),
+                tokens=m.get("tokens"),
                 reasoning=(m.get("stream_reasoning") if streaming
                            else m.get("reasoning")),
                 elapsed=m.get("elapsed"),
+                thinking_elapsed=(m.get("stream_thinking_secs") if streaming
+                                  else m.get("thinking_elapsed")),
+                live_elapsed=(self._stream_live_elapsed() if streaming
+                              else None),
                 steps=(m.get("stream_steps") if streaming
                        else m.get("steps")),
+                model=m.get("model"),
                 thinking_expanded=(
                     bool(m.get("stream_thinking_expanded", True))
                     if streaming
@@ -930,6 +1214,7 @@ class BubbleRenderMixin(object):
                     m.get("role") == "user" and has_prior_turn)))
             if not m.get("ghost"):
                 has_prior_turn = True
+                self._view_regions.append((start, end, m))
             if streaming:
                 # 记下气泡在新文档中的精确区间，重画后据此恢复流式游标
                 self._stream_resume_region = (start, end)
@@ -960,9 +1245,14 @@ class BubbleRenderMixin(object):
         self._stream_reasoning_shown = bool(snap.get("reasoning_shown"))
         self._stream_thinking_expanded = bool(
             snap.get("thinking_expanded", True))
+        self._stream_thinking_secs = snap.get("thinking_secs")
         self._stream_mode = snap.get("mode") or "content"
         self._stream_started_at = snap.get("started_at")
         self._stream_pending_text = ""
+        # 续流继续：生成时钟重新开表（整页重画时被 _reset_stream_pending 停过）
+        clock = getattr(self, "_stream_clock", None)
+        if clock is not None and self._stream_start is not None:
+            clock.start(250)
 
     def _sync_reply_history_indices(self):
         """Rebuild stable reply mappings after history trimming or appending."""

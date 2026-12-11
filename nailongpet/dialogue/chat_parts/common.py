@@ -11,11 +11,20 @@ from ..file_extract import describe_file, SUPPORTED_EXTS
 from ..markdown_render import _fit_display_width
 
 
-HISTORY_LIMIT = 200            # 界面最多保留的消息条数
+HISTORY_LIMIT = 1000           # 界面最多保留的消息条数（v9 200→1000：
+#                              主流 Agent 会话不限历史条数，真正管控在
+#                              compaction 上下文预算侧；200 条会让长会话
+#                              前端记录和落盘存档悄悄丢早期消息）
 THINKING_TEXT = "生成中…"       # 回答上部显示的进行状态（完成后替换为用时）
 MAX_ATTACHMENTS = 9            # 单条消息图片+文件合计上限
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+# heic/heif（iPhone 拍照默认格式）：Qt 与 vision 接口都不认，
+# 发送/预览前经 image_convert.convert_image 用系统 sips 转码
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+              ".heic", ".heif", ".hif"}
 _SUPPORTED_EXTS = SUPPORTED_EXTS   # file_extract 支持的文档类型
+# 视频/音频附件（media_extract 处理：视频 ffmpeg 抽帧进 vision 通道，
+# 音频读时长元信息）
+from ..media_extract import VIDEO_EXTS, AUDIO_EXTS, MEDIA_EXTS  # noqa: E402
 
 
 def _input_capsule_label(path, is_image):
@@ -27,8 +36,11 @@ def _input_capsule_label(path, is_image):
     """
     path = str(path or "")
     name = Path(path).name if path else ("图片" if is_image else "文件")
-    kind = (Path(path).suffix.lstrip(".")
-            or ("图片" if is_image else "文件")).upper()
+    if path and Path(path).is_dir():
+        kind = "DIR"                       # 文件夹胶囊：图标走 describe_file 的 📁
+    else:
+        kind = (Path(path).suffix.lstrip(".")
+                or ("图片" if is_image else "文件")).upper()
     if is_image:
         icon = "🖼"
     else:

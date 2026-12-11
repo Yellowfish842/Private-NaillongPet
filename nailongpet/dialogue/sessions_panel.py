@@ -59,7 +59,7 @@ class _SessionItem(QWidget):
     """
 
     def __init__(self, title, sub, active, on_rename, on_delete, label="",
-                 desc="", serious=False, on_export=None):
+                 desc="", on_export=None):
         super().__init__()
         self._title_raw = (title or "").strip()
         self._on_rename = on_rename
@@ -69,7 +69,6 @@ class _SessionItem(QWidget):
         self._delete_armed = False
         self._sub_time = sub
         self._sub_desc = (desc or "").strip() or "人设简介生成中…"
-        self._serious = bool(serious)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 3, 2, 3)
         lay.setSpacing(1)
@@ -82,18 +81,13 @@ class _SessionItem(QWidget):
         row1.addWidget(self._lbl_title, 1)
         lay.addLayout(row1)
 
-        # 第二行：人设标签胶囊 + 认真模式徽标 + 副文本 + 行内按钮
+        # 第二行：人设标签胶囊 + 副文本 + 行内按钮
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(6)
         if (label or "").strip():
             lbl = QLabel(_short(label, 10))
             row2.addWidget(lbl)
-        if self._serious:
-            serious_lbl = QLabel("认真中")
-            serious_lbl.setToolTip(
-                "认真模式已开启：这个对话回答前会先联网查证，语气专业")
-            row2.addWidget(serious_lbl)
         self._lbl_sub = QLabel(sub)
         row2.addWidget(self._lbl_sub, 1)
         self._btn_rename = QToolButton()
@@ -259,6 +253,13 @@ class SessionsSidebar(QStackedWidget):
         btn.clicked.connect(self.set_expanded_on)
         lay.addWidget(btn)
         lay.addStretch(1)
+        # 左下角「设置」入口（仿 DeepSeek 侧栏底部）：API 接入管理
+        btn_set = QToolButton()
+        btn_set.setText("设置")
+        btn_set.setToolTip("设置：接口账号（API Key）接入与账号库管理（所有奶龙共用）")
+        btn_set.setFixedSize(36, 32)
+        btn_set.clicked.connect(lambda: self._chat.open_settings())
+        lay.addWidget(btn_set)
         self.addWidget(page)
 
     # ---------- 列表页 ----------
@@ -310,6 +311,14 @@ class SessionsSidebar(QStackedWidget):
         col.addWidget(lab_tip)
         u.addLayout(col, 1)
         lay.addWidget(user_card)
+
+        # 左下角「设置」入口（仿 DeepSeek 侧栏底部）：API 接入管理
+        btn_set2 = QToolButton()
+        btn_set2.setText("⚙ 设置")
+        btn_set2.setAutoRaise(True)
+        btn_set2.setToolTip("设置：接口账号（API Key）接入与账号库管理（所有奶龙共用）")
+        btn_set2.clicked.connect(lambda: self._chat.open_settings())
+        lay.addWidget(btn_set2, 0, Qt.AlignLeft)
         self.addWidget(page)
 
     # ---------- 用户头像 ----------
@@ -388,7 +397,6 @@ class SessionsSidebar(QStackedWidget):
                     self._chat._sidebar_delete(sid),
                 label=s.get("persona_label") or "",
                 desc=s.get("persona_desc") or "",
-                serious=bool((s.get("brain") or {}).get("serious_mode")),
                 on_export=(lambda sid=s.get("id"):
                            self._chat._sidebar_export(sid))
                 if hasattr(self._chat, "_sidebar_export") else None)

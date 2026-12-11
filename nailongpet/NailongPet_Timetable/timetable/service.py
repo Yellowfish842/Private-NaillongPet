@@ -28,6 +28,15 @@ from .store import Store
 BACKUP_KEEP = 12
 
 
+def _ensure_dir(path: Path) -> None:
+    """mkdir -p，并容忍沙箱代理环境下 mkdir(exist_ok=True) 仍抛 FileExistsError 的误报。"""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+
+
 class TimetableService:
     def __init__(
         self,
@@ -37,8 +46,8 @@ class TimetableService:
     ):
         self.package_dir = Path(package_dir) if package_dir else Path(__file__).resolve().parents[1]
         self.data_dir = Path(data_dir) if data_dir else self.package_dir / "data"
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        (self.data_dir / "backup").mkdir(exist_ok=True)
+        _ensure_dir(self.data_dir)
+        _ensure_dir(self.data_dir / "backup")
 
         self.db_path = Path(db_path) if db_path else self.data_dir / "timetable.db"
         self.settings_path = self.data_dir / "settings.json"

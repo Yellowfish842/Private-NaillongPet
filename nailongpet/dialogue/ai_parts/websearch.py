@@ -7,6 +7,7 @@
 """
 import re
 
+from . import browser_fetch
 from .http import ChatError, request_with_fallback, requests
 
 
@@ -38,8 +39,9 @@ def web_search(query, config=None, max_results=5):
     elif provider == "tavily" and key:
         items = _search_tavily(query, key, max_results)
     else:
-        # 兜底：没选/没 Key 都走免费 Bing（内部自带过滤与降级重试）
-        return _search_bing(query, max_results)
+        # 兜底：没选/没 Key 走免费多引擎降级链（Bing→BingRSS→360，
+        # 内部自带降级重试与相关性过滤）
+        return _free_search(query, max_results)
     return _format_results(_annotate_weak(
         _relevant_items(items, query)[:max_results], query))
 
@@ -161,6 +163,130 @@ def _search_tavily(query, key, max_results):
             for r in data.get("results") or [] if isinstance(r, dict)]
 
 
+# 免费兜底引擎的抓取函数链（2026-12-11 加固）：单抓 Bing HTML 太脆——
+# Bing 改版 / 对无登录态请求随机「实体降级」时整条搜索就废了。改成按
+# 顺序尝试多个引擎，任一引擎拿到非降级结果即返回（宁缺毋滥原则不变，
+# 见 _search_bing 文档）。顺序按本机境内实测排：
+#   1. _bing_fetch    —— cn.bing.com HTML，质量最好，作首选；
+#   2. _bing_rss_fetch —— 同查询的 RSS 端点，XML 结构稳定，Bing HTML
+#                         改版或被降级时救场；
+#   3. _search_360     —— 360 搜索，境内直连可用，中文长尾查询兜底。
+# DDG/百度实测在境内无登录态下不可达/跳验证页，故不入链。
+def _free_search(query, max_results):
+    """多引擎降级链：返回首个「非降级」引擎的结果文本，全失败返回空串。
+
+    每个引擎各自经 _looks_degraded 判定 + _relevant_items 过滤，全被
+    过滤视为该引擎降级，继续下一个。全部降级返回空串（= 没搜到，
+    由 _tool_web_search 提示模型换词或凭已有知识回答），与原 Bing 单
+    引擎的「宁缺毋滥」语义一致。
+    """
+    for engine in (_search_bing, _search_bing_rss, _search_360):
+        try:
+            text = engine(query, max_results)
+        except ChatError:
+            continue        # 单引擎网络/解析失败：换下一个，不惊扰模型
+        if text:
+            return text
+    return ""
+
+
+def _search_bing_rss(query, max_results):
+    """Bing RSS 端点（?format=rss）：XML 结构稳定，抗 Bing HTML 改版。
+
+    与 _search_bing 同源同排序，但走 XML 而非页面 DOM——Bing 改页面
+    结构或 HTML 端点被降级时仍能拿到结果。经同样的降级判定与过滤。
+    """
+    items = _bing_rss_fetch(query, max_results + _FETCH_EXTRA)
+    if _looks_degraded(items, query):
+        return ""
+    return _format_results(_annotate_weak(
+        _relevant_items(items, query)[:max_results], query))
+
+
+def _bing_rss_fetch(query, max_results):
+    """抓 cn.bing.com 的 RSS 结果并解析 title/link/description 为 items。"""
+    rq = requests
+    if rq is None:
+        raise ChatError("缺少 requests 库，无法联网搜索")
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/120.0 Safari/537.36"),
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    try:
+        resp = request_with_fallback(
+            rq, "get", "https://www.bing.com/search",
+            params={"q": query, "format": "rss", "mkt": "zh-CN"},
+            headers=headers, timeout=(8, 15))
+    except rq.exceptions.RequestException as e:
+        raise ChatError("搜索请求失败：%s" % e)
+    if resp.status_code != 200:
+        raise ChatError("搜索服务返回错误（HTTP %d）" % resp.status_code)
+    items = []
+    for blk in re.findall(r"<item>(.*?)</item>", resp.text or "", re.S):
+        t = re.search(r"<title>(.*?)</title>", blk, re.S)
+        l = re.search(r"<link>(.*?)</link>", blk, re.S)
+        d = re.search(r"<description>(.*?)</description>", blk, re.S)
+        title = _html_to_text(t.group(1)) if t else ""
+        url = (l.group(1).strip() if l else "")
+        snippet = _html_to_text(d.group(1)) if d else ""
+        if not title or not url.startswith("http"):
+            continue
+        items.append({"title": title, "url": url, "snippet": snippet})
+        if len(items) >= max_results:
+            break
+    return items
+
+
+def _search_360(query, max_results):
+    """360 搜索（www.so.com）：境内直连可用的中文兜底引擎。"""
+    items = _so360_fetch(query, max_results + _FETCH_EXTRA)
+    if _looks_degraded(items, query):
+        return ""
+    return _format_results(_annotate_weak(
+        _relevant_items(items, query)[:max_results], query))
+
+
+def _so360_fetch(query, max_results):
+    """抓 360 搜索结果页并解析标题/链接/摘要为 items。
+
+    结果块以 <h3 class="res-title">…<a href> 为标题+链接；链接多为
+    www.so.com/link? 跳转壳，读网页时 requests 会自动跟随，保留原样。
+    摘要取块内最长的 <p>/描述文本。
+    """
+    rq = requests
+    if rq is None:
+        raise ChatError("缺少 requests 库，无法联网搜索")
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/120.0 Safari/537.36"),
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    try:
+        resp = request_with_fallback(
+            rq, "get", "https://www.so.com/s",
+            params={"q": query}, headers=headers, timeout=(8, 15))
+    except rq.exceptions.RequestException as e:
+        raise ChatError("搜索请求失败：%s" % e)
+    if resp.status_code != 200:
+        raise ChatError("搜索服务返回错误（HTTP %d）" % resp.status_code)
+    text = resp.text or ""
+    items = []
+    for m in re.finditer(
+            r'<h3[^>]*class="[^"]*res-title[^"]*"[^>]*>\s*'
+            r'<a[^>]+href="(http[^"]+)"[^>]*>(.*?)</a>', text, re.S):
+        url = m.group(1)
+        title = _html_to_text(m.group(2))
+        if not title:
+            continue
+        items.append({"title": title, "url": url, "snippet": ""})
+        if len(items) >= max_results:
+            break
+    return items
+
+
 # 过滤后想保留的条数之外再多解析的候选数（同一页解析，零额外请求）
 _FETCH_EXTRA = 5
 
@@ -204,9 +330,18 @@ def _query_terms(query):
     词 = _keyword_query 压缩后按空格分段（长度 ≥2，小写化），
     供「整词命中」判定（英文词、字母数字组合主要靠它）；
     n-gram 只在每个分段内部取连续片段，不跨空格。纯函数。
+
+    纯数字分段（"2026" 等）默认不算信号（2026-12-11 修复）：摘要里
+    到处都是年份/日期，「西交利物浦大学 2026 学费」曾被摘要自带
+    "2026年8月4日" 的《西字笔画》页靠数字 2-gram 撞成"相关"，挡住
+    了降级重试。整条查询只剩数字时例外保留（如版本号搜索"3.14"），
+    否则无任何可判信号。
     """
     kw = _keyword_query(query).lower()
     words = [w for w in kw.split() if len(w) >= 2]
+    meaningful = [w for w in words if not w.isdigit()]
+    if meaningful:
+        words = meaningful
     bigrams, trigrams = set(), set()
     for w in words:
         for i in range(len(w) - 1):
@@ -500,19 +635,78 @@ def _page_images(html, base_url, cap=3):
     return [u for u in urls if u.startswith(("http://", "https://"))][:cap]
 
 
-def _fetch_page_text(url, max_chars=3000):
-    """抓取网页正文文字（供模型读具体数据：温度/价格/比分等）。
+def _page_to_text(page, max_chars):
+    """browser_fetch 结果 → 喂给模型的正文文本（同 _fetch_page_text 格式）。
 
-    失败抛 ChatError（人话）；成功返回截断后的正文纯文本。
-    顺手把页面配图直链提取进 LAST_PAGE_IMAGES（原地更新），
-    供 read_webpage 工具附给模型（网络图片呈现）。
+    配图直链原地写进 LAST_PAGE_IMAGES，供 read_webpage 附给模型嵌图。
     """
-    rq = requests
-    if rq is None:
-        raise ChatError("缺少 requests 库，无法读取网页")
+    LAST_PAGE_IMAGES[:] = [u for u in page.get("images") or []
+                           if u.startswith(("http://", "https://"))]
+    title = (page.get("title") or "").strip()
+    text = (page.get("text") or "").strip()
+    body = "%s\n%s" % (title, text) if title else text
+    if max_chars:
+        body = body[:max_chars]
+    return body
+
+
+def _fetch_page_text(url, max_chars=3000, config=None):
+    """先用 requests；仅用户明确选择浏览器时补取（默认后台静默，不弹窗）。"""
     if not url.startswith(("http://", "https://")):
         raise ChatError("不是有效的网页链接")
-    LAST_PAGE_IMAGES[:] = []           # 每次抓取前清空（防上次残留）
+    LAST_PAGE_IMAGES[:] = []
+    mode = str((config or {}).get("browser_read_mode") or "off").strip().lower()
+    headless = mode.endswith("-bg")          # *-bg = 后台静默，不弹窗
+    base_mode = mode[:-3] if headless else mode
+    enabled = base_mode in ("edge", "chrome", "quark")
+
+    last_error = None
+    try:
+        if requests is None:
+            raise ChatError("缺少 requests 库，无法读取网页")
+        # 先保留足够正文再判断，不让调用方的截断长度影响兜底决策。
+        body = _requests_page_text(url, None)
+    except ChatError as e:
+        body = ""
+        last_error = e
+
+    if enabled and (last_error is not None or len(body.strip()) < 160
+                    or browser_fetch.prefer_browser(url)):
+        try:
+            page = browser_fetch.browser_fetch(url, max_chars=None,
+                                               browser=base_mode,
+                                               headless=headless,
+                                               mobile=browser_fetch.prefer_browser(url))
+            if page and (page.get("text") or "").strip():
+                if len((page.get("text") or "").strip()) >= len(body.strip()):
+                    return _page_to_text(page, max_chars)
+                browser_error = "浏览器取得的正文比普通请求更短"
+            else:
+                browser_error = "浏览器未取得可读正文"
+        except browser_fetch.BrowserPermissionError as e:
+            if body:
+                fallback = "普通请求仅取得可能不完整的内容：\n%s" % (
+                    body[:max_chars] if max_chars is not None else body)
+            else:
+                fallback = "普通请求失败（%s），未取得正文" % last_error
+            e.requests_fallback = fallback
+            raise
+        except Exception as e:
+            browser_error = str(e)
+        if body:
+            body = ("【浏览器读取失败：%s；以下为普通请求结果，可能不完整】\n%s"
+                    % (browser_error, body))
+        else:
+            raise ChatError("普通请求失败（%s）；浏览器读取失败（%s）"
+                            % (last_error, browser_error))
+    if last_error is not None and not body:
+        raise last_error
+    return body[:max_chars] if max_chars is not None else body
+
+
+def _requests_page_text(url, max_chars):
+    """requests 直抓正文（原 _fetch_page_text 主体，未改动逻辑）。"""
+    rq = requests
     headers = {
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -532,6 +726,16 @@ def _fetch_page_text(url, max_chars=3000):
             resp.encoding = resp.apparent_encoding
         except Exception:
             pass
+    raw = (resp.text or "").strip()
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    if "json" in ctype or raw[:1] in "{[":
+        # JSON 数据接口（如 Open-Meteo 天气 API）：不做 HTML→文本剥离
+        # （剥标签会破坏数据结构），截断后原样返回，模型可直接读数值。
+        # 联网搜索抽风时模型也能像 Agent 一样直接抓取数据 API 拿准确
+        # 数字（2026-12-07 质量升级，对齐 DeepSeek harness 的 web_fetch）。
+        LAST_PAGE_IMAGES[:] = []
+        cap = max_chars if max_chars is not None else 20000
+        return raw[:cap]
     try:
         LAST_PAGE_IMAGES[:] = _page_images(resp.text, url)
     except Exception:

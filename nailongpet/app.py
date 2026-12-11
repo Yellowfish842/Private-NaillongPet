@@ -24,6 +24,7 @@ except ImportError:
 
 from .canvas.canvas_bridge import CanvasBridge
 from .desktop.pet_window import PetWindow
+from .windowops import present
 from .NailongPet_Materials.materials.panel import MaterialsPanel
 from .NailongPet_Materials.materials.service import MaterialsService
 from .NailongPet_Timetable.timetable.integrate import TimetableIntegration
@@ -154,17 +155,13 @@ class UnifiedApp:
             if sip.isdeleted(self.panel):
                 self.panel = None
             else:
-                self.panel.show()
-                self.panel.raise_()
-                self.panel.activateWindow()
+                present(self.panel)   # 含最小化恢复（macOS show() 不解除最小化）
                 return
         panel = MaterialsPanel(self.service, notify=self.pet.show_bubble)
         self.panel = panel
         panel.closed.connect(lambda: self._panel_closed(panel))
         panel.center_on_screen()
-        panel.show()
-        panel.raise_()
-        panel.activateWindow()
+        present(panel)
         self.pet.show_bubble("资料库已打开", 1500)
 
     def _panel_closed(self, panel):
@@ -258,7 +255,9 @@ def main(argv=None):
     app.aboutToQuit.connect(ui.shutdown)
     ui.place_and_show()
     from .launch import BackgroundControl
-    BackgroundControl(app)
+    # 必须持有强引用：GC 回收临时对象会连带关闭控制 socket 的监听句柄，
+    # 导致状态/停止失效，双击启动被误判为"打开失败"。
+    app._nailongpet_control = BackgroundControl(app)
     if args.selftest:
         ui.start_selftest()
     return app.exec_()

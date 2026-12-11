@@ -1,5 +1,7 @@
 """发送与流式请求生命周期 mixin：send/stop/重试/收尾。"""
 
+from pathlib import Path
+
 from PyQt5.QtCore import QTimer
 
 from .. import ai_config
@@ -8,7 +10,9 @@ from ..ai_parts.http import ChatError, build_image_content
 from ..ai_parts.imgfetch import cached_image_path, extract_image_urls
 from ..ai_parts.tools import strip_answer_links
 from ..compaction import build_model_history
-from ..file_extract import extract_text
+from ..file_extract import MAX_FILE_CHARS, extract_dir_tree, \
+    extract_full_text, select_relevant
+from ..media_extract import extract_media, VIDEO_EXTS
 from .common import (THINKING_TEXT, _flatten_for_model, _history_save,
                      _sessions_save, _usage_to_tokens, _generated_files_meta)
 from .img_worker import ImageFetchWorker
@@ -38,6 +42,7 @@ _STEP_LABELS = (
     ("正在查百科", "📚 查百科 — 查询词条的背景知识"),
     ("正在记下", "🧠 记住信息 — 把这条信息写进长期记忆"),
     ("正在翻记忆", "🧠 翻找记忆 — 回看之前记住过的信息"),
+    ("语音转写", "🎙 语音转写 — 把音频/视频里的说话内容转成文字"),
 )
 
 
@@ -58,6 +63,23 @@ STEP_SELF_CHECK = "✅ 自检修正 — 复核回答内容，发现问题就用�
 
 
 class SendStreamMixin(object):
+    # ================= 会话事件流（harness/session_log）=================
+    def _trace_event(self, kind, **data):
+        """把一条事件记进当前会话的账本（append-only 事件流）。
+
+        UI 侧只记业务节点（user/assistant/terminated/model_switch…），
+        请求内部的工具轮由 ChatClient 通过 trace 回调写同一本账。
+        任何异常都吞掉：账本是观测面，永远不能打断聊天。
+        """
+        sid = (self._session or {}).get("id")
+        if not sid:
+            return
+        try:
+            from ..harness import get_session_log
+            get_session_log().append(sid, kind, **data)
+        except Exception:
+            pass
+
     # ================= 发送 =================
     def send(self):
         # toPlainText() 会把内嵌胶囊图片字符输出为 U+FFFC（对象占位符）；
@@ -65,34 +87,78 @@ class SendStreamMixin(object):
         text = self._input.toPlainText().replace("\ufffc", "").strip()
         images = list(self._pending_images)
         files = list(self._pending_files)
-        if not text and not images and not files:
+        dirs = list(self._pending_dirs)
+        media = list(self._pending_media)
+        if not text and not images and not files and not dirs and not media:
             return
         if (self._stream_start is not None or
                 (self._client is not None and self._client.isRunning())):
             self._set_status("奶龙还在说话呢，等一下下…")
             return
         if not ai_config.is_logged_in(self._cfg):
-            self.open_brain()
+            self.open_settings()
             return
         if not self._cleanup_client():
             self._set_status("上一条请求仍在停止，请稍后再试")
             return
 
-        # 提取文件文本，作为附件块拼进消息（模型即可读到文档内容）
+        # 提取文件文本，作为附件块拼进消息（模型即可读到文档内容）。
+        # 长文档（2026-12-09）：先完整提取（磁盘缓存），再按本次提问
+        # 检索相关段落拼进预算——不再「只提取到前几十页」。
         files_meta = []
         file_blocks = []
         failed = []
         for p in files:
             meta = self._file_meta(p)
-            body, note = extract_text(p)
+            body, note = extract_full_text(p)
             if body is None:
                 failed.append("%s（%s）" % (meta["name"], note))
                 continue
+            body, sel_note = select_relevant(body, text, MAX_FILE_CHARS)
+            if sel_note:
+                note = (note + "；" + sel_note) if note else sel_note
             header = "[附件文件 %s · %s]%s" % (
                 meta["name"], meta["kind"].upper(),
                 (" " + note) if note else "")
             file_blocks.append("%s\n%s\n[/附件结束]" % (header, body))
             files_meta.append(meta)
+        # 文件夹附件：发目录树清单（对齐主流 Agent「先看结构」），
+        # 模型要读具体文件时说一声，用 run_python 工具按需取
+        for d in dirs:
+            meta = self._file_meta(d)
+            body, note = extract_dir_tree(d)
+            if body is None:
+                failed.append("%s（%s）" % (meta["name"], note))
+                continue
+            header = "[附件文件夹 %s · %s]%s" % (
+                meta["name"], meta["path"],
+                (" " + note) if note else "")
+            file_blocks.append("%s\n%s\n[/附件结束]" % (header, body))
+            files_meta.append(meta)
+        # 视频/音频附件（方案二：随包 ffmpeg）：视频抽帧并入图片通道
+        # （vision 看图理解内容）；语音走 ASR 转写（ai_parts.asr，
+        # 失败平滑降级只报时长）。转写/抽帧是重活，同步跑在 send()
+        # 槽里——与长文档提取同契约（KNOWN_ISSUES #29）。
+        media_failed = []
+        for m in media:
+            meta = self._file_meta(m)
+            frames, note, speech = extract_media(m, asr=self._asr_cb())
+            is_video = Path(m).suffix.lower() in VIDEO_EXTS
+            if is_video and not frames:
+                media_failed.append("%s（%s）" % (meta["name"], note))
+                continue
+            header = "[附件媒体 %s · %s]%s" % (
+                meta["name"], meta["kind"].upper(),
+                (" " + note) if note else "")
+            file_blocks.append(header)
+            if speech:
+                file_blocks.append("[语音转写 %s]\n%s\n[/附件结束]"
+                                   % (meta["name"], speech))
+            files_meta.append(meta)
+            images = images + frames
+        if media_failed:
+            self._set_status("这些音视频看不了，已跳过：%s"
+                             % "；".join(media_failed[:2]))
         if failed:
             self._set_status("这些文件无法读取，已跳过：%s" % "；".join(failed[:2]))
         if files_meta and not text and not images and not file_blocks:
@@ -134,7 +200,29 @@ class SendStreamMixin(object):
                 self._set_status("保存聊天记录失败：%s" % exc)
         self._session_sync()
         self._sync_reply_history_indices()
+        self._trace_event("user", text=str(full_text)[:8000],
+                          files=len(files_meta), images=len(images))
         self._launch_request(content)
+
+    def _asr_cb(self):
+        """给 media_extract 的语音转写回调（绑定当前连接配置）。
+
+        走 ai_parts.asr.transcribe：显式配置或自动发现有转写模型才
+        返回回调，否则返回 None——视频抽帧链路完全不受影响。
+        """
+        try:
+            from ..ai_parts.asr import discover_model
+            if not discover_model(self._cfg):
+                return None
+        except Exception:
+            return None
+        from ..ai_parts.asr import transcribe
+        cfg = dict(self._cfg)
+
+        def _cb(path):
+            self._set_status("🎙 语音转写 — 正在把音频转成文字，稍等…")
+            return transcribe(cfg, path)
+        return _cb
 
     def _launch_request(self, content, extra_history=None, seed_reply="",
                         keep_user_tail=False):
@@ -163,8 +251,14 @@ class SendStreamMixin(object):
         self._stream_steps = []
         self._stream_reasoning = ""
         self._stream_reasoning_shown = False
+        self._stream_thinking_secs = None      # 思考耗时（正文首字-请求起点）
         self._stream_thinking_expanded = True   # 生成中默认展开思考区
         self._stream_mode = "content"
+        # 本轮实际使用的模型名（回答末尾标注「本回答由 xxx 模型生成」）：
+        # 在发起请求时快照，生成期间用户切换模型下拉也不会张冠李戴；
+        # 兜底值与协议层 ai_parts/http.py 的 model 默认值保持一致。
+        self._stream_model = str(self._cfg.get("model")
+                                 or "deepseek-chat").strip()
         import time as _time
         self._stream_started_at = _time.time()   # 完成后展示用时
         self._reset_stream_pending()
@@ -187,16 +281,7 @@ class SendStreamMixin(object):
                 if not (m.get("role") == "assistant"
                         and not str(m.get("content") or "").strip())]
         memo = self._session.get("memo") if self._session else None
-        serious = bool(self._cfg.get("serious_mode"))
-        if serious:
-            # 认真模式隔离：闲聊期滚动生成的前情纪要可能固化人设语气
-            # （卖萌、零食梗），不注入；认真期间也不生成/保存新纪要
-            # （summarize=None → 超预算退化为纯截断）。关掉认真模式后
-            # 闲聊纪要原样保留，两侧互不污染。
-            memo = None
-            summarize = None
-        else:
-            summarize = self._make_memo
+        summarize = self._make_memo
         history, new_memo = build_model_history(
             flat, self._cfg, memo=memo, summarize=summarize)
         if extra_history:
@@ -208,14 +293,20 @@ class SendStreamMixin(object):
                 _sessions_save(self._sessions_data)
             except Exception:
                 pass
-        self._client = ChatClient(self._cfg, history, content)
+        # todo_write 按会话隔离：把当前会话 id 塞进本轮 config 透传给
+        # 工具执行体与 todo_prompt_hint（2026-12-10 任务清单持久化）
+        client_cfg = dict(self._cfg)
+        client_cfg["_session_id"] = str(
+            (self._session or {}).get("id") or "")
+        self._client = ChatClient(client_cfg, history, content,
+                                  trace=self._trace_event)
         self._client.sig_delta.connect(
             lambda piece: self._on_delta(piece) if generation == self._stream_generation else None)
         self._client.sig_done.connect(
             lambda full: self._on_done(full) if generation == self._stream_generation else None)
         self._client.sig_failed.connect(
             lambda msg: self._on_failed(msg) if generation == self._stream_generation else None)
-        # 认真模式过程透明：🔍 正在搜索 / 📖 正在读取网页 → 状态栏 +
+        # agent 过程透明：🔍 正在搜索 / 📖 正在读取网页 → 状态栏 +
         # 待回复气泡顶部的 agent 步骤块（多轮过程可见）
         self._client.sig_status.connect(
             lambda msg: self._on_client_status(msg)
@@ -254,6 +345,13 @@ class SendStreamMixin(object):
         """
         partial = self._full_reply
         reply_view_index = self._stream_view_index
+        # 终止收尾即把思考相关状态全部归零：本轮的思考不再有机会
+        # 以「陈旧定格值」的形态被任何后续路径（整页重画快照、误触
+        # 的旧信号）带进下一轮的气泡标题。
+        self._stream_thinking_secs = None
+        self._stream_reasoning_shown = False
+        self._stream_mode = "content"
+        self._stream_started_at = None
         self._replace_pending_bubble(partial, terminated=True,
                                      steps=self._stream_steps)
         entry = {"role": "assistant", "content": partial,
@@ -268,6 +366,7 @@ class SendStreamMixin(object):
             except OSError:
                 pass
         self._session_sync()
+        self._trace_event("terminated", chars=len(partial or ""))
         self._reset_send_button()
         self._set_status("已终止：点这条回复下方的「继续」可以接着生成")
 
@@ -324,6 +423,16 @@ class SendStreamMixin(object):
         # 完整回答正文（模型已知半截，修正稿直接接着种子重建正文）
         self._full_reply = self._stream_seed
         self._stream_pending_text = ""
+        if (self._stream_reasoning_shown
+                and self._stream_mode != "content"
+                and self._stream_thinking_secs is None
+                and self._stream_started_at):
+            # 自检修正赶在正文首字前把模式切成 content：不先定格的话，
+            # 随后的 delta 再也触发不了 _on_delta 的定格分支，标题会
+            # 一路「深度思考中」到兜底值
+            import time as _time
+            self._stream_thinking_secs = max(
+                0.0, _time.time() - self._stream_started_at)
         self._stream_mode = "content"
         if (not self._stream_steps
                 or self._stream_steps[-1] != STEP_SELF_CHECK):
@@ -339,6 +448,14 @@ class SendStreamMixin(object):
             return
         self._full_reply = self._stream_seed + (text or "")
         self._stream_pending_text = ""
+        if (self._stream_reasoning_shown
+                and self._stream_mode != "content"
+                and self._stream_thinking_secs is None
+                and self._stream_started_at):
+            # 同 _on_replace：切 content 前先定格思考耗时
+            import time as _time
+            self._stream_thinking_secs = max(
+                0.0, _time.time() - self._stream_started_at)
         self._stream_mode = "content"
         self._rewrite_pending_bubble()
 
@@ -372,6 +489,12 @@ class SendStreamMixin(object):
             # 思考流 → 正文：思考文本由气泡前置区块（reasoning）承载，
             # 正文走渲染路径，不再需要往正文流里插分隔线
             self._stream_mode = "content"
+            if (self._stream_thinking_secs is None
+                    and self._stream_started_at):
+                # DeepSeek「已思考 X 秒」口径：请求起点 → 正文首字
+                import time as _time
+                self._stream_thinking_secs = max(
+                    0.0, _time.time() - self._stream_started_at)
             if (not self._stream_steps
                     or self._stream_steps[-1] != STEP_ORGANIZE):
                 self._stream_steps.append(STEP_ORGANIZE)
@@ -391,8 +514,15 @@ class SendStreamMixin(object):
             if full and not self._full_reply.endswith(full):
                 self._full_reply += full
         else:
-            self._full_reply = (full or self._full_reply
-                                or "（奶龙没吭声，再问一次试试？）")
+            self._full_reply = full or self._full_reply
+            if not self._full_reply.strip():
+                # 空回答不再用占位文案冒充正常回答落进历史（污染上下文、
+                # 重开会话还在）：按错误态走 _on_failed 通道（主循环已在
+                # 剔思考/加倍额度自救失败后才走到这里）。
+                self._on_failed("模型本次没有生成正文（可能只输出了"
+                                "思考）。请再问一次，或在「奶龙的智能大脑」"
+                                "里把思考强度设为关闭。")
+                return
         self._finish_reply()
 
     def _on_failed(self, msg):
@@ -414,27 +544,16 @@ class SendStreamMixin(object):
         self._reset_send_button()
 
     def _finish_reply(self):
-        # 认真模式：模型有时会在回答末尾自写「参考资料/来源」网址清单，
-        # 与程序附在气泡下方的来源链接区重复且编号对不上（用户观感：
-        # 两处网址互相矛盾）。这里把链接类内容从正文里清掉，只保留下方
-        # 链接区作为唯一来源展示（strip 幂等，正文语义与 ![图片](直链)
-        # 原样保留——图片随后会被下载并内嵌显示）。
-        if self._cfg.get("serious_mode"):
-            cleaned = strip_answer_links(self._full_reply)
-            if cleaned.strip():
-                self._full_reply = cleaned
+        # 模型有时会在回答末尾自写「参考资料/来源」网址清单（编号还和
+        # 正文 [n] 引用对不上）。程序不再展示来源链接区（2026-12-11
+        # 用户要求移除），正文也不留这种清单（strip 幂等，正文语义与
+        # ![图片](直链) 原样保留——图片随后会被下载并内嵌显示）。
+        cleaned = strip_answer_links(self._full_reply)
+        if cleaned.strip():
+            self._full_reply = cleaned
         reply_view_index = self._stream_view_index
         usage = self._client.usage if self._client is not None else None
         tokens = _usage_to_tokens(usage, self._full_reply)
-        # 认真模式：本次回答引用的来源（气泡底部可点击链接）。
-        # 优先取精选结果（只含回答真正用到的：[n] 引用 / 读过正文 /
-        # 正文出现链接），检索到但没用到的网页不再全部堆上去。
-        if self._client is not None:
-            used = getattr(self._client, "used_sources", None)
-            sources = list(used) if used is not None else list(
-                getattr(self._client, "sources", []) or [])
-        else:
-            sources = []
         # run_python 产物文件（附件卡片展示，点击打开）
         files_meta = []
         if self._client is not None:
@@ -448,20 +567,44 @@ class SendStreamMixin(object):
         if self._stream_started_at:
             import time as _time
             elapsed = max(0.0, _time.time() - self._stream_started_at)
+        # 「💭 已思考 X.X 秒」口径 = 请求起点 → 正文首字。以客户端自记
+        # 为权威：client 每轮都是新对象，数值天然逐轮刷新，绝不把上一轮
+        # （尤其是被终止的那轮）的定格值串进本轮——旧版把定格值存在 UI
+        # 实例属性上，终止/重开等收尾路径曾把状态机岔开，导致完成后
+        # 思考耗时不再变化。
+        thinking_secs = None
+        if reasoning and self._client is not None:
+            try:
+                thinking_secs = self._client.thinking_seconds()
+            except Exception:
+                thinking_secs = None
+        if thinking_secs is None:
+            thinking_secs = self._stream_thinking_secs   # UI 侧本轮定格值
+        if thinking_secs is None and reasoning:
+            # 全程只有思考没有正文（两边都没记上）：兜底为总用时
+            thinking_secs = elapsed
+        if thinking_secs is not None and elapsed is not None:
+            # 合理性钳制：思考耗时不可能超过本轮总用时。即便有什么
+            # 陈旧值漏进状态机，也不可能显示大得离谱/固定的异常数。
+            thinking_secs = max(0.0, min(float(thinking_secs), elapsed))
         self._replace_pending_bubble(self._full_reply, tokens=tokens,
-                                     sources=sources, reasoning=reasoning,
+                                     reasoning=reasoning,
                                      elapsed=elapsed, files=files_meta,
-                                     steps=self._stream_steps)
+                                     steps=self._stream_steps,
+                                     thinking_elapsed=thinking_secs,
+                                     model=self._stream_model)
         entry = {"role": "assistant", "content": self._full_reply,
                  "tokens": tokens}
+        if self._stream_model:
+            # 落历史：重开会话后回答末尾仍标注生成它的模型
+            entry["model"] = self._stream_model
         if elapsed is not None:
             entry["elapsed"] = round(elapsed, 1)   # 重开会话仍显示用时
-        if sources:
-            # 历史里保留来源元数据（重开会话引用仍可点）；
-            # _flatten_for_model 发给模型时只留 role/content，不膨胀
-            entry["sources"] = sources
         if reasoning:
             entry["reasoning"] = reasoning   # 重开会话仍可见思考过程
+            if thinking_secs is not None:
+                # 重开会话后「💭 已思考 X.X 秒」标题仍带耗时
+                entry["thinking_elapsed"] = round(float(thinking_secs), 1)
         if self._stream_steps:
             # agent 步骤（每步做了什么）随回复落历史，重开会话仍可展开回看
             entry["steps"] = list(self._stream_steps)
@@ -480,6 +623,15 @@ class SendStreamMixin(object):
             except OSError as exc:
                 self._set_status("保存聊天记录失败：%s" % exc)
         self._session_sync()
+        # 来源链接区已移除，trace 仍记一条「本轮检索到的来源数」供诊断
+        _src_cnt = 0
+        if self._client is not None:
+            _used = getattr(self._client, "used_sources", None)
+            _all = getattr(self._client, "sources", None)
+            _src_cnt = len(_used) if _used is not None else len(_all or [])
+        self._trace_event("assistant", chars=len(self._full_reply or ""),
+                          model=self._stream_model, tokens=tokens,
+                          sources=_src_cnt)
         self._ensure_title()
         self._ensure_persona_label()
         self._update_token_total()
@@ -492,8 +644,9 @@ class SendStreamMixin(object):
     def _maybe_fetch_reply_images(self, text):
         """回复完成后：把正文里未缓存的图片直链丢给后台线程下载。
 
-        已缓存的在 _bubble_html 里已直接渲染成 <img>；未缓存的显示
-        「查看原图」占位链接，每张下载成功合批重画气泡替换为真图。
+        图片统一渲染成「🖼 图标 + ⬇ 下载」chip（不再整张内嵌）：已缓存
+        的悬停即出预览；未缓存的先显示「尚未缓存」占位 chip，每张下载
+        成功合批重画气泡替换为可预览 chip。
         """
         urls = [u for u in extract_image_urls(text)
                 if not cached_image_path(u)]
@@ -587,7 +740,7 @@ class SendStreamMixin(object):
             self._set_status("找不到这条回复对应的提问，无法%s" % action)
             return None
         if not ai_config.is_logged_in(self._cfg):
-            self.open_brain()
+            self.open_settings()
             return None
         if not self._cleanup_client():
             self._set_status("上一条请求仍在停止，请稍后再试")

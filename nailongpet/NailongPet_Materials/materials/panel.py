@@ -318,7 +318,142 @@ class MaterialsPanel(QWidget):
         root.addLayout(footer)
 
     def _apply_style(self) -> None:
-        self.setStyleSheet("")
+        # 经典「奶龙黄」皮（2026-12-07 用户要求恢复配套黄色款；
+        # 样式表取自 fc235c5 剥离前的原版，控件 objectName 全匹配）
+        self.setStyleSheet(
+            """
+            QWidget#MaterialsPanel {
+                background: #fffdf5;
+                color: #3f3427;
+                font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+                font-size: 10.5pt;
+            }
+            QLabel#Title {
+                font-size: 21px;
+                font-weight: 700;
+                color: #3f3427;
+            }
+            QLabel#Subtitle, QLabel#Status, QLabel#FieldLabel {
+                color: #8a7a5c;
+            }
+            QDialog {
+                background: #fffdf5;
+            }
+            QLabel {
+                color: #3f3427;
+            }
+            QLabel#DialogTitle {
+                font-size: 15px;
+                font-weight: 700;
+                color: #3f3427;
+            }
+            QLabel#Error {
+                color: #a94435;
+            }
+            QFrame#Toolbar {
+                background: #fff7dd;
+                border: 1px solid #f0dfae;
+                border-radius: 12px;
+            }
+            QComboBox, QLineEdit {
+                background: #ffffff;
+                color: #3f3427;
+                border: 1px solid #e8c96a;
+                border-radius: 8px;
+                padding: 6px 10px;
+                min-height: 20px;
+                selection-background-color: #ffe9a8;
+                selection-color: #3f3427;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 22px;
+            }
+            QComboBox QAbstractItemView {
+                background: #fffdf5;
+                color: #3f3427;
+                border: 1px solid #e8c96a;
+                selection-background-color: #ffe9a8;
+                selection-color: #3f3427;
+            }
+            QPushButton {
+                background: #fffdf5;
+                color: #3f3427;
+                border: 1px solid #e8c96a;
+                border-radius: 8px;
+                padding: 6px 14px;
+                min-height: 20px;
+            }
+            QPushButton:hover {
+                background: #fff1bf;
+            }
+            QPushButton:pressed {
+                background: #ffe08a;
+            }
+            QPushButton:disabled {
+                color: #b9ad95;
+                border-color: #eadfc8;
+                background: #faf6e9;
+            }
+            QPushButton#Primary {
+                background: #ffd86b;
+                border: 1px solid #dfb84a;
+                font-weight: 600;
+            }
+            QPushButton#Primary:hover {
+                background: #ffca45;
+            }
+            QPushButton#Danger {
+                background: #fff8f4;
+                color: #a94435;
+                border: 1px solid #e3b2a8;
+            }
+            QPushButton#Danger:hover {
+                background: #ffe3dc;
+            }
+            QPushButton#Danger:disabled {
+                color: #c9b5ad;
+                border-color: #eadfd9;
+                background: #fbf6f2;
+            }
+            QTableWidget {
+                background: #ffffff;
+                color: #3f3427;
+                border: 1px solid #eadfbf;
+                border-radius: 10px;
+                gridline-color: #f2e8cc;
+                alternate-background-color: #fffaf0;
+                selection-background-color: #ffe9a8;
+                selection-color: #3f3427;
+            }
+            QTableWidget::item {
+                color: #3f3427;
+                padding: 6px 10px;
+                border-bottom: 1px solid #f6eed8;
+            }
+            QHeaderView::section {
+                background: #fff4cf;
+                color: #6b5a3a;
+                border: none;
+                border-bottom: 1px solid #eadfbf;
+                padding: 8px 10px;
+                font-weight: 600;
+            }
+            QScrollBar:vertical {
+                background: #fffdf5;
+                width: 10px;
+                margin: 4px 2px;
+            }
+            QScrollBar::handle:vertical {
+                background: #e8d7a8;
+                min-height: 28px;
+                border-radius: 5px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            """
+        )
 
     # ------------------------------------------------------------------
     # data display

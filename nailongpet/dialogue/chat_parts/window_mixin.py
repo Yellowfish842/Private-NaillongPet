@@ -8,9 +8,11 @@ from PyQt5.QtWidgets import (QLabel, QTextBrowser, QFrame, QApplication,
                              QToolTip)
 
 from .. import ai_config, avatar as avatar_mod
+from ...windowops import present
 from ..file_extract import describe_file
 from ..markdown_render import _esc_html
 from .common import IMAGE_EXTS, _flatten_for_model
+from .render_mixin import _classic
 
 
 class WindowChromeMixin(object):
@@ -30,7 +32,12 @@ class WindowChromeMixin(object):
         # 真机实测仍拖不进文件）——两层都要关，事件才能上抛到窗口。
         self._view.setAcceptDrops(False)
         self._view.viewport().setAcceptDrops(False)
-        self._view.setStyleSheet("")
+        if _classic(self):
+            # 旧版：消息区透出渐变纸面背景
+            self._view.setStyleSheet(
+                "QTextBrowser{background:transparent; border:none;}")
+        else:
+            self._view.setStyleSheet("")
         self._body_lay.addWidget(self._view, 1)
         self._view.anchorClicked.connect(self._on_anchor_clicked)
         # 悬停在附件 chip 上弹浮动预览（highlighted：进链接发 href、
@@ -38,7 +45,47 @@ class WindowChromeMixin(object):
         self._view.highlighted.connect(self._on_link_hovered)
         # 滚轮监听：滚动期间暂停流式整泡重画（见 _on_view_wheel）
         self._view.viewport().installEventFilter(self)
+        # 右键菜单自定义（默认是 QTextEdit 那套"撤销/粘贴"文本菜单，
+        # 对只读消息区毫无意义）：复制选中/复制该条消息/删除该条消息
+        self._view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._view.customContextMenuRequested.connect(
+            self._on_view_context_menu)
         self._ensure_avatar_resource()
+
+    def _view_message_at(self, pos):
+        """右键坐标 → 命中的视图消息 dict（按渲染时登记的区间查找）。"""
+        pos_in_doc = self._view.cursorForPosition(pos).position()
+        for start, end, msg in getattr(self, "_view_regions", []):
+            if start <= pos_in_doc <= end:
+                return msg
+        return None
+
+    def _on_view_context_menu(self, pos):
+        """消息区右键菜单：贴合聊天场景的少而准的操作。"""
+        from PyQt5.QtWidgets import QMenu
+        menu = QMenu(self._view)
+        cursor = self._view.textCursor()
+        clip = QApplication.clipboard()
+        if cursor.hasSelection():
+            menu.addAction("复制选中", lambda: clip.setText(
+                cursor.selectedText()))
+
+        msg = self._view_message_at(pos)
+        if msg is not None and not msg.get("ghost") \
+                and not msg.get("streaming"):
+            text = str(msg.get("text") or "")
+            if text.strip():
+                label = ("复制该条回复" if msg.get("role") == "assistant"
+                         else "复制该条提问")
+                menu.addAction(label, lambda t=text: clip.setText(t))
+            mid = msg.get("id")
+            if msg.get("role") == "assistant" and mid:
+                menu.addAction("删除该条消息",
+                               lambda m=mid: self._delete_reply_pair(m))
+        if not menu.actions():
+            menu.addAction("复制全部", lambda: clip.setText(
+                self._view.toPlainText()))
+        menu.exec_(self._view.viewport().mapToGlobal(pos))
 
     def _ensure_avatar_resource(self):
         """注册气泡发送者行头像（奶龙 + 我），56px 原图按 28px 显示（高分屏更清晰）。
@@ -129,16 +176,208 @@ class WindowChromeMixin(object):
             path = Path(url.toLocalFile())
             if path.is_file():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        elif url.scheme() in ("img", "dl"):
+            self._on_image_chip(url.scheme(), url.toString())
         elif url.scheme() in ("http", "https"):
-            # 认真模式来源链接：系统浏览器打开
-            QDesktopServices.openUrl(url)
+            self._open_remote_image_or_browser(url.toString())
+
+    # ================= 回答图片 chip（🖼 图标 + ⬇ 下载） =================
+    @staticmethod
+    def _image_chip_parts(scheme, href):
+        """img:/dl: 的 href → (本地路径, 直链)。缺失段为空串。
+
+        参数段在渲染侧 base64url 编码（去 = ），两段以 ~ 分隔；
+        base64 字母表不含 ~，切分无歧义。"""
+        import base64
+        body = str(href)[len(scheme) + 1:]
+        loc_b, _, rem_b = body.partition("~")
+
+        def _dec(b):
+            if not b:
+                return ""
+            try:
+                pad = "=" * (-len(b) % 4)
+                return base64.urlsafe_b64decode(b + pad).decode("utf-8")
+            except Exception:
+                return ""
+        return _dec(loc_b), _dec(rem_b)
+
+    def _on_image_chip(self, scheme, href):
+        local, remote = self._image_chip_parts(scheme, href)
+        if scheme == "dl":
+            self._download_image_to_downloads(local, remote)
+            return
+        # 点 🖼 图标：已缓存 → 本地打开；登记过的缩略图 → 按需下原图
+        # 再打开；都没有 → 浏览器（_open_remote_image_or_browser 三态）
+        if remote:
+            self._open_remote_image_or_browser(remote)
+        elif local and Path(local).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(local))
+
+    def _download_image_to_downloads(self, local, remote):
+        """点 ⬇：把图存到 ~/Downloads。登记过原图的缩略图存原图
+        （没缓存先后台下载，落盘后再存）。"""
+        try:
+            from ..ai_parts.imgfetch import (cached_image_path,
+                                             full_for_preview)
+        except Exception:
+            return
+        orig = full_for_preview(remote) if remote else ""
+        target = orig or remote          # 有原图存原图
+        src = ""
+        if not orig and local and Path(local).is_file():
+            src = local                  # 普通图：气泡里嵌的就是本体
+        if not src and target:
+            src = cached_image_path(target) or ""
+        if not src:
+            target = target or local     # 本体还没缓存：下载后保存
+            if not target:
+                return
+            worker = getattr(self, "_save_dl_worker", None)
+            if worker is not None and worker.isRunning():
+                self._flash_feedback("上一张还在下载，稍等一下再点")
+                return
+            self._set_status("正在下载…")
+            from .img_worker import ImageFetchWorker
+            worker = ImageFetchWorker([target], self)
+            self._save_dl_worker = worker
+
+            def _ready(_url, path):
+                self._save_file_to_downloads(Path(path), target)
+
+            def _done(count):
+                self._set_status("")
+                if not count:
+                    self._flash_feedback("下载失败，稍后再试点一次")
+
+            worker.sig_one.connect(_ready)
+            worker.sig_done_all.connect(_done)
+            self._img_workers = getattr(self, "_img_workers", [])
+            self._img_workers.append(worker)
+            worker.finished.connect(
+                lambda w=worker: self._img_workers.remove(w)
+                if w in self._img_workers else None)
+            worker.start()
+            return
+        self._save_file_to_downloads(Path(src), target or remote)
+
+    def _save_file_to_downloads(self, src, url=""):
+        """复制图片到 ~/Downloads（重名自动加 (1)(2)…），反馈完整路径。"""
+        import shutil
+        from urllib.parse import unquote, urlparse
+        if not src.is_file():
+            self._flash_feedback("文件不在了，保存失败")
+            return None
+        dl = Path.home() / "Downloads"
+        try:
+            dl.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            dl = Path.home()
+        stem = ""
+        if url:
+            try:
+                stem = unquote((urlparse(url).path or "").rsplit("/", 1)[-1])
+            except Exception:
+                stem = ""
+        stem = "".join(c for c in stem if c not in '\\/:*?"<>|').strip()
+        stem = stem[:60] or src.stem or "图片"
+        tail = stem.rsplit(".", 1)
+        if len(tail) == 2 and 1 <= len(tail[1]) <= 5 and tail[1].isalnum():
+            name = stem                       # 直链名自带扩展名
+        else:
+            name = stem + (src.suffix.lower() or ".png")
+        base, dot, ext = name.rpartition(".")
+        if not dot:
+            base, ext = name, ""
+        dest = dl / name
+        n = 1
+        while dest.exists():
+            dest = dl / (("%s(%d).%s" % (base, n, ext)) if ext
+                         else "%s(%d)" % (base, n))
+            n += 1
+        try:
+            shutil.copy2(str(src), str(dest))
+        except OSError as e:
+            self._flash_feedback("保存失败：%s" % e)
+            return None
+        self._flash_feedback("已保存到 %s" % dest)
+        return dest
+
+    def _open_remote_image_or_browser(self, target):
+        """点气泡里的图：已登记的原图先按需下载（落 image_cache）再
+        本地打开；已缓存或不是登记过的原图 → 原行为（浏览器打开）。
+
+        壁纸轻量预览链路（2026-12-11）：fetch_image 用缩略图校验并登记
+        原图映射，回答嵌缩略图；用户这一刻点图才下载几 MB 的原图。
+        """
+        try:
+            from ..ai_parts.imgfetch import (cached_image_path,
+                                             is_registered_original)
+        except Exception:
+            QDesktopServices.openUrl(QUrl(target))
+            return
+        local = cached_image_path(target)
+        if local:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(local)))
+            return
+        if not is_registered_original(target):
+            QDesktopServices.openUrl(QUrl(target))
+            return
+        worker = getattr(self, "_orig_fetch_worker", None)
+        if worker is not None and worker.isRunning():
+            return                      # 同一张原图正在下载，不重复开线程
+        self._set_status("正在下载原图…")
+        from .img_worker import ImageFetchWorker
+        worker = ImageFetchWorker([target], self)
+        self._orig_fetch_worker = worker
+
+        def _ready(_url, path):
+            self._set_status("")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            self._flash_feedback("原图已下载并打开")
+
+        def _done(count):
+            if not count:
+                self._set_status("")
+                # 下载失败（图源挂了）：退回浏览器看能不能在线打开
+                QDesktopServices.openUrl(QUrl(target))
+
+        worker.sig_one.connect(_ready)
+        worker.sig_done_all.connect(_done)
+        # 挂进统一收尸列表：关窗口时 stop()+wait()（closeEvent）
+        self._img_workers = getattr(self, "_img_workers", [])
+        self._img_workers.append(worker)
+        worker.finished.connect(
+            lambda w=worker: self._img_workers.remove(w)
+            if w in self._img_workers else None)
+        worker.start()
 
     # ================= 附件 chip 悬停预览 =================
+    @staticmethod
+    def _href_str(link):
+        """highlighted 信号参数量成 href 字符串：Qt5 的 highlighted
+        可能给 QUrl 也可能给 str（PyQt 的 str(QUrl) 是 repr，直接
+        str() 会把 'attach:3' 变成 "PyQt5.QtCore.QUrl('attach:3')"，
+        必须走 toString()）。"""
+        if link is None:
+            return ""
+        if hasattr(link, "toString"):
+            try:
+                return str(link.toString())
+            except Exception:
+                return ""
+        return str(link)
+
     def _on_link_hovered(self, link):
-        """鼠标悬停消息区链接：attach: 开头 = 附件 chip → 弹浮动预览；
-        悬停其它链接或移开（发空串）→ 收起预览。"""
-        s = str(link or "")
-        path = self._attach_hrefs.get(s) if s.startswith("attach:") else None
+        """鼠标悬停消息区链接：attach: 附件 chip / img: 与 dl: 回答
+        图片 chip → 弹浮动预览（dl: 同样出预览，鼠标从图标挪到下载
+        钮预览不闪断）；悬停其它链接或移开（发空串）→ 收起预览。"""
+        s = self._href_str(link)
+        path = None
+        if s.startswith("attach:"):
+            path = self._attach_hrefs.get(s)
+        elif s.startswith(("img:", "dl:")):
+            path = self._image_chip_parts(s.split(":", 1)[0], s)[0]
         if path and Path(path).exists():
             self._show_attach_preview(path)
         else:
@@ -148,21 +387,36 @@ class WindowChromeMixin(object):
         """在鼠标附近弹出无边框小窗：图片显示大图，文件显示信息卡。"""
         p = Path(path)
         if self._hover_preview is None:
-            lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
-            lbl.setWindowTitle("附件预览")
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setMargin(4)
+            if _classic(self):
+                # 旧版：无边框奶黄小卡（QSS 圆角描边，padding 8px 四周）
+                lbl = QLabel("", self, Qt.Tool | Qt.FramelessWindowHint
+                             | Qt.WindowStaysOnTopHint)
+                lbl.setStyleSheet(
+                    "QLabel{background:#fffdf5; border:1px solid #f0dca6;"
+                    " border-radius:8px; padding:8px; color:#4a3b22;}")
+            else:
+                lbl = QLabel("", self, Qt.Tool | Qt.WindowStaysOnTopHint)
+                lbl.setWindowTitle("附件预览")
+                lbl.setAlignment(Qt.AlignCenter)
+                lbl.setMargin(4)
             self._hover_preview = lbl
         lbl = self._hover_preview
         if p.suffix.lower() in IMAGE_EXTS:
             pm = QPixmap(str(p))
+            if pm.isNull():
+                # heic 等 Qt 不解码的格式：读转码产物再试一次
+                from ..image_convert import convert_image
+                converted = convert_image(str(p))
+                if converted:
+                    pm = QPixmap(converted)
             if pm.isNull():
                 self._hide_attach_preview()
                 return
             pm = pm.scaled(280, 280, Qt.KeepAspectRatio,
                            Qt.SmoothTransformation)
             lbl.setPixmap(pm)
-            lbl.resize(pm.size() + QSize(12, 12))
+            lbl.resize(pm.size() + QSize(16, 16) if _classic(self)
+                       else pm.size() + QSize(12, 12))
         else:
             try:
                 meta = describe_file(str(p))
@@ -203,7 +457,199 @@ class WindowChromeMixin(object):
         except RuntimeError:
             pass
 
+    # ================= 模型/账号快速切换（会话级多账号） =================
+    def _build_model_switcher(self):
+        """工具行的模型切换钮：按钮 + 「文件夹式」层级菜单。
 
+        2026-12-09 改版（用户要求）：一个接口账号 = 一个可收起的子菜单
+        （像文件夹），悬停账号名展开它的模型清单、移开自动收起——
+        单账号模型再多也不会把下拉撑爆。选某个模型 = 当前对话改用该
+        账号的 Key + 该模型（写进会话 brain，只影响这一个对话，实现
+        「每个对话独立切模型/换 Key」）。
+        """
+        from PyQt5.QtWidgets import QToolButton, QMenu
+        btn = QToolButton()
+        btn.setPopupMode(QToolButton.InstantPopup)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(
+            "切换当前对话用的模型/接口账号（账号是文件夹，悬停展开）。\n"
+            "只影响这个对话；想新增或编辑账号，去「设置」的接口账号库。")
+        btn.setMenu(QMenu(btn))
+        btn.setMaximumWidth(190)       # 长模型名省略号显示，不撑爆工具行
+        self._cmb_model = btn          # 属性名沿用（多处调用刷新）
+        self._refresh_model_switcher()
+        return btn
+
+    @staticmethod
+    def _elide(text, limit=18):
+        t = (text or "").strip()
+        return t if len(t) <= limit else t[:limit - 1] + "…"
+
+    def _refresh_model_switcher(self):
+        """按账号库 + 当前会话选择重填「账号文件夹」菜单与按钮文本。"""
+        btn = getattr(self, "_cmb_model", None)
+        if btn is None:
+            return
+        cfg = ai_config.load_config()
+        accounts = ai_config.get_accounts(cfg)
+        brain = (self._session or {}).get("brain") or {}
+        cur_acc = str(brain.get("account_id") or "").strip()
+        cur_model = str(brain.get("model") or "").strip()
+        # 会话未显式选过 → 落到全局当前连接（默认账号 + 当前模型）
+        if not cur_acc:
+            act = ai_config.active_account(cfg)
+            cur_acc = act["id"] if act else ""
+        if not cur_model:
+            cur_model = str(cfg.get("model") or "").strip()
+        menu = btn.menu()
+        # clear() 只摘除 action、不销毁旧子菜单（Qt 把 ownership 置 0 后旧
+        # QMenu 仍挂在 menu 的父子链上）。刷新频繁时会越积越多，还可能干扰
+        # findChildren 之类的查找，这里显式销毁上一轮的子菜单。
+        for act in menu.actions():
+            sm = act.menu()
+            if sm is not None:
+                sm.setParent(None)
+                sm.deleteLater()
+        menu.clear()
+        if not accounts:
+            btn.setText("未登录")
+            btn.setEnabled(False)
+            act = menu.addAction("未登录 · 去「设置」添加账号")
+            act.setEnabled(False)
+            return
+        btn.setEnabled(True)
+        cur_acc_name = ""
+        for acc in accounts:
+            models = ai_config.account_models(acc)
+            # 当前会话模型即使不在账号清单里也要能显示（手动改过的模型）
+            if acc["id"] == cur_acc and cur_model and cur_model not in models:
+                models = [cur_model] + models
+            is_cur = acc["id"] == cur_acc
+            if is_cur:
+                cur_acc_name = acc.get("name") or ""
+            sub = menu.addMenu("%s（%d 个模型）%s" % (
+                acc["name"], len(models), " ·当前" if is_cur else ""))
+            sub.setToolTip("「%s」的模型文件夹：悬停展开，滚轮翻页"
+                           % acc["name"])
+            self._fill_account_folder(sub, acc, models,
+                                      cur_model if is_cur else "")
+        # 按钮显示当前生效选择（过长省略号；账号名放悬停提示里）
+        btn.setText(self._elide(cur_model or cur_acc_name or "选择模型"))
+        btn.setToolTip(
+            "当前：%s · %s\n账号是文件夹，悬停展开模型清单（可滚动）；"
+            "只影响这个对话。\n想新增或编辑账号，去「设置」的接口账号库。"
+            % (self._elide(cur_acc_name or "默认账号", 20),
+               cur_model or "默认模型"))
+
+    def _fill_account_folder(self, sub, acc, models, cur_model):
+        """往账号「文件夹」子菜单里塞一个可滚动的模型列表。
+
+        一个接口可能拉回几百个模型：普通 QMenu 会把几百行直接铺满
+        屏幕，所以子菜单内容改用内嵌 QListWidget（QWidgetAction）——
+        高度封顶约 360px，滚轮/方向键翻页，当前项加粗 + ✓ 置顶区，
+        点一下即生效并收起全部菜单。
+        """
+        from PyQt5.QtWidgets import QWidgetAction, QListWidget, QListWidgetItem
+        if not models:
+            a0 = sub.addAction("（该账号没有模型清单）")
+            a0.setEnabled(False)
+            return
+        try:
+            classic = self._is_classic()
+        except Exception:
+            classic = False
+        hover = "#fff4d6" if classic else "#e8f0fe"
+        sel = "#ffedb3" if classic else "#d3e3fd"
+        lw = QListWidget()
+        lw.setFrameShape(QFrame.NoFrame)
+        lw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lw.setFocusPolicy(Qt.NoFocus)
+        row_h = 26
+        lw.setFixedHeight(min(360, len(models) * row_h + 8))
+        lw.setFixedWidth(240)
+        lw.setStyleSheet(
+            "QListWidget{background:transparent; border:none; outline:0;}"
+            "QListWidget::item{padding:4px 10px; border-radius:6px;}"
+            "QListWidget::item:hover{background:%s;}"
+            "QListWidget::item:selected{background:%s;}" % (hover, sel))
+        for m in models:
+            picked = bool(cur_model) and m == cur_model
+            it = QListWidgetItem(("✓ " if picked else "") + m)
+            it.setData(Qt.UserRole, m)
+            it.setToolTip(m)
+            lw.addItem(it)   # 必须先入列，setCurrentItem 对未添加的项无效
+            if picked:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+                lw.setCurrentItem(it)
+                lw.scrollToItem(it)
+        lw.itemClicked.connect(
+            lambda it, aid=acc["id"], s=sub:
+            self._pick_model_from_folder(it, aid, s))
+        lw.itemActivated.connect(
+            lambda it, aid=acc["id"], s=sub:
+            self._pick_model_from_folder(it, aid, s))
+        wa = QWidgetAction(sub)
+        wa.setDefaultWidget(lw)
+        sub.addAction(wa)
+
+    def _pick_model_from_folder(self, item, acc_id, sub):
+        """点中文件夹列表里的模型：收起全部菜单并应用选择。"""
+        model = item.data(Qt.UserRole) if item is not None else None
+        if not model:
+            return
+        try:
+            sub.closeAll()          # 收起整条弹出菜单链
+        except Exception:
+            pass
+        self._apply_model_choice(acc_id, model)
+
+    def _apply_model_choice(self, acc_id, model):
+        """在菜单里点中某账号的某模型：写进当前会话 brain 并即时生效。"""
+        if self._session is not None:
+            brain = self._session_brain_of(self._session)
+            brain["account_id"] = acc_id
+            brain["model"] = model
+            self._session["brain"] = dict(brain)
+            self._session_sync()
+        else:
+            cfg = ai_config.load_config()
+            cfg["model"] = model
+            ai_config.set_active_account(cfg, acc_id)
+            acct = ai_config.get_account(cfg, acc_id)
+            if acct is not None:
+                ai_config.apply_account(cfg, acct)
+            ai_config.save_config(cfg)
+        self.refresh_config()
+        self._trace_event("model_switch", account=acc_id, model=model)
+        acc_name = ""
+        acct = ai_config.get_account(ai_config.load_config(), acc_id)
+        if acct is not None:
+            acc_name = acct.get("name") or ""
+        self._flash_feedback("这个对话已切到「%s」用 %s · %s"
+                             % ((self._session or {}).get("title")
+                                or "当前对话", acc_name or acc_id, model))
+        self._refresh_model_switcher()
+
+
+
+    # ================= 聊天窗口拖动 =================
+    def _drag_chat_window(self, x, y):
+        """拖动标题栏；越过边界后立即按阻力返回，不使用慢动画。
+
+        classic 无边框窗的 TitleBar.mouseMoveEvent 依赖本方法
+        （minimal 用系统标题栏拖动，不会走到这里）。"""
+        bounds = self.screen().availableGeometry() if self.screen() else None
+        if bounds is None:
+            self.move(x, y)
+            return
+        max_x = bounds.right() - self.width() + 1
+        max_y = bounds.bottom() - self.height() + 1
+        clamped_x = max(bounds.left(), min(int(x), max_x))
+        clamped_y = max(bounds.top(), min(int(y), max_y))
+        # 严格钳制：不会把标题栏拖到屏幕外，也不会产生页面级过冲。
+        self.move(clamped_x, clamped_y)
 
     # ================= 打开 =================
     def _show_caps_notice(self, msg):
@@ -222,24 +668,23 @@ class WindowChromeMixin(object):
         """打开窗口。配置刚被改过（比如刚登录）时重新加载。"""
         was_logged = bool(self._cfg.get("api_key"))
         self._cfg = self._effective_cfg()
-        self._sync_serious_btn()   # 认真模式按钮跟随最新配置
         self._ensure_user_profile_once()
         if ai_config.is_logged_in(self._cfg):
             if not was_logged and not self._history:
                 self.show_bubble("咔嚓——大脑通电成功！快问我点什么～")
             self._set_status("")
         else:
-            self._set_status("未登录：点「大脑设置」填接口密钥就能聊啦")
+            self._set_status("未登录：点「设置」填接口密钥就能聊啦")
         # CapsLock 兜底模块的通知走本窗口状态栏（幂等注册）
         try:
             from ..capslock_fallback import set_notice_callback
             set_notice_callback(self._show_caps_notice)
         except Exception:
             pass
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self._input.setFocus()
+        # 统一走呈现层：macOS 上最小化过的窗口直接 show() 不会离开
+        # Dock（2026-12-09 用户反馈「最小化之后页面就无法再次打开」），
+        # present() 会先清最小化位再 show/raise/activate。
+        present(self, self._input)
 
     def _ensure_user_profile_once(self):
         """新用户初始化：首次打开聊天且未确认过头像时，弹一次选头像。
@@ -296,6 +741,11 @@ class WindowChromeMixin(object):
 
     def closeEvent(self, e):
         self._stream_generation += 1
+        # 会话表防抖落盘（_sessions_flush_later）：关窗前把未写的脏数据
+        # 强制刷进去，300ms 窗口期内退出也不丢最后一次改动
+        flush = getattr(self, "_sessions_flush_now", None)
+        if callable(flush):
+            flush()
         if self._stream_start is not None:
             if self._client is not None:
                 self._client.cancel()

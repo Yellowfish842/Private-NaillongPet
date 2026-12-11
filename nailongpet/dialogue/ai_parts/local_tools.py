@@ -86,7 +86,8 @@ def _tool_search_materials(args, config):
     try:
         hits = svc.search_hits(query, limit=5)
     except Exception as e:
-        return "资料库检索失败（%s）。请凭已有知识回答。" % e
+        return ("资料库检索失败（%s）。可换一个关键词重试，或改用 "
+                "web_search；都不行再凭已有知识回答并注明。" % e)
     if not hits:
         return ("资料库里没有找到与「%s」相关的资料。可以换更核心的关键词"
                 "再试一次，或凭已有知识回答并注明出处不是课件。" % query)
@@ -106,12 +107,14 @@ def _tool_search_materials(args, config):
 
 
 def _parse_schedule_day(raw):
-    """date 参数：today / tomorrow / YYYY-MM-DD；无效返回 None。"""
+    """date 参数：today/今天 / tomorrow/明天 / 后天 / YYYY-MM-DD；无效返回 None。"""
     text = str(raw or "").strip().lower()
     if text in ("", "today", "今天"):
         return date.today()
     if text in ("tomorrow", "明天"):
         return date.today() + timedelta(days=1)
+    if text in ("day after tomorrow", "后天"):
+        return date.today() + timedelta(days=2)
     try:
         return date.fromisoformat(text[:10])
     except ValueError:
@@ -259,12 +262,101 @@ def _wmo_text(code):
         return ""
 
 
+# 风向角（气象来向，0°=北）→ 八方位中文风名
+_WIND_DIRS = ("北", "东北", "东", "东南", "南", "西南", "西", "西北")
+
+
+def _wind_text(deg, speed):
+    """风向角 + 风速 → 「北风11km/h」；数值缺失时尽量给能给的。"""
+    try:
+        spd = float(speed)
+    except (TypeError, ValueError):
+        spd = 0.0
+    try:
+        name = _WIND_DIRS[int(((float(deg) + 22.5) % 360) // 45)]
+    except (TypeError, ValueError):
+        name = ""
+    return "%s风%.0fkm/h" % (name, spd)
+
+
+def _hourly_lines(hourly, day):
+    """Open-Meteo hourly 数据 → 目标日期逐小时预报文本（每天 ≤24 行）。
+
+    查今天时从当前小时起（过去时段无意义）；查未来超预报范围返回
+    人话提示，模型据此降级。逐小时明细是「天气具体到小时」类问题
+    的直接答案来源（2026-12-07 质量升级：此前工具只回日级
+    min/max，模型拿不到分时数据，回答质量明显低于能直接抓取
+    Open-Meteo hourly 接口的 Agent）。
+    """
+    times = [str(t) for t in (hourly.get("time") or [])]
+    prefix = day.isoformat()
+    idx = [i for i, t in enumerate(times) if t.startswith(prefix)]
+    if day == date.today():
+        now_h = datetime.now().hour
+        idx = [i for i in idx
+               if len(times[i]) >= 13 and int(times[i][11:13]) >= now_h]
+    if not idx:
+        return ["（%s 没有逐小时数据——超出预报范围，可改用 web_search"
+                " 搜索「%s天气」。）" % (prefix, prefix)]
+
+    def _seq(key):
+        return hourly.get(key) or []
+
+    def _num(key, i):
+        try:
+            return float(_seq(key)[i])
+        except (TypeError, ValueError, IndexError):
+            return None
+
+    def _at(key, i):
+        seq = _seq(key)
+        return seq[i] if i < len(seq) else None
+
+    lines = ["【%s（%s）逐小时预报】" % (
+        prefix, WEEKDAY_NAMES[day.isoweekday() - 1])]
+    for i in idx[:24]:
+        hour = times[i][11:16] if len(times[i]) >= 16 else times[i]
+        temp = _num("temperature_2m", i)
+        feels = _num("apparent_temperature", i)
+        prob = _num("precipitation_probability", i)
+        rain = _num("precipitation", i)
+        row = "%s %s" % (hour, _wmo_text(_at("weather_code", i)))
+        if temp is not None:
+            row += " %.0f℃" % temp
+        if feels is not None:
+            row += "（体感%.0f℃）" % feels
+        if prob is not None:
+            row += " 降水概率%.0f%%" % prob
+        if rain is not None:
+            row += " 雨量%gmm" % rain
+        row += " " + _wind_text(_at("wind_direction_10m", i),
+                                _at("wind_speed_10m", i))
+        lines.append(row)
+    lines.append("（逐小时为数值预报，起报有固定时点，降水时段可能有"
+                 "一两个小时摆动；可把以上数据整理成表格回答用户。）")
+    return lines
+
+
 def _tool_get_weather(args, config):
-    """get_weather 执行体：Open-Meteo 地理编码 + 当前/今明两天预报。"""
+    """get_weather 执行体：Open-Meteo 地理编码 + 实况/三日概况/逐小时。
+
+    date（今天/明天/后天/YYYY-MM-DD）圈定目标日；hourly=true 时附带
+    目标日逐小时明细（温度/体感/降水概率/雨量/风向风速）。模型问
+    「明天天气具体到小时」→ date=tomorrow + hourly=true 一次拿全。
+    """
     if requests is None:
-        return "缺少 requests 库，天气查询不可用。请凭已有知识回答并注明。"
+        return ("缺少 requests 库，天气查询不可用。可改用 web_search 搜"
+                "「%s 天气」，再不行凭已有知识回答并注明。" % name)
     location = (str(args.get("location") or "").strip()
                 or str(config.get("weather_location") or "杭州"))
+    day = _parse_schedule_day(args.get("date"))
+    if day is None:
+        return ("date 参数无效：用 today/tomorrow/后天/YYYY-MM-DD，"
+                "或不填查今天。")
+    hourly_flag = args.get("hourly")
+    if not isinstance(hourly_flag, bool):
+        hourly_flag = str(hourly_flag or "").strip().lower() in (
+            "true", "1", "yes", "on", "y")
     try:
         geo = requests.get(
             "https://geocoding-api.open-meteo.com/v1/search",
@@ -280,19 +372,26 @@ def _tool_get_weather(args, config):
                 "也可以用 web_search 搜索。" % location)
     spot = results[0]
     name = spot.get("name") or location
+    # 预报天数：默认 2（今天+明天）；要逐小时或查后天及更晚时拉长范围
+    # （Open-Meteo 上限 7 天，16 天档只有日级，不取）
+    horizon = max(2, min(7, (day - date.today()).days + 2))
+    params = {
+        "latitude": spot.get("latitude"),
+        "longitude": spot.get("longitude"),
+        "current": "temperature_2m,apparent_temperature,"
+                   "relative_humidity_2m,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_max,"
+                 "temperature_2m_min,precipitation_probability_max",
+        "timezone": "auto", "forecast_days": horizon,
+    }
+    if hourly_flag:
+        params["hourly"] = ("temperature_2m,apparent_temperature,"
+                            "precipitation_probability,precipitation,"
+                            "weather_code,wind_speed_10m,"
+                            "wind_direction_10m")
     try:
-        data = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": spot.get("latitude"),
-                "longitude": spot.get("longitude"),
-                "current": "temperature_2m,apparent_temperature,"
-                           "relative_humidity_2m,weather_code,wind_speed_10m",
-                "daily": "weather_code,temperature_2m_max,"
-                         "temperature_2m_min,precipitation_probability_max",
-                "timezone": "auto", "forecast_days": 2,
-            },
-            timeout=(5, 8)).json()
+        data = requests.get("https://api.open-meteo.com/v1/forecast",
+                            params=params, timeout=(5, 8)).json()
     except Exception as e:
         return ("天气查询失败（%s）。涉及具体天气的问题可改用 web_search "
                 "搜索「%s 天气」。" % (e, name))
@@ -306,14 +405,17 @@ def _tool_get_weather(args, config):
             current.get("relative_humidity_2m"),
             float(current.get("wind_speed_10m") or 0))
         lines = ["【%s天气】现在：%s" % (name, now_text)]
-        labels = ("今天", "明天")
-        for i in range(min(2, len(daily.get("time") or []))):
+        labels = ("今天", "明天", "后天")
+        for i in range(min(3, len(daily.get("time") or []))):
             lines.append("%s（%s）：%.0f~%.0f°C，%s，降水概率 %s%%" % (
                 labels[i], daily["time"][i],
                 float(daily["temperature_2m_min"][i]),
                 float(daily["temperature_2m_max"][i]),
                 _wmo_text(daily["weather_code"][i]),
-                daily.get("precipitation_probability_max", [""] * 2)[i]))
+                (daily.get("precipitation_probability_max")
+                 or [""] * 3)[i]))
+        if hourly_flag:
+            lines.extend(_hourly_lines(data.get("hourly") or {}, day))
         return "\n".join(lines)
     except (KeyError, TypeError, ValueError, IndexError) as e:
         return ("天气数据解析失败（%s）。可改用 web_search 搜「%s 天气」。"
@@ -417,8 +519,50 @@ def _tool_calculator(args, config):
     return "「%s」= %s" % (raw, value)
 
 
-_PY_TIMEOUT_S = 15          # 子进程执行上限（秒）
+_PY_TIMEOUT_S = 30          # 子进程执行上限（秒，2026-12-10 起允许联网，
+#                            给接口请求留余量）
 _PY_OUTPUT_CHARS = 3000     # 回传给模型的输出上限（字符）
+
+# run_python 真实环境清单（2026-12-10）：此前工具描述只说「png 等可生成」，
+# 模型默认 matplotlib 可用，实测连续 3 轮 ModuleNotFoundError 后降级手写
+# SVG 硬算坐标，画错下标连错 4 轮。经验：harness 必须把沙箱的真实能力
+# 如实喂给模型——这里进程内探测一次已安装的关键库，拼进工具描述。
+_ENV_PROBE_SNIPPET = (
+    "import importlib.util as u;"
+    "print(','.join(m for m in ('matplotlib','numpy','scipy','pandas',"
+    "'sympy','PIL','docx','pptx','xlsxwriter','fpdf','pypdf') "
+    "if u.find_spec(m)))"
+)
+_ENV_HINT_CACHE = {}
+
+
+def python_env_hint():
+    """一句话环境说明（供 run_python 工具描述）：可用库 + 硬约束。"""
+    if "hint" in _ENV_HINT_CACHE:
+        return _ENV_HINT_CACHE["hint"]
+    libs = ""
+    try:
+        import subprocess
+        import sys
+        proc = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", "-c", _ENV_PROBE_SNIPPET],
+            capture_output=True, text=True, timeout=8,
+            stdin=subprocess.DEVNULL)
+        libs = (proc.stdout or "").strip()
+    except Exception:
+        libs = ""
+    if libs:
+        hint = ("沙箱环境：Python 已装 %s；可用 requests 联网（务必给 "
+                "timeout，如 requests.get(url, timeout=15)，适合调公开 "
+                "API/取数据/下载文件）；无 pip（缺库不要硬试，换库或换"
+                "方案）；matplotlib 画图先 matplotlib.use('Agg')，"
+                "保存 png 即作为附件展示给用户。" % libs)
+    else:
+        hint = ("沙箱环境：requests 可用（联网务必给 timeout）、无 pip；"
+                "先 import 探测需要的库，缺库就换方案，不要反复重试。")
+    _ENV_HINT_CACHE["hint"] = hint
+    return hint
+
 
 # ---------------- run_python 产物文件收集（2026-11-29） ----------------
 # 子进程 cwd 固定为专用输出目录；执行前后对目录做快照，新出现/变化的
@@ -468,10 +612,29 @@ def _snapshot_dir(d):
 
 
 def _diff_products(before, after):
-    """执行后新增或内容变化的文件名（按修改时间新→旧）。纯函数。"""
-    names = [n for n, v in after.items() if before.get(n) != v]
+    """执行后新增或内容变化的文件名（按修改时间新→旧）。纯函数。
+
+    中间文件按命名约定剔除（见 is_scratch_name）：草稿数据、临时图
+    不再混进用户可见的附件（2026-12-11 用户反馈"回答里混与话题无关
+    的中间文件"）。
+    """
+    names = [n for n, v in after.items()
+             if before.get(n) != v and not is_scratch_name(n)]
     names.sort(key=lambda n: after[n][0], reverse=True)
     return names[:_RUN_FILES_CAP]
+
+
+# 中间文件命名约定：这类文件是代码跑出来的"半成品"（草稿数据、临时
+# 图、断点文件），不配出现在用户面前。工具描述也照此约定引导模型。
+_SCRATCH_PREFIXES = ("_", "tmp_", "temp_", "scratch_")
+_SCRATCH_EXTS = (".tmp", ".temp", ".part", ".pyc", ".swp",
+                 ".crdownload", ".download")
+
+
+def is_scratch_name(name):
+    """是否中间/临时文件：_ / tmp_ / temp_ / scratch_ 前缀，或明显临时后缀。"""
+    n = str(name or "")
+    return n.startswith(_SCRATCH_PREFIXES) or n.lower().endswith(_SCRATCH_EXTS)
 
 
 def _human_size(n):
@@ -561,7 +724,9 @@ def _tool_run_python(args, config):
                 size = 0
             lines.append("- %s（%s）" % (out_dir / name, _human_size(size)))
         lines.append("（这些文件用户已经能看到，回答里提一句文件名即可，"
-                     "不要把文件内容整段贴进回答。）")
+                     "不要把文件内容整段贴进回答；与用户问题无关的文件"
+                     "不要主动提。下次执行时中间/临时文件请以 _ 开头"
+                     "命名——它们不会展示给用户。）")
         result += "\n".join(lines)
     return result
 
@@ -581,15 +746,18 @@ def _tool_dict_lookup(args, config):
             "https://api.dictionaryapi.dev/api/v2/entries/en/"
             + quote(word), timeout=(5, 10))
     except Exception as e:
-        return "词典查询失败（%s）。可凭已有知识回答，或用 web_search 搜「%s 释义」。" % (e, word)
+        return ("词典查询失败（%s）。可重试一次，或用 web_search 搜"
+                "「%s 释义」；都不行再凭已有知识回答。" % (e, word))
     if resp.status_code == 404:
         return "词典里没有查到「%s」，请确认拼写后再试，或用 web_search 搜索。" % word
     if resp.status_code != 200:
-        return "词典查询失败（HTTP %d）。可凭已有知识回答或改用 web_search。" % resp.status_code
+        return ("词典查询失败（HTTP %d）。可重试或改用 web_search；"
+                "都不行再凭已有知识回答。" % resp.status_code)
     try:
         data = resp.json()
     except ValueError:
-        return "词典返回内容无法解析。可凭已有知识回答或改用 web_search。"
+        return ("词典返回内容无法解析。可重试或改用 web_search；"
+                "都不行再凭已有知识回答。")
     entry = data[0] if isinstance(data, list) and data else None
     if not isinstance(entry, dict):
         return "没有查到「%s」的词条。" % word
@@ -637,13 +805,13 @@ def _wiki_fetch(lang, title):
     shown = (data.get("titles") or {}).get("normalized") or title
     page = ((data.get("content_urls") or {}).get("desktop") or {}).get("page") or url
     text = "【百科 · %s】\n%s\n（来源：%s）" % (shown, extract, page)
-    # 配图直链（原供图优先，缩略图兜底）：模型可用 ![描述](直链) 把
-    # 图片嵌进回答，程序会下载并在气泡里显示（2026-11-29 网络图片呈现）
+    # 配图直链（原供图优先，缩略图兜底）：提示文案与 read_webpage 共用
+    # imgfetch.embed_hint（先 fetch_image 校验再嵌入，2026-12-10 收拢重复）
     img = data.get("originalimage") or data.get("thumbnail") or {}
     img_url = str((img or {}).get("source") or "").strip()
     if img_url.startswith(("http://", "https://")):
-        text += ("\n（条目配图直链，若与回答相关可用 ![描述](%s) 嵌入"
-                 "回答展示给用户）" % img_url)
+        from .imgfetch import embed_hint
+        text += embed_hint([img_url])
     return text
 
 
@@ -662,7 +830,8 @@ def _tool_wiki_summary(args, config):
         if result is not None:
             return result
     return ("百科没有找到「%s」（或当前网络访问不了维基百科）。"
-            "请改用 web_search 搜索，或凭已有知识回答并注明。" % title)
+            "可换条目标题/英文名再试一次，或改用 web_search 查证；"
+            "两条路都试过仍没有，才凭已有知识回答并注明。" % title)
 
 
 # ---------------------------------------------------------------------------
@@ -740,6 +909,112 @@ def _tool_recall(args, config):
 
 
 # ---------------------------------------------------------------------------
+# 第五梯队（Agent 工作流，2026-12-10，对齐 DeepSeek Harness 的 todo_write）：
+# 多步骤任务的持久进度清单。模型整份提交，存 config_dir/todo.json；
+# ChatClient 每次组装 system prompt 时用 todo_prompt_hint 把未完成清单
+# 注入——上下文被压缩、隔几轮回来接着干都不丢进度（学 harness：计划
+# 是持久状态，不是靠模型记忆）。按会话 id 隔离，send_mixin 经
+# config["_session_id"] 传入。
+# ---------------------------------------------------------------------------
+
+TODO_STATUSES = ("pending", "doing", "done")
+_TODO_MARK = {"done": "✅", "doing": "▶", "pending": "⬜"}
+_TODO_MAX_ITEMS = 20
+_TODO_MAX_SESSIONS = 10
+
+
+def _todo_store_path():
+    """任务清单存储：config_dir/todo.json（{会话id: {items, updated}}）。"""
+    from .. import ai_config
+    return ai_config._config_dir() / "todo.json"
+
+
+def _todo_load():
+    import json
+    try:
+        data = json.loads(_todo_store_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _todo_save(store):
+    import json
+    try:
+        _todo_store_path().write_text(
+            json.dumps(store, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _todo_render(items):
+    lines = []
+    for i, it in enumerate(items, 1):
+        mark = _TODO_MARK.get(str(it.get("status")), "⬜")
+        lines.append("%d. %s %s" % (i, mark, it.get("content") or ""))
+    return "\n".join(lines)
+
+
+def _tool_todo_write(args, config):
+    """todo_write 执行体：整份替换本会话的任务清单并持久化。"""
+    items = args.get("items")
+    if not isinstance(items, list) or not items:
+        return None
+    cleaned = []
+    for it in items[:_TODO_MAX_ITEMS]:
+        if not isinstance(it, dict):
+            continue
+        content = str(it.get("content") or "").strip()[:200]
+        status = str(it.get("status") or "pending").strip().lower()
+        if not content:
+            continue
+        if status not in TODO_STATUSES:
+            status = "pending"
+        cleaned.append({"content": content, "status": status})
+    if not cleaned:
+        return None
+    sid = str((config or {}).get("_session_id") or "default")
+    store = _todo_load()
+    store[sid] = {"items": cleaned,
+                  "updated": datetime.now().isoformat(timespec="seconds")}
+    if len(store) > _TODO_MAX_SESSIONS:      # 裁剪到最近更新的 N 个会话
+        newest = sorted(store.items(),
+                        key=lambda kv: str(kv[1].get("updated") or ""),
+                        reverse=True)[:_TODO_MAX_SESSIONS]
+        store = dict(newest)
+    if not _todo_save(store):
+        return "任务清单没保存成功（磁盘错误），本轮请口头汇报进度。"
+    done = sum(1 for it in cleaned if it["status"] == "done")
+    text = "【任务清单已更新（%d/%d 完成）】\n%s" % (
+        done, len(cleaned), _todo_render(cleaned))
+    if done == len(cleaned):
+        text += "\n（全部完成，可以向用户交付成果了。）"
+    else:
+        text += ("\n（继续推进：每完成一步就用 todo_write 提交更新过状态"
+                 "的整份清单，不要只记在脑子里。）")
+    return text
+
+
+def todo_prompt_hint(config):
+    """本会话未完成的任务清单 → system prompt 注入文本；无则返回 ''。"""
+    try:
+        sid = str((config or {}).get("_session_id") or "")
+        if not sid:
+            return ""
+        entry = _todo_load().get(sid)
+        items = (entry or {}).get("items") or []
+        if not items or all(str(i.get("status")) == "done" for i in items):
+            return ""
+        return ("【任务进度】本会话有一份进行中的任务清单（你此前用 "
+                "todo_write 建立）：\n%s\n请接着推进未完成项，每完成一步"
+                "用 todo_write 提交更新后的整份清单。" % _todo_render(items))
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------------------
 # 注册表：name → definition/handler/timeout/status/invalid_msg
 # 合并进 ai_parts/tools.py 的 TOOLS，payload 组装与分发自动跟随。
 # ---------------------------------------------------------------------------
@@ -782,7 +1057,7 @@ def _local_defs():
                         "date": {
                             "type": "string",
                             "description": ("查某天：today / tomorrow / "
-                                            "YYYY-MM-DD；缺省查今天"),
+                                            "后天 / YYYY-MM-DD；缺省查今天"),
                         },
                         "week": {
                             "type": "integer",
@@ -809,8 +1084,12 @@ def _local_defs():
             "function": {
                 "name": "get_weather",
                 "description": (
-                    "查询城市当前天气和今明两天预报。用户问天气、要不要"
-                    "带伞穿衣时调用；查不到再考虑 web_search。"
+                    "查询城市天气实况、未来几天概况与逐小时预报。用户问"
+                    "天气、要不要带伞穿衣时调用；问「明天/后天/某个日期」"
+                    "的天气时把 date 设为对应日期；要「具体到小时/几点"
+                    "下雨/早晚多少度」这类分时细节时，把 hourly 设为 true"
+                    "（返回每小时温度、体感、降水概率、雨量和风，据此"
+                    "可整理成逐小时表格回答）。查不到再考虑 web_search。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -818,6 +1097,17 @@ def _local_defs():
                         "location": {
                             "type": "string",
                             "description": "城市名（如「杭州」）；不填用默认城市",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": ("查哪一天：today / tomorrow / "
+                                            "后天 / YYYY-MM-DD；不填按今天"),
+                        },
+                        "hourly": {
+                            "type": "boolean",
+                            "description": ("true=附带目标日的逐小时明细；"
+                                            "用户要分时细节（具体到小时、"
+                                            "几点下雨）时才开"),
                         },
                     },
                 },
@@ -849,13 +1139,19 @@ def _local_defs():
             "function": {
                 "name": "run_python",
                 "description": (
-                    "在隔离的 Python 子进程里执行一段代码并返回输出。适合"
-                    "calculator 表达不了的精确计算、日期推算、数据/文本"
-                    "处理，以及生成文件：代码里把文件写进当前工作目录"
-                    "（如 open('result.csv','w')），执行后新文件会自动"
-                    "作为附件卡片展示给用户（txt/csv/json/html/png 等，"
-                    "依赖库可用时 docx/xlsx 也可以）。代码必须 print() "
-                    "结果；不要联网、不要执行任何破坏性操作。"
+                    "在隔离的 Python 子进程里执行一段代码并返回输出（含 "
+                    "stderr，报错信息会原样回传给你）。适合 calculator "
+                    "表达不了的精确计算、日期推算、数据/文本处理、联网取"
+                    "数据（requests 已装，务必给 timeout，可作为 web_fetch "
+                    "不够用时的通用逃生舱：curl 探链接、解析 JSON、批量"
+                    "校验图片直链都行），以及生成文件：代码里把文件写进"
+                    "当前工作目录（如 open('result.csv','w')），执行后新"
+                    "文件会自动作为附件卡片展示给用户（txt/csv/json/html/"
+                    "png 等，依赖库可用时 docx/xlsx 也可以）。⚠️ 只有和"
+                    "用户需求直接相关的成品才用普通文件名；中间数据、缓存、"
+                    "临时图一律加 _ 前缀（如 _data.json）或用 .tmp 后缀——"
+                    "这类文件不会被展示给用户。代码必须 print() 结果；"
+                    "不要执行删除等破坏性操作。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -958,6 +1254,46 @@ def _local_defs():
                 },
             },
         },
+        # ---- 第五梯队（Agent 工作流）----
+        "todo_write": {
+            "type": "function",
+            "function": {
+                "name": "todo_write",
+                "description": (
+                    "多步骤任务的持久进度清单。需要 3 步以上才能完成的"
+                    "任务（找壁纸、做调研、写长报告、多文件生成等）先"
+                    "调用它列出子任务（status=pending），推进时整份提交"
+                    "更新后的清单（doing/pending/done）。清单持久保存、"
+                    "跨轮不丢，是你对抗遗忘的工作台；一步就能答的简单"
+                    "问题不要用它。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "description": "完整任务清单（每次整份替换式提交）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "content": {
+                                        "type": "string",
+                                        "description": "子任务一句话描述",
+                                    },
+                                    "status": {
+                                        "type": "string",
+                                        "enum": ["pending", "doing", "done"],
+                                        "description": "pending 未开始 / doing 进行中 / done 已完成",
+                                    },
+                                },
+                                "required": ["content", "status"],
+                            },
+                        },
+                    },
+                    "required": ["items"],
+                },
+            },
+        },
     }
 
 
@@ -1010,7 +1346,7 @@ LOCAL_TOOLS = {
     "run_python": {
         "definition": _DEFS["run_python"],
         "handler": _tool_run_python,
-        "timeout_s": 25,
+        "timeout_s": 45,    # 子进程 30s 上限 + 联网请求余量
         "status": "正在运行 Python 代码…",
         "invalid_msg": "参数无效：run_python 需要 code 代码。",
         "collect_sources": False,
@@ -1047,6 +1383,16 @@ LOCAL_TOOLS = {
         "timeout_s": 5,
         "status": "正在翻记忆…",
         "invalid_msg": "参数无效。",
+        "collect_sources": False,
+    },
+    # ---- 第五梯队（Agent 工作流）----
+    "todo_write": {
+        "definition": _DEFS["todo_write"],
+        "handler": _tool_todo_write,
+        "timeout_s": 5,
+        "status": "正在更新任务清单…",
+        "invalid_msg": "参数无效：todo_write 需要 items 数组"
+                       "（每项含 content 和 status）。",
         "collect_sources": False,
     },
 }

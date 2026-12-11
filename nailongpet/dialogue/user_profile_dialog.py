@@ -24,10 +24,17 @@ from PyQt5.QtWidgets import (
 )
 
 from . import avatar as avatar_mod
-from .ui_kit import apply_chat_style
+# 2026-12-07 用户要求恢复「奶龙黄」配套皮：样式与标题栏改用 legacy 套件
+from .ui_kit_legacy import apply_chat_style, TitleBar
+
+# 选中卡片的高亮（金褐描边 + 淡金底），未选中为奶白底
+_CARD_SS = (
+    "QFrame#avatarCard{{background:{}; border:{} solid {}; border-radius:12px;}}"
+).format
+
 
 class _AvatarCard(QFrame):
-    """一张可选头像卡：照片 + 名字，点选时用系统边框提示。"""
+    """一张可选头像卡：圆角照片 + 名字，点选高亮。"""
 
     def __init__(self, name, photo_path, on_pick, parent=None):
         super().__init__(parent)
@@ -50,9 +57,15 @@ class _AvatarCard(QFrame):
         pic.setPixmap(pm)
         pic.setFixedSize(96, 96)
         pic.setAlignment(Qt.AlignCenter)
+        pic.setStyleSheet(
+            "border:1px solid #f0e2b6; border-radius:14px;"
+            "background:#ffffff;")
         lay.addWidget(pic, 0, Qt.AlignCenter)
         lab = QLabel(name)
         lab.setAlignment(Qt.AlignCenter)
+        lab.setStyleSheet(
+            "font-size:12px; font-weight:600; color:#8a5a12;"
+            "border:none; background:transparent;")
         lay.addWidget(lab, 0, Qt.AlignCenter)
         self._apply_style()
 
@@ -75,11 +88,9 @@ class _AvatarCard(QFrame):
 
     def _apply_style(self):
         if self._selected:
-            self.setFrameShape(QFrame.Box)
-            self.setLineWidth(2)
+            self.setStyleSheet(_CARD_SS("#fff3cf", "2px", "#e0a92f"))
         else:
-            self.setFrameShape(QFrame.StyledPanel)
-            self.setLineWidth(1)
+            self.setStyleSheet(_CARD_SS("#fffdf5", "1px", "#e8dcb8"))
 
 
 class AvatarPickerDialog(QDialog):
@@ -92,17 +103,21 @@ class AvatarPickerDialog(QDialog):
         self.chosen_path = None        # 对外：确定后生效的头像文件路径
         self._cards = []
 
-        self.setWindowFlags(Qt.Window)
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.setModal(True)
         self.setMinimumWidth(380)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(2, 2, 2, 10)
+        root.setSpacing(0)
+
+        bar = TitleBar("挑一张初始头像" if self._first_time else "换个头像")
+        # 不再放右侧 ✕：mac 左上角红绿灯负责关闭（2026-12-07 去重需求）
+        root.addWidget(bar)
 
         body = QFrame()
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setContentsMargins(18, 8, 18, 6)
         lay.setSpacing(10)
         root.addWidget(body, 1)
 
@@ -125,6 +140,7 @@ class AvatarPickerDialog(QDialog):
         lay.addLayout(row)
 
         # 更换模式：本机图片入口（初始化只给两张预设，保持「二选一」语义）
+        default_card = None
         if not self._first_time:
             btn_local = QPushButton("从本机选一张图片…")
             btn_local.setProperty("role", "ghost")
@@ -133,6 +149,24 @@ class AvatarPickerDialog(QDialog):
             btn_local.setToolTip("选择本机图片作为头像（自动居中裁成方形）")
             btn_local.clicked.connect(self._pick_local)
             lay.addWidget(btn_local)
+
+            # 当前头像若是用户上传的本机照片，追加一张「我的照片」卡片，
+            # 重新打开对话框时不再"消失"（2026-12-09 修复）。
+            current = avatar_mod.user_avatar_path()
+            if current is not None:
+                presets = {Path(p).resolve() for _, p in avatar_mod.PRESET_AVATARS}
+                if current.resolve() not in presets:
+                    card = _AvatarCard("我的照片", current,
+                                       self._on_card_picked)
+                    self._cards.append(card)
+                    row.insertWidget(0, card)
+                    default_card = card
+                else:
+                    # 当前是内置预设：默认高亮对应卡片
+                    for c in self._cards:
+                        if Path(c.photo_path).resolve() == current.resolve():
+                            default_card = c
+                            break
 
         # 状态行（本地图片预览 / 提示）
         self._lbl_preview = QLabel("")
@@ -152,8 +186,11 @@ class AvatarPickerDialog(QDialog):
         btns.addWidget(self._btn_ok)
         lay.addLayout(btns)
 
-        # 初始化模式预选第一张（吴彦祖），避免空选卡死
-        if self._cards:
+        # 默认选中：更换模式高亮「当前头像」；初始化预选第一张（吴彦祖）防呆
+        if default_card is not None:
+            self._on_card_picked(default_card)
+            self._lbl_preview.setText("当前头像：%s" % default_card.name)
+        elif self._cards and self._first_time:
             self._on_card_picked(self._cards[0])
 
     # ---------- 交互 ----------

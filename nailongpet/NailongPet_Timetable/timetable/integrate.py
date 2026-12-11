@@ -15,6 +15,18 @@ def _say(pet, text: str, msec: int = 3000) -> None:
         pass
 
 
+def _present(panel) -> None:
+    """把面板带到前台（含 macOS 最小化恢复；独立运行时退回三件套）。"""
+    try:
+        from ...windowops import present
+    except Exception:
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        return
+    present(panel)
+
+
 class TimetableIntegration(QObject):
     """Own the current timetable panel and close it during app shutdown."""
 
@@ -37,16 +49,12 @@ class TimetableIntegration(QObject):
 
     def open_panel(self):
         if self.panel is not None and not is_deleted(self.panel):
-            self.panel.show()
-            self.panel.raise_()
-            self.panel.activateWindow()
+            _present(self.panel)
             return self.panel
 
         self.panel = self._make_panel()
         self.panel.center_on_screen()
-        self.panel.show()
-        self.panel.raise_()
-        self.panel.activateWindow()
+        _present(self.panel)
         _say(self.pet, "课表已打开", 1500)
         return self.panel
 

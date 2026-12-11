@@ -7,8 +7,19 @@ import time
 from pathlib import Path
 
 from .http import ChatError
+from .imgfetch import (download_image_ex, embed_hint, image_dims,
+                       register_preview)
+from .browser_fetch import BrowserPermissionError
 from .websearch import (LAST_PAGE_IMAGES, _fetch_page_text,
                         web_search)
+
+BROWSER_PERMISSION_MARKER = "【BROWSER_PERMISSION_ERROR】"
+
+
+# fetch_image 校验成功时放本地路径（同 LAST_PAGE_IMAGES 的模块级回传
+# 约定）：ai_client 在 _exec_tool 后读取，把图片本体作为 vision 消息
+# 发回给模型亲眼确认——对齐 DeepSeek Harness 的 read_image 感知回路。
+LAST_FETCHED_IMAGE = []
 
 
 # ---------------------------------------------------------------------------
@@ -20,8 +31,16 @@ from .websearch import (LAST_PAGE_IMAGES, _fetch_page_text,
 # 全文写进临时目录，模型用 read_spill 工具按区间继续读——
 # 避免 8k token 截断让模型只看到前 1/3 内容。
 SPILL_DIR = Path(tempfile.gettempdir()) / "nailongpet_spill"
-SPILL_MAX_CHARS = 3000      # read_webpage 回复里直接附带的头部字符数
-SPILL_PAGE_CHARS = 3000     # read_spill 每次读取的字符数（翻页窗口）
+# 预算对齐 Agent harness（2026-12-07）：harness 的 web_fetch 一次回传
+# 整页，模型一轮就能拿到页面深处表格里的数据；此前 3000/3000 的窗口
+# 让模型读深位置要反复调 read_spill，复杂页面常在轮数耗尽前读不到
+# 目标数据。头部与翻页窗口各放大一倍上下，token 成本只在真读长页时
+# 才多付。
+SPILL_MAX_CHARS = 12000     # read_webpage 回复里直接附带的头部字符数
+SPILL_PAGE_CHARS = 10000    # read_spill 每次读取的字符数（翻页窗口）
+# （v9 各放大一倍：对齐 harness 的 web_fetch 整页回传口径——上下文预算
+# 已放宽到 60k，单页资料窗口不再需要按 24k 预算抠着给，深位置表格数据
+# 一两轮就能读到）
 SPILL_TTL_HOURS = 24        # 落盘文件最长保留时间，过期自动清理
 
 
@@ -58,13 +77,16 @@ def _tool_web_search(args, config):
     try:
         result = web_search(query, config)
     except (ChatError, Exception) as e:
-        return ("搜索失败（%s）。请凭已有知识回答，并注明信息可能过时。" % e)
+        return ("搜索后端失败（%s）。这不是终点：换关键词（精简核心词、"
+                "中文换英文）重试，或用 read_webpage 直接打开已知的权威"
+                "站点/公开数据接口；多种姿势都失败，再退回已有知识作答"
+                "并注明未验证。" % e)
     if not result:
-        return ("没有搜到相关结果。请换更简短的关键词（只留核心词，"
-                "如「杭州明天天气」而不是完整句子）再试一次；"
-                "也可以用 read_webpage 直接打开你知道的权威网站页面"
-                "（如天气/官网类站点）。都没有就凭已有知识回答并注明"
-                "信息可能过时；宁可直接说明没查到，"
+        return ("没有搜到相关结果。换姿势再试：更简短的核心词（如「杭州"
+                "明天天气」而不是完整句子）、英文关键词、或改用 "
+                "read_webpage 直接打开你知道的权威网站/公开数据接口页面"
+                "（天气/图库/官网类站点常能直达）。都试过仍没有，才凭"
+                "已有知识回答并注明信息可能过时；宁可直接说明没查到，"
                 "也不要把不相关的网页当成引用来源。")
     return "【%s 的网络搜索结果】\n%s" % (time.strftime("%Y-%m-%d"), result)
 
@@ -82,17 +104,22 @@ def _tool_read_webpage(args, config):
         return None
     LAST_PAGE_IMAGES[:] = []           # 先清空，防上次抓页残留混入
     try:
-        text = _fetch_page_text(url, max_chars=None)
+        text = _fetch_page_text(url, max_chars=None, config=config)
+    except BrowserPermissionError as e:
+        LAST_PAGE_IMAGES[:] = []
+        return ("%s 浏览器读取失败：%s。普通网页请求的回退情况：%s。"
+                "请明确告知用户浏览器权限不足及上述回退情况，不要声称浏览器读取成功；"
+                "可检查 macOS 自动化权限和浏览器 Apple Events JavaScript 权限。"
+                % (BROWSER_PERMISSION_MARKER, e,
+                   getattr(e, "requests_fallback", "未取得可用正文")))
     except (ChatError, Exception) as e:
         LAST_PAGE_IMAGES[:] = []
-        return ("网页读取失败（%s）。可以依据搜索摘要回答，"
-                "或换一个结果链接再试。" % e)
-    page_imgs = [u for u in LAST_PAGE_IMAGES if u != url][:3]
+        return ("网页读取失败（%s）。先换一个结果链接再读，或直接打开"
+                "该站官网/公开数据接口；仍读不到，才依据搜索摘要回答并"
+                "注明未读到原文。" % e)
+    page_imgs = [u for u in LAST_PAGE_IMAGES if u != url][:6]
     LAST_PAGE_IMAGES[:] = []
-    img_note = ""
-    if page_imgs:
-        img_note = ("\n（页面配图直链，若与回答相关可用 ![描述](链接) 嵌入"
-                    "回答展示给用户：%s）" % " ".join(page_imgs))
+    img_note = embed_hint(page_imgs) if page_imgs else ""
     spill_path, total = _spill_save(text)
     if spill_path is None:          # 全文不长：直接给全文（旧行为）
         return "【网页内容 %s】\n%s%s" % (url, text, img_note)
@@ -134,8 +161,51 @@ def _tool_read_spill(args, config):
     return out
 
 
+def _tool_fetch_image(args, config):
+    """fetch_image 执行体：下载图片直链并校验（Agent 感知回路）。
+
+    成功：结果给出格式/尺寸/大小，并把本地路径放进 LAST_FETCHED_IMAGE
+    ——ai_client 随后把图片本体经 vision 消息发回，模型亲眼确认画面
+    内容后才写进回答。失败：具体原因（HTTP 状态/防盗链假图/超时/超限）
+    作为观察回灌，模型换直链再试；壁纸这类任务明确鼓励连续多试。
+    """
+    url = str(args.get("url") or "").strip()
+    full_url = str(args.get("full_url") or "").strip()
+    LAST_FETCHED_IMAGE[:] = []
+    if not url.startswith(("http://", "https://")):
+        return None
+    path, reason = download_image_ex(url)
+    if path is None:
+        return ("【图片校验失败】%s → %s。\n这不是终点：换下一个候选直链"
+                "继续调 fetch_image 校验（可用 read_webpage 打开壁纸合集、"
+                "图片搜索类页面从「配图直链」里挑新的，也可换关键词重新"
+                "搜索找别的图源站点）。找壁纸常要连续试三五个来源才命中，"
+                "不要失败一两次就放弃，也不要把没校验通过的链接写进回答。"
+                % (url, reason))
+    dims = image_dims(path)
+    size_mb = 0.0
+    try:
+        size_mb = Path(path).stat().st_size / 1048576
+    except OSError:
+        pass
+    LAST_FETCHED_IMAGE[:] = [path]
+    dim_text = ("%d×%d" % dims) if dims else "尺寸未知"
+    full_note = ""
+    if full_url.startswith(("http://", "https://")):
+        register_preview(url, full_url)
+        full_note = ("\n原图直链已登记（%s）：回答里 ![描述](%s) 嵌这张"
+                     "校验过的图即可，用户悬停图标预览、点「⬇ 下载」才"
+                     "下载原图，你不必也不要把原图整张下载一遍。"
+                     % (full_url, url))
+    return ("【图片校验通过】该直链真实可下载：%s（%s，%.1f MB）。"
+            "程序马上会把这张图的本体发给你过目——亲眼确认画面内容就是"
+            "用户要的（人物/画风/清晰度达标）后，再用 ![一句话描述](%s) "
+            "写进回答；不满意就换直链再校验。%s" % (url, dim_text, size_mb,
+                                                url, full_note))
+
+
 def _tool_webpage_def():
-    """web_search / read_webpage / read_spill 的 OpenAI function 定义。"""
+    """web_search / read_webpage / read_spill / fetch_image 的 function 定义。"""
     return {
         "web_search": {
             "type": "function",
@@ -168,6 +238,8 @@ def _tool_webpage_def():
                     "打开一个网页并读取它的正文文字。当搜索结果的摘要里没有"
                     "你需要的具体数据（如温度数值、价格、比分、课程表、详细"
                     "内容）时，用搜索结果里的链接调用它获取页面全文。"
+                    "也支持直接打开返回 JSON 的数据接口链接（如开放天气"
+                    "API），返回原始数据文本，可直接从中读取数值。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -206,6 +278,38 @@ def _tool_webpage_def():
                 },
             },
         },
+        "fetch_image": {
+            "type": "function",
+            "function": {
+                "name": "fetch_image",
+                "description": (
+                    "下载并校验一个图片直链：真实下载、报告格式与尺寸，"
+                    "并把图片本体发回给你亲眼确认画面内容。要找壁纸、"
+                    "插画、照片给用户时，每个准备写进回答的直链都必须先"
+                    "用它校验；校验失败会给出具体原因，换下一个直链继续"
+                    "试（这是正常过程，不是失败终点）。不要凭印象编造"
+                    "直链，只用工具结果给出的图片链接。图库 API 同时有"
+                    "缩略图和原图时（如 safebooru 的 preview_url/file_url、"
+                    "wallhaven 的 thumbnails），url 传缩略图直链、"
+                    "full_url 传原图直链：预览走小图省流量，用户在回答里"
+                    "点图才下载原图。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "图片直链（http/https 开头，指向图片文件本身；有缩略图时优先传缩略图直链）",
+                        },
+                        "full_url": {
+                            "type": "string",
+                            "description": "对应的原图直链（url 传缩略图时必填；程序登记映射，用户点回答里的「⬇ 下载」才下载原图）",
+                        },
+                    },
+                    "required": ["url"],
+                },
+            },
+        },
     }
 
 
@@ -218,7 +322,7 @@ TOOLS = {
         "handler": _tool_web_search,
         "timeout_s": 20,
         "status": "正在搜索: {query}",
-        "invalid_msg": "工具调用参数无效，请直接凭已有知识回答。",
+        "invalid_msg": "参数无效：web_search 需要 query 关键词。请修正参数重试。",
         "collect_sources": True,
     },
     "read_webpage": {
@@ -237,12 +341,22 @@ TOOLS = {
         "invalid_msg": "参数无效：read_spill 需要 read_webpage 结果里给出的 path。",
         "collect_sources": False,
     },
+    "fetch_image": {
+        "definition": _TOOLS["fetch_image"],
+        "handler": _tool_fetch_image,
+        "timeout_s": 20,
+        "status": "正在下载并校验图片…",
+        "invalid_msg": "参数无效：fetch_image 需要 http/https 开头的图片直链 url。",
+        "collect_sources": False,
+    },
 }
 
 
-# 联网工具名单：受「联网搜索」开关与联网轮数上限共同约束的三件套。
+# 联网工具名单：受「联网搜索」开关与联网轮数上限共同约束。
 # 其余工具（计算器/课表/记忆等）不依赖联网，恒可用。
-WEB_TOOL_NAMES = frozenset({"web_search", "read_webpage", "read_spill"})
+# fetch_image 走公网下载，计入联网额度（2026-12-10）。
+WEB_TOOL_NAMES = frozenset({"web_search", "read_webpage", "read_spill",
+                            "fetch_image"})
 
 
 def tool_definitions(include_web=True):
@@ -250,9 +364,25 @@ def tool_definitions(include_web=True):
 
     include_web=False 时只返回本地工具——用户关掉「联网搜索」
     （或联网轮数用尽）后，模型仍能查课表、算数、翻记忆。
+
+    run_python 的定义在出口处追加「真实沙箱环境清单」（local_tools.
+    python_env_hint，进程内探测一次并缓存）：注册表里的静态描述不写死
+    库名，环境探测失败自动降级为通用提示——模型第一次调用就选对库，
+    不再连续撞 ModuleNotFoundError 后手写 SVG 出错（2026-12-10）。
     """
-    return [spec["definition"] for name, spec in TOOLS.items()
-            if include_web or name not in WEB_TOOL_NAMES]
+    from .local_tools import python_env_hint
+    env_hint = python_env_hint()
+    out = []
+    for name, spec in TOOLS.items():
+        if not include_web and name in WEB_TOOL_NAMES:
+            continue
+        d = spec["definition"]
+        if name == "run_python":
+            fn = dict(d.get("function") or {})
+            fn["description"] = (fn.get("description") or "") + env_hint
+            d = dict(d, function=fn)
+        out.append(d)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -282,9 +412,13 @@ def _canonical_args(raw):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
 
 
-MAX_SEARCH_ROUNDS = 4   # 闲聊模式一次回复里联网工具（web 三件套）的轮数上限
-TOTAL_TOOL_CAP = 24     # 全部工具轮数的安全兜底（防模型死循环烧 token；
-#                         v7 随认真模式 max_tool_rounds 6→10 同步放宽）
+MAX_SEARCH_ROUNDS = 16  # 一次回复里联网工具（web 三件套）的轮数上限
+#                         （2026-12-07 对齐 harness 6 轮；v8 6→10；v9
+#                         10→16：与原认真模式 max_tool_rounds 同档，
+#                         主流 Agent 单任务工具回合普遍几十轮起步）
+TOTAL_TOOL_CAP = 64     # 全部工具轮数的安全兜底（防模型死循环烧 token；
+#                         v7 放宽到 24；v8 放到 40；v9 随联网轮 16 +
+#                         本地工具轮 + 查证轮 + 续写/重试余量放到 64）
 
 
 def _extract_sources(result_text, cap=8):
@@ -319,7 +453,7 @@ def _renumber_results(result_text, start):
 
 
 # ---------------------------------------------------------------------------
-# 认真模式来源精选与回答链接清理（2026-11-28）
+# 来源精选与回答链接清理（2026-11-28；v10 起单一模式全量生效）
 #
 # 用户痛点：① 模型有时在回答末尾自写「参考资料/来源」网址清单，与
 # 程序附在气泡下方的来源链接区重复且编号对不上（两处网址互相矛盾）；
@@ -371,7 +505,7 @@ _MD_LINK_LINE_RE = re.compile(
 
 
 def strip_answer_links(text):
-    """清理回答文本里的链接类内容（认真模式完成后调用）。
+    """清理回答文本里的链接类内容（每次回答完成后调用）。
 
     只清「引用清单」性质的内容，正文语义不动：
     1. 末尾的「参考资料/来源」小节：最后一个标题行之后若全是链接类
@@ -439,7 +573,7 @@ def _norm_url(u):
 def filter_useful_sources(sources, reply_text, read_urls=(), cap=8):
     """精选来源：只保留回答真正用到的，而不是检索到的全部网页。
 
-    判定按优先级分两档（对应认真模式的 [n] 引用守则）：
+    判定按优先级分两档（对应 CAPABILITY_PROMPT 的 [n] 引用守则）：
     1. 回答里以 [n] 编号引用的，或被 read_webpage 打开读过正文的
        ——模型明确用到的，最可靠；
     2. 回答文本里出现了完整 URL 的（模型自己列出的参考链接）；

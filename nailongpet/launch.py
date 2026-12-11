@@ -246,6 +246,8 @@ def _token_digest(token: str) -> str:
 class BackgroundControl:
     """由后台实例持有监听 socket；Qt 定时器在主线程处理退出。"""
 
+    _instance = None  # 强引用锚：防止临时实例被 GC 关闭监听句柄
+
     def __init__(self, app):
         from PyQt5.QtCore import QTimer
 
@@ -257,6 +259,7 @@ class BackgroundControl:
         self.server = None
         self.socket_identity = None
         if not self.token and not socket_name and not state_name:
+            print("[NailongPet] 后台控制未启用（进程环境缺少控制参数）", file=sys.stderr, flush=True)
             return
         if (not self.token or not self.socket_path or not self.state_path or os.name == "nt"
                 or self.socket_path != control_socket() or self.state_path != state_file()):
@@ -264,11 +267,36 @@ class BackgroundControl:
         self.timer = QTimer(app)
         self.timer.timeout.connect(self._poll)
         self.timer.start(50)
+        self.heal_timer = QTimer(app)
+        self.heal_timer.timeout.connect(self._heal_socket)
+        self.heal_timer.start(3000)
         self.app = app
         app.aboutToQuit.connect(self.close)
-        QTimer.singleShot(0, self._listen)
+        # 同步绑定：bind 不依赖事件循环。此前用 singleShot(0) 延后执行，
+        # 实测个别环境下单次触发定时器不回调，控制通道永远建不起来。
+        self._listen()
+        BackgroundControl._instance = self
 
-    def _listen(self):
+    def _heal_socket(self):
+        """控制 socket 运行期间被外部误删时自动重新绑定，避免双击被误判为启动失败。"""
+        if self.server is None or self.socket_path is None:
+            return
+        try:
+            info = self.socket_path.lstat()
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISSOCK(info.st_mode) \
+                and (info.st_dev, info.st_ino) == (self.socket_identity or (None, None)):
+            return
+        try:
+            if info is not None and not stat.S_ISSOCK(info.st_mode):
+                return  # 路径被非 socket 文件占用，保守不动
+            self.server.close()
+        except OSError:
+            pass
+        self._listen(exits_on_error=False)
+
+    def _listen(self, exits_on_error: bool = True):
         try:
             self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.server.bind(str(self.socket_path))
@@ -277,10 +305,14 @@ class BackgroundControl:
             os.chmod(self.socket_path, 0o600)
             self.server.listen(8)
             self.server.setblocking(False)
+            print(f"[NailongPet] 后台控制已监听：{self.socket_path}", file=sys.stderr, flush=True)
         except OSError as exc:
             print(f"[NailongPet] 后台控制启动失败：{exc}", file=sys.stderr, flush=True)
             self.close()
-            self.app.exit(1)
+            if exits_on_error:
+                self.app.exit(1)
+            else:
+                self.server = None  # 交给 heal_timer 下一轮重试
 
     def _poll(self):
         if self.server is None:
@@ -527,7 +559,7 @@ def main() -> int:
         metadata = {"pid": process.pid, "project": str(ROOT), "socket": str(control_socket()),
                     "token": token, "token_digest": _token_digest(token), "created": time.time()}
         _atomic_write(state_file(), metadata)
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if _control_request(metadata, "ping"):
                 print(f"[NailongPet] 已在后台启动（PID {process.pid}）。")
@@ -538,7 +570,13 @@ def main() -> int:
                 print(f"[NailongPet] 后台启动失败（退出码 {process.returncode}），日志：{log}")
                 return 1
             time.sleep(0.1)
-        print(f"[NailongPet] 后台启动尚未就绪，请稍后检查状态；日志：{log}")
+        if process.poll() is None:
+            # 进程还活着，只是首次冷启动较慢（例如加载 PyQtWebEngine），
+            # 稍后窗口会自行出现；按成功返回，避免启动器误弹"打开失败"。
+            print(f"[NailongPet] 已在后台启动（PID {process.pid}，较慢）。")
+            print(f"[NailongPet] 日志：{log}")
+            return 0
+        print(f"[NailongPet] 后台启动失败（退出码 {process.returncode}），日志：{log}")
         return 1
     except OSError as exc:
         print(f"[NailongPet] 启动失败：{exc}")

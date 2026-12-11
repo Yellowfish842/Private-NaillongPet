@@ -36,3 +36,6 @@ desktop.ini
 
 # ---- AI 本地记忆（WorkBuddy 项目记忆，不进版本库）----
 .workbuddy/
+
+# ---- ffmpeg/ffprobe 静态二进制（87MB，随便携包分发，不进版本库）----
+/bin/

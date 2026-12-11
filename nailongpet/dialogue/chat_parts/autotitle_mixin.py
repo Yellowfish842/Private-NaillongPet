@@ -24,10 +24,11 @@ class AutoTitleMixin(object):
         cfg["persona_enabled"] = False  # 必须同时关开关：build_system_prompt
                                         # 对「开人设+空人设卡」会回落默认奶龙
                                         # 本体，纪要会带上卖萌语气（2026-12-03）
-        cfg["max_tokens"] = 600
+        cfg["max_tokens"] = 2400       # 与 MEMO_MAX_CHARS=3200 字口径匹配
+                                       # （v9 随纪要上限同步放大）
         cfg["web_search"] = False       # 绝不带工具，防止纪要里再触发搜索
         client = ChatClient(cfg, [],
-            "把下面的对话进展压缩成一段不超过400字的前情纪要，"
+            "把下面的对话进展压缩成一段不超过1600字的前情纪要，"
             "保留：聊过的话题、关键结论、用户提过的个人事实"
             "（名字/偏好/约定）。只输出纪要本身：\n\n"
             + "\n".join(texts[-40:]))
@@ -252,15 +253,14 @@ class AutoTitleMixin(object):
             return False
         self._session_sync()
         g = ai_config.load_config()
-        # 显式初始化两个开关（不读全局）：新建奶龙=闲聊状态，认真模式
-        # 关闭、不扮演角色——别的对话的认真模式/人设不会带进来（#24）
+        # 显式初始化开关（不读全局）：新建奶龙=不扮演角色的基础奶龙，
+        # 别的对话的人设不会带进来（#24；认真模式已于 v10 退役）
         brain = {"persona_enabled": False,      # 默认：无角色扮演的基础奶龙
                  "persona_prompt": "",
                  "temperature": g.get("temperature", 0.8),
-                 "max_tokens": g.get("max_tokens", 1024),
+                 "max_tokens": g.get("max_tokens", 8192),
                  "history_limit": g.get("history_limit", 20),
-                 "web_search": g.get("web_search", True),
-                 "serious_mode": False}
+                 "web_search": g.get("web_search", True)}
         if confirm:
             dlg = self._open_brain_dialog(brain)
             dlg.exec_()

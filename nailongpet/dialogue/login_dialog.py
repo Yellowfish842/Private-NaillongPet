@@ -1,8 +1,10 @@
-"""「奶龙的智能大脑」—— AI 登录 / 设置界面。
+"""「奶龙的智能大脑」—— 当前对话的详细设置（人设 / 随机度 / 联网…）。
 
-两种形态（同一个窗口，登录成功后无缝切换）：
-  - 未登录：填 API Key + 服务商地址，可先「测试连接」
-  - 已登录：显示当前账号信息，可改 Key、调对话细节、退出登录
+2026-12-09 拆分（用户要求）：API 接入（登录、接口账号库、搜索引擎、
+思考模式、聊天记录保留）已从本窗口拆到独立的「设置」窗口
+（settings_dialog.SettingsDialog）集中管理；智能大脑只负责
+「这个奶龙怎么说话」——人设、随机度、联网开关等对话细节。
+未登录时（全局模式）显示引导页，一键跳转「设置」完成接入。
 
 对外：
     dlg = BrainDialog(parent)
@@ -11,23 +13,24 @@
 """
 
 # 拆分说明（2026-11-28）：本文件保留 BrainDialog 的装配、两个
-# 页面构建与状态回填；登录流 / 设置流两个方法组拆到
-# login_parts/ 下，对外名字与行为全部不变：
+# 页面构建与状态回填；设置流方法组拆到 login_parts/ 下，
+# 对外名字与行为全部不变：
 #
-#     login_parts/login_flow_mixin.py     测试连接/拉模型/保存登录/退出 + 后台 worker
-#     login_parts/settings_flow_mixin.py  认真模式状态/锁定/人设联动/保存设置
+#     login_parts/settings_flow_mixin.py  人设联动/保存设置
+#     login_parts/login_flow_mixin.py     登录流（现由 settings_dialog 消费）
+#     login_parts/accounts_flow_mixin.py  账号库流（现由 settings_dialog 消费）
 #
-# 共享常量（PRESETS、认真横幅、蓝色锁定样式）仍在本模块，
+# 共享常量（PRESETS 等）仍在本模块，
 # mixin 运行时经 _main() 延迟读取；方法经 MRO 查找，self 上
 # 的控件与状态属性不区分归属。
-from PyQt5.QtCore import Qt, QSize
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
+    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QPushButton, QComboBox, QSlider, QSpinBox, QPlainTextEdit, QFrame,
-    QStackedWidget, QCheckBox, QScrollArea,
+    QCheckBox, QScrollArea,
 )
 
-from . import ai_config, icons
+from . import ai_config
 from .ui_kit import apply_chat_style
 
 
@@ -42,18 +45,12 @@ PRESETS = [
 
 
 
-from .login_parts.login_flow_mixin import LoginFlowMixin
 from .login_parts.settings_flow_mixin import SettingsFlowMixin
 
 
 
-# 认真模式状态横幅（设置页顶部，仅开启时可见）：设置页不再提供
-# 认真开关——开/关只在聊天窗口「🎯 认真模式」按钮操作，这里如实
-# 反映当前状态并解释本模式的含义。
-_SERIOUS_BANNER_TEXT = (
-    "正在认真中——奶龙已停止角色扮演，化身强力智能助手："
-    "先联网查证再回答，人设口吻暂歇，来源编号见回答末尾。")
-_SERIOUS_BANNER_SS = ""
+# 认真模式（v10 退役）遗留的空样式常量：settings_flow_mixin 仍按名引用，
+# 保留为空串避免旧主题代码报错。
 _LOCK_SLIDER_SS = ""
 _LOCK_SPIN_SS = ""
 _LOCK_CHECK_SS = ""
@@ -61,25 +58,22 @@ _LOCK_PROMPT_SS = ""
 
 
 
-class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
-    """奶龙的智能大脑。
+class BrainDialog(SettingsFlowMixin, QDialog):
+    """奶龙的智能大脑（对话细节）。
 
-    session_brain=None  → 全局模式：编辑全局配置（Key/服务商/对话细节）；
+    session_brain=None  → 全局模式：编辑全局对话细节。未登录时入口侧
+        （聊天窗口 / 右键菜单）会直接转开统一「设置」窗口，本窗恒为
+        对话细节单页。
     session_brain=dict  → 会话模式：编辑某个奶龙（会话）的独立大脑——
-        人设/随机度/回复长度/记忆条数/联网开关/认真模式写回传入的
-        dict（不写全局配置）；API 连接（Key/服务商）与搜索引擎、
-        记住记录仍属全局，相关行隐藏。
+        人设/随机度/回复长度/联网开关写回传入的 dict
+        （不写全局配置）。会话模式不挡登录（连接层与本页无关）。
     persona_locked=True → 会话模式下人设只读（创建后锁定，仅可查看；
         其余参数仍可调整）。新建对话时传 False 允许填写人设。
-    认真模式开启时（全局或会话），设置页顶部显示「正在认真中」蓝色
-    横幅（奶龙停止角色扮演化身强力 AI 助手），被它接管的配置（随机度/
-    回复长度/联网/人设）蓝色锁定并解释原因，显示值=实际生效参数。
-    设置页不提供认真开关——开/关只在聊天窗口「🎯 认真模式」按钮。
     """
 
     # 会话大脑拥有的键（其余设置仍为全局）
     _BRAIN_KEYS = ("persona_enabled", "persona_prompt", "temperature",
-                   "max_tokens", "web_search", "serious_mode")
+                   "max_tokens", "web_search")
 
     def __init__(self, parent=None, session_brain=None, persona_locked=False):
         super().__init__(parent)
@@ -90,8 +84,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
             "这个奶龙的大脑" if session_brain is not None else "奶龙的智能大脑")
         self.setModal(False)
         self.setMinimumWidth(520)
-        self._test_worker = None
-        self._models_worker = None
         self.config_changed = False   # 对外：保存后是否真的改过配置
 
         self._cfg = ai_config.load_config()
@@ -113,134 +105,26 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         # 顶部标语
         banner_text = ("这个奶龙的大脑·人设与参数（每个奶龙独立）"
                        if session_brain is not None
-                       else "我的智能大脑·连接设置")
+                       else "我的智能大脑·对话细节")
         banner = QLabel(banner_text)
         banner.setProperty("role", "title")
         body_lay.addWidget(banner)
 
-        # ---------- 两页：登录页 / 已登录设置页 ----------
-        self._stack = QStackedWidget()
-        body_lay.addWidget(self._stack, 1)
-        self._page_login = self._build_login_page()
+        # 单页：对话细节（2026-12-09 二次改版）。未登录时的「接入」已
+        # 由入口侧直接转开统一「设置」窗口，本窗不再放引导页。
         self._page_settings = self._build_settings_page()
-        self._stack.addWidget(self._page_login)
-        self._stack.addWidget(self._page_settings)
+        body_lay.addWidget(self._page_settings, 1)
 
-        self._refresh_state()
         self._load_values()
 
-    # ================= 页面 1：登录 =================
-    def _build_login_page(self):
-        page = QFrame()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
-
-        hint = QLabel("还没有登录智能助手账号。填好接口密钥，奶龙的大脑就能转起来啦～")
-        hint.setProperty("role", "hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        row = 0
-
-        lab_provider = QLabel("服务商")
-        self._cb_provider = QComboBox()
-        self._cb_provider.setToolTip("选择智能助手服务商，选中后会自动填入地址和默认模型")
-        for name, _, _ in PRESETS:
-            self._cb_provider.addItem(name)
-        self._cb_provider.currentIndexChanged.connect(self._on_provider_changed)
-        grid.addWidget(lab_provider, row, 0)
-        grid.addWidget(self._cb_provider, row, 1, 1, 2)
-        row += 1
-
-        lab_base = QLabel("接口地址")
-        self._ed_base = QLineEdit()
-        self._ed_base.setPlaceholderText("https://api.deepseek.com")
-        self._ed_base.setToolTip("智能助手服务的接口地址，用服务商默认值即可；中转站可填自定义地址")
-        self._ed_base.textEdited.connect(self._on_base_edited)
-        grid.addWidget(lab_base, row, 0)
-        grid.addWidget(self._ed_base, row, 1, 1, 2)
-        row += 1
-
-        lab_key = QLabel("接口密钥")
-        self._ed_key = QLineEdit()
-        self._ed_key.setEchoMode(QLineEdit.Password)
-        self._ed_key.setPlaceholderText("sk-...（保存后存在本机，不上传）")
-        self._ed_key.setToolTip("在服务商官网申请的密钥；只保存在本机，不会上传")
-        btn_eye = QPushButton()
-        btn_eye.setIcon(icons.icon("eye", "#c8860d", 14))
-        btn_eye.setIconSize(QSize(14, 14))
-        btn_eye.setFixedSize(34, 28)
-        btn_eye.setCursor(Qt.PointingHandCursor)
-        btn_eye.setToolTip("显示或隐藏接口密钥")
-        btn_eye.clicked.connect(self._toggle_key_visible)
-        self._eye_btn = btn_eye          # 显隐切换时换图标用
-        grid.addWidget(lab_key, row, 0)
-        grid.addWidget(self._ed_key, row, 1)
-        grid.addWidget(btn_eye, row, 2)
-        row += 1
-
-        lab_model = QLabel("模型")
-        self._cb_model = QComboBox()
-        self._cb_model.setEditable(True)
-        self._cb_model.setToolTip("要调用的模型；可点右侧 ⟳ 拉取列表后选择，也可手动输入")
-        grid.addWidget(lab_model, row, 0)
-        grid.addWidget(self._cb_model, row, 1)
-        self._btn_models = QPushButton("⟳")
-        self._btn_models.setFixedSize(34, 28)
-        self._btn_models.setCursor(Qt.PointingHandCursor)
-        self._btn_models.setToolTip(
-            "拉取这个服务商当前所有可用的模型，点模型框选择")
-        self._btn_models.clicked.connect(self._fetch_models)
-        grid.addWidget(self._btn_models, row, 2)
-        row += 1
-
-        grid.setColumnMinimumWidth(1, 260)
-        lay.addLayout(grid)
-
-        self._lbl_test = QLabel("")
-        self._lbl_test.setProperty("role", "hint")
-        self._lbl_test.setWordWrap(True)
-        lay.addWidget(self._lbl_test)
-
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        self._btn_test = QPushButton("测试连接")
-        self._btn_test.setToolTip("用当前填的配置发一条小消息，验证能不能连通")
-        self._btn_test.clicked.connect(self._test_connection)
-        btns.addWidget(self._btn_test)
-        self._btn_login = QPushButton("登录")
-        self._btn_login.setDefault(True)
-        self._btn_login.setToolTip("保存当前配置，完成接入")
-        self._btn_login.clicked.connect(self._save_login)
-        btns.addWidget(self._btn_login)
-        lay.addLayout(btns)
-
-        # 底部小字
-        tip = QLabel("没有密钥？去服务商官网申请一个就行（兼容接口都可以）")
-        tip.setProperty("role", "hint")
-        tip.setWordWrap(True)
-        lay.addWidget(tip)
-        return page
-
-    # ================= 页面 2：已登录设置 =================
+    # ================= 对话细节页 =================
     def _build_settings_page(self):
         page = QFrame()
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
-        # 认真模式状态横幅：仅开启时可见（设置页无开关，见类注释）
-        self._banner_serious = QLabel(_SERIOUS_BANNER_TEXT)
-        self._banner_serious.setWordWrap(True)
-        self._banner_serious.hide()
-        outer.addWidget(self._banner_serious)
-
-        # 内容放进滚动区：认真模式锁定/人设卡很长时页面照常可滚动查看
-        # （锁定 = 不可编辑 ≠ 不能看）。
+        # 内容放进滚动区：人设卡很长时页面照常可滚动查看。
         # 注意：body 只能挂进 scroll（setWidget 会 reparent）；若先
         # outer.addWidget(body) 再 setWidget，outer 布局残留指向 body
         # 的空壳 item，与 widgetResizable 尺寸计算冲突 → 滚动条不出现
@@ -255,24 +139,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         scroll.setWidget(body)
         scroll.setMinimumHeight(430)
         outer.addWidget(scroll, 1)
-
-        # 账号卡
-        acc = QFrame()
-        acc_lay = QHBoxLayout(acc)
-        acc_lay.setContentsMargins(10, 6, 10, 6)
-        lab = QLabel("已登录")
-        lab.setProperty("role", "title")
-        acc_lay.addWidget(lab)
-        self._lbl_account = QLabel("")
-        self._lbl_account.setProperty("hint", "role")
-        acc_lay.addWidget(self._lbl_account)
-        acc_lay.addStretch(1)
-        btn_logout = QPushButton("退出登录")
-        btn_logout.setProperty("role", "ghost")
-        btn_logout.setToolTip("忘掉这把接口密钥（对话细节设置会保留）")
-        btn_logout.clicked.connect(self._logout)
-        acc_lay.addWidget(btn_logout)
-        lay.addWidget(acc)
 
         # 对话细节
         sec = QLabel("对话细节")
@@ -333,46 +199,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         grid.addWidget(self._ck_web, row, 1)
         row += 1
 
-        # （认真模式没有开关行：开/关只在聊天窗口「🎯 认真模式」按钮；
-        #   开启后这里以顶部横幅 + 蓝色锁定参数如实反映状态）
-
-        # 搜索引擎后端（专业搜索质量远好于免费 Bing）——全局设置，
-        # 会话（奶龙）模式下隐藏（搜索服务账号所有奶龙共用）
-        self._lab_search = QLabel("搜索引擎")
-        self._cb_search = QComboBox()
-        self._cb_search.setToolTip("联网搜索用的后端；免费必应不需要密钥")
-        self._cb_search.addItem("免费必应（无需密钥，质量一般）", "bing")
-        self._cb_search.addItem("博查（国内直连，带智能摘要）", "bocha")
-        self._cb_search.addItem("智谱专业搜索（国内直连）", "zhipu")
-        self._cb_search.addItem("Tavily（海外服务）", "tavily")
-        self._ed_search_key = QLineEdit()
-        self._ed_search_key.setPlaceholderText(
-            "搜索服务接口密钥（选免费必应可不填）")
-        self._ed_search_key.setToolTip("搜索服务的接口密钥；选免费必应时可不填")
-        se = QHBoxLayout()
-        se.addWidget(self._cb_search, 1)
-        se.addWidget(self._ed_search_key, 2)
-        grid.addWidget(self._lab_search, row, 0)
-        grid.addLayout(se, row, 1)
-        row += 1
-
-        # 思考模式（方案十质量改造）：reasoning_effort 透传。全局连接级
-        # 参数（跟模型/网关走，与搜索引擎同层，会话模式下也写全局）。
-        self._lab_reasoning = QLabel("思考模式")
-        self._cb_reasoning = QComboBox()
-        self._cb_reasoning.setToolTip(
-            "回答前让模型先「想一下」再作答：复杂推理/数学/多步问题更准，"
-            "但首字延迟变长。默认关闭；开启后若思考占满输出额度，程序会"
-            "自动加大额度重试，不会出现「只思考不回答」。")
-        self._cb_reasoning.addItem("关闭（默认，响应最快）", "none")
-        self._cb_reasoning.addItem("跟随服务商默认", "")
-        self._cb_reasoning.addItem("低（简短思考）", "low")
-        self._cb_reasoning.addItem("中（推荐）", "medium")
-        self._cb_reasoning.addItem("高（最深入，最慢）", "high")
-        grid.addWidget(self._lab_reasoning, row, 0)
-        grid.addWidget(self._cb_reasoning, row, 1)
-        row += 1
-
         # 随机度
         lab_temp = QLabel("随机度")
         self._sl_temp = QSlider(Qt.Horizontal)
@@ -394,9 +220,9 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         row += 1
 
         # 回复长度/上下文预算/本地读超时不再暴露 UI（用户要求页面精简）：
-        # 闲聊 max_tokens=1024、认真模式 serious_max_tokens=4096、
-        # 上下文预算 8000、读超时 60 全部走配置默认值，代码内部生效。
-        # 仍保留隐藏的 _sp_tokens 控件：认真模式锁定时显示实际生效值。
+        # max_tokens=8192、上下文预算 60000、读超时 180 全部走配置
+        # 默认值，代码内部生效。仍保留隐藏的 _sp_tokens 控件供
+        # _collect_settings 读取现值（保存时原样带回）。
         self._sp_tokens = QSpinBox()
         self._sp_tokens.setRange(64, 8192)
         self._sp_tokens.setSingleStep(64)
@@ -404,43 +230,27 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         self._lbl_tokens_row = QLabel("单次回复上限（令牌数）")
         self._lbl_tokens_row.hide()
 
-        # 记住聊天记录（全局策略；会话模式下隐藏）
-        self._ck_remember = QCheckBox("重启后保留聊天记录")
-        self._ck_remember.setToolTip("重启电脑后是否保留聊天记录")
-        grid.addWidget(self._ck_remember, row, 1)
-        row += 1
+        # 连接层参数（Key/账号库/搜索引擎/思考模式/记住记录）已拆到
+        # 独立「设置」窗口（settings_dialog，2026-12-09 用户要求）。
 
         grid.setColumnMinimumWidth(1, 280)
         lay.addLayout(grid)
 
-        # 会话（奶龙）模式：搜索引擎行仍显示（全局账号所有奶龙共用，
-        # 但在哪里都能配）；「记住聊天记录」为全局策略仍隐藏
-        if self._session_brain is not None:
-            self._ck_remember.hide()
-            if self._persona_locked:
-                # 人设创建后锁定：开关/预设/角色卡全部只读（配色由
-                # _sync_persona_widgets 统一管理）
-                self._ck_persona.setEnabled(False)
-                self._cb_persona_preset.setEnabled(False)
-                lab_prompt.setText("人设卡（已锁定，仅可查看）")
-                self._ed_prompt.setReadOnly(True)
-                lab_lock = QLabel(
-                    "人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
-                    "其余参数仍可随时调整。")
-                lab_lock.setProperty("role", "hint")
-                lab_lock.setWordWrap(True)
-                grid.addWidget(lab_lock, row, 1)
-                row += 1
-
-        # 高级：换服务商 / 换 Key
-        adv = QHBoxLayout()
-        self._btn_edit_account = QPushButton("更换服务商或密钥")
-        self._btn_edit_account.setProperty("role", "ghost")
-        self._btn_edit_account.setToolTip("回到登录页修改接口地址或密钥")
-        self._btn_edit_account.clicked.connect(self._show_login_page)
-        adv.addWidget(self._btn_edit_account)
-        adv.addStretch(1)
-        lay.addLayout(adv)
+        # 会话（奶龙）模式：人设锁定
+        if self._session_brain is not None and self._persona_locked:
+            # 人设创建后锁定：开关/预设/角色卡全部只读（配色由
+            # _sync_persona_widgets 统一管理）
+            self._ck_persona.setEnabled(False)
+            self._cb_persona_preset.setEnabled(False)
+            lab_prompt.setText("人设卡（已锁定，仅可查看）")
+            self._ed_prompt.setReadOnly(True)
+            lab_lock = QLabel(
+                "人设在对话创建时已锁定；想换人设请新建一个奶龙对话，"
+                "其余参数仍可随时调整。")
+            lab_lock.setProperty("role", "hint")
+            lab_lock.setWordWrap(True)
+            grid.addWidget(lab_lock, row, 1)
+            row += 1
 
         lay.addStretch(1)
 
@@ -454,30 +264,9 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         lay.addLayout(btns)
         return page
 
-    # ================= 状态切换 =================
-    def _refresh_state(self):
-        logged = ai_config.is_logged_in(self._cfg)
-        self._stack.setCurrentWidget(
-            self._page_settings if logged else self._page_login)
-
+    # ================= 状态回填 =================
     def _load_values(self):
         cfg = self._cfg
-        # 登录页
-        base = cfg.get("api_base") or ""
-        key = cfg.get("api_key") or ""
-        model = cfg.get("model") or ""
-        idx = len(PRESETS) - 1
-        for i, (_name, p_base, _model) in enumerate(PRESETS):
-            if base.rstrip("/") == p_base.rstrip("/") and p_base:
-                idx = i
-                break
-        self._cb_provider.setCurrentIndex(idx)
-        self._ed_base.setText(base)
-        self._ed_key.setText(key)
-        self._cb_model.clear()
-        self._cb_model.addItem(model or "deepseek-chat")
-
-        # 设置页
         brain = self._session_brain
         if brain is None:
             persona_enabled = bool(cfg.get("persona_enabled", True))
@@ -493,15 +282,6 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
                 "web_search", cfg.get("web_search", True))))
         self._ck_persona.setChecked(persona_enabled)
         self._sync_persona_widgets()
-        # 搜索引擎后端
-        sp = (cfg.get("search_provider") or "bing").strip().lower()
-        idx_s = self._cb_search.findData(sp)
-        self._cb_search.setCurrentIndex(idx_s if idx_s >= 0 else 0)
-        self._ed_search_key.setText(cfg.get("search_api_key") or "")
-        # 思考模式（全局连接级参数，与会话 brain 无关）
-        effort = str(cfg.get("reasoning_effort", "none") or "none")
-        idx_r = self._cb_reasoning.findData(effort)
-        self._cb_reasoning.setCurrentIndex(idx_r if idx_r >= 0 else 0)
         # 配置里可能残留 1.9/2.0（旧版上限），夹回滑条范围内
         try:
             temp = min(max(float(cfg.get("temperature", 0.8)), 0.1), 1.0)
@@ -513,11 +293,10 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
         # 在对话框构造里跑，坏值抛 ValueError 会让设置页打不开
         # （KNOWN_ISSUES #33，与 #28 同族）
         try:
-            tokens = int(cfg.get("max_tokens", 1024))
+            tokens = int(cfg.get("max_tokens", 8192))
         except (TypeError, ValueError):
-            tokens = 1024
+            tokens = 8192
         self._sp_tokens.setValue(tokens)
-        self._ck_remember.setChecked(bool(cfg.get("remember", True)))
         if brain is not None:
             try:
                 temp = min(max(float(brain.get(
@@ -528,20 +307,7 @@ class BrainDialog(LoginFlowMixin, SettingsFlowMixin, QDialog):
             self._lbl_temp_val.setText("%.1f" % temp)
             try:
                 tokens = int(brain.get(
-                    "max_tokens", cfg.get("max_tokens", 1024)))
+                    "max_tokens", cfg.get("max_tokens", 8192)))
             except (TypeError, ValueError):
-                tokens = 1024
+                tokens = 8192
             self._sp_tokens.setValue(tokens)
-        self._lbl_account.setText(self._mask_key(key))
-        # 认真模式实时状态：打开设置即反映最新配置（横幅 + 蓝色锁定）
-        self._sync_serious_state()
-
-    def _show_login_page(self):
-        self._stack.setCurrentWidget(self._page_login)
-
-    def closeEvent(self, e):
-        if self._test_worker is not None and self._test_worker.isRunning():
-            self._test_worker.wait(1500)
-        if self._models_worker is not None and self._models_worker.isRunning():
-            self._models_worker.wait(1500)
-        super().closeEvent(e)

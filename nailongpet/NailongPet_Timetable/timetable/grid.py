@@ -36,17 +36,17 @@ from .qtcompat import (
     Signal,
 )
 
-# 使用接近系统默认表格的中性配色。
-BG = "#ffffff"
-HEADER_BG = "#f0f0f0"
-HEADER_LINE = "#c0c0c0"
-GRID_LINE = "#d9d9d9"
-WEEKEND_BG = "#f7f7f7"
-TODAY_BG = "#eaf2fb"
-TODAY_ACCENT = "#1f5fbf"
-TEXT = "#202020"
-MUTED = "#666666"
-NOW_LINE = "#c0392b"
+# 配色（和资料库面板同一套暖色）
+BG = "#fffdf5"
+HEADER_BG = "#fff4cf"
+HEADER_LINE = "#eadfbf"
+GRID_LINE = "#f2e8cc"
+WEEKEND_BG = "#fdfbf3"
+TODAY_BG = "#fff7e0"
+TODAY_ACCENT = "#d9a520"
+TEXT = "#3f3427"
+MUTED = "#8a7a5c"
+NOW_LINE = "#d9534f"
 
 TIME_W = 84          # 兜底宽度：真实宽度在 __init__ 里按字体量，见 _measure_time_gutter
 TIME_PAD = 16        # 时间栏里文字左右留白之和（左边 4 + 右边 8 + 余量 4）
@@ -92,7 +92,7 @@ HEADER_H = 48
 MIN_ROW_H = 44
 MIN_COL_W = 92
 BLOCK_GAP = 3
-BLOCK_RADIUS = 0
+BLOCK_RADIUS = 8
 
 
 class WeekGrid(QWidget):
@@ -277,7 +277,12 @@ class WeekGrid(QWidget):
             center = QRectF(x, 0, col_w, HEADER_H)
 
             if is_today:
-                painter.setPen(QColor(TODAY_ACCENT))
+                pill = QRectF(x + col_w / 2 - 34, 9, 68, 21)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(TODAY_ACCENT))
+                painter.drawRoundedRect(pill, 10, 10)
+                painter.setBrush(Qt.NoBrush)      # 别让这个画刷漏给后面的块
+                painter.setPen(QColor("#ffffff"))
             else:
                 painter.setPen(QColor(TEXT if day.isoweekday() <= 5 else MUTED))
 
@@ -381,8 +386,13 @@ class WeekGrid(QWidget):
         painter.setBrush(Qt.NoBrush)      # drawPath 会用画刷填充，这里只要描边
         painter.drawPath(path)
 
-        inner_left = rect.left() + 6
-        inner_width = max(10.0, rect.width() - 12)
+        # 左侧色条
+        bar = QRectF(rect.left() + 1, rect.top() + 6, 4.0, max(6.0, rect.height() - 12))
+        painter.setPen(Qt.NoPen)
+        painter.fillRect(bar, accent)
+
+        inner_left = rect.left() + 10
+        inner_width = max(10.0, rect.width() - 16)
         title_font = crisp_font(self.font(), CARD_TITLE_PX, bold=True)
         small_font = crisp_font(self.font(), CARD_SMALL_PX)
 

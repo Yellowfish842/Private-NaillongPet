@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt5.QtCore import QUrl
+from PyQt5.QtCore import QUrl, QTimer
 from PyQt5.QtGui import QDesktopServices
 
 from .. import ai_config
@@ -38,7 +38,17 @@ class SessionsMixin(object):
             _sessions_save(self._sessions_data)
         except Exception:
             pass
+        self._trace_event("session_start", title=active.get("title") or "")
         self._refresh_sidebar()
+
+    # ================= 事件流联动（harness/session_log）=================
+    def _clear_session_log(self, sid):
+        """删会话 = 连事件流账本一起删（不留孤儿文件）。"""
+        try:
+            from ..harness import get_session_log
+            get_session_log().clear(sid)
+        except Exception:
+            pass
 
     def _effective_persona(self):
         """当前生效人设：会话级优先，未设置则用全局配置。"""
@@ -63,9 +73,7 @@ class SessionsMixin(object):
         if self._cfg.get("remember", True):
             self._history = [dict(m) for m in (session.get("messages") or [])]
         self._cfg = self._effective_cfg()    # 会话大脑优先，缺省回落全局
-        # 认真模式是会话级配置：切换会话后按钮必须跟随新会话的真实状态
-        if getattr(self, "_btn_serious", None) is not None:
-            self._sync_serious_btn()
+        self._refresh_model_switcher()       # 模型/账号下拉跟随会话选择
         self._history_view_messages = []
         self._reply_history_indices.clear()
         self._reset_stream_pending()
@@ -92,16 +100,54 @@ class SessionsMixin(object):
         return brain
 
     def _effective_cfg(self):
-        """全局配置 + 当前会话大脑合并（brain 里有的键优先）。"""
+        """全局配置 + 当前会话大脑合并（brain 里有的键优先）。
+
+        连接层（Key/地址/模型）走会话级多账号：brain.account_id 命中账号库
+        里的某个账号时，用该账号的 api_base/api_key/model 覆盖全局当前连接；
+        brain.model 再单独覆盖模型（同一账号内切模型）。都不存在时回落到
+        全局当前连接（= 默认账号 / 老配置的单 Key），行为与旧版一致。
+        """
         cfg = ai_config.load_config()
         brain = (self._session or {}).get("brain") or {}
         for k in ("persona_enabled", "persona_prompt", "temperature",
-                  "max_tokens", "history_limit", "web_search",
-                  "serious_mode"):
+                  "max_tokens", "history_limit", "web_search"):
             v = brain.get(k)
             if v is not None:
                 cfg[k] = v
+        # 会话级账号：命中则把该账号的连接层盖到顶层三键
+        acc_id = str(brain.get("account_id") or "").strip()
+        if acc_id:
+            acct = ai_config.get_account(cfg, acc_id)
+            if acct is not None:
+                ai_config.apply_account(cfg, acct)
+        # 会话级模型覆盖（账号内切模型 / 无账号时直接选模型都走这里）
+        model = str(brain.get("model") or "").strip()
+        if model:
+            cfg["model"] = model
         return cfg
+
+    # ================= 会话表落盘（防抖） =================
+    # 切换/删除/发消息都会改会话表：全量 json.dump+写盘在会话多时
+    # 是同步大头（MB 级文件、一次点击触发 2~3 次全量写）。改为标脏 +
+    # 300ms 合并落盘；关窗（closeEvent）与退出前强制 flush，不丢数据。
+    def _sessions_flush_later(self):
+        self._sessions_dirty = True
+        if getattr(self, "_sessions_flush_pending", False):
+            return
+        self._sessions_flush_pending = True
+        QTimer.singleShot(300, self._sessions_flush_now)
+
+    def _sessions_flush_now(self):
+        self._sessions_flush_pending = False
+        if not getattr(self, "_sessions_dirty", False):
+            return
+        self._sessions_dirty = False
+        if getattr(self, "_sessions_data", None) is None:
+            return
+        try:
+            _sessions_save(self._sessions_data)
+        except Exception:
+            pass
 
     def _session_sync(self):
         """把当前消息刷回会话表（remember=False 时只记元数据）。
@@ -120,10 +166,7 @@ class SessionsMixin(object):
         if fp != self._session.get("_sync_fp"):
             self._session["_sync_fp"] = fp
             self._session["updated"] = time.time()
-        try:
-            _sessions_save(self._sessions_data)
-        except Exception:
-            pass
+        self._sessions_flush_later()
 
     def _drop_session_memo(self):
         """删除/替换消息后作废前情纪要。
@@ -165,10 +208,7 @@ class SessionsMixin(object):
         self._session_sync()
         self._apply_session(target)
         self._sessions_data["active_id"] = sid
-        try:
-            _sessions_save(self._sessions_data)
-        except Exception:
-            pass
+        self._sessions_flush_later()
         # 保持 chat_history.json 快照与当前会话一致
         if self._cfg.get("remember", True):
             try:
@@ -190,11 +230,7 @@ class SessionsMixin(object):
             return
         target["title"] = name
         target["title_set_by"] = "user" if name else "auto"
-        try:
-            _sessions_save(self._sessions_data)
-        except Exception:
-            pass
-        self._refresh_sidebar()
+        self._sessions_flush_later()
         if self._session and self._session.get("id") == sid:
             self._set_status("对话已改名" if name else "已恢复自动命名")
 
@@ -208,7 +244,7 @@ class SessionsMixin(object):
         """把会话导出成可读的 .md 文件；返回路径（失败抛 OSError）。
 
         格式：# 标题 + 引言（时间/人设）+ 逐条 **用户**/**奶龙** 对话；
-        认真模式的引用来源列表（气泡 sources）一并附在对应回答后。
+        回答的引用来源列表（气泡 sources）一并附在对应回答后。
         """
         target = next((s for s in self._sessions_data.get("sessions", [])
                        if s.get("id") == sid), None)
@@ -221,11 +257,9 @@ class SessionsMixin(object):
         brain = target.get("brain") or {}
         persona = (brain.get("persona_prompt")
                    or target.get("persona_prompt") or "").strip()
-        serious = bool(brain.get("serious_mode"))
         lines = ["# %s" % title, ""]
-        lines.append("> 导出自 奶龙桌宠 · %s · 共 %d 条消息%s" % (
-            updated, len(target.get("messages") or []),
-            " · 认真模式（回答先联网查证）" if serious else ""))
+        lines.append("> 导出自 奶龙桌宠 · %s · 共 %d 条消息" % (
+            updated, len(target.get("messages") or [])))
         if persona:
             lines.append(">")
             lines.append("> 人设：%s" % persona.replace("\n", " "))
@@ -307,10 +341,10 @@ class SessionsMixin(object):
                 _history_clear()
         else:
             self._sessions_data.setdefault("active_id", None)
-        try:
-            _sessions_save(self._sessions_data)
-        except Exception:
-            pass
+        self._sessions_flush_later()
+        self._clear_session_log(sid)
+        # 删除后必须重建侧栏列表：被删卡片要消失、当前会话圆点要挪位
+        # （此前非当前会话删完列表不刷新，卡片要等下一次切换才消失）
         self._refresh_sidebar()
         self._set_status("已删除「%s」" % name)
 
@@ -335,7 +369,9 @@ class SessionsMixin(object):
                             - SessionsSidebar.WIDTH_COLLAPSED),
                         self.height())
         else:
-            self.resize(max(470, self.width()
+            # 2026-12-11：收起侧栏不再把窗口缩回旧版小窗，下限与
+            # ChatWindow.setMinimumSize(720, 560) 对齐。
+            self.resize(max(720, self.width()
                             - (SessionsSidebar.WIDTH_EXPANDED
                                - SessionsSidebar.WIDTH_COLLAPSED)),
                         self.height())
@@ -345,8 +381,9 @@ class SessionsMixin(object):
         self._refresh_sidebar()
 
     def _sidebar_switch(self, sid):
-        if self._switch_session(sid):
-            self._refresh_sidebar()
+        # `_switch_session` 内部已刷侧栏，这里不再重复刷新
+        # （每次切换重建两遍全部会话卡是可见卡顿的一部分）
+        self._switch_session(sid)
 
     def _sidebar_rename(self, sid, name):
         self._rename_session_with(sid, name)

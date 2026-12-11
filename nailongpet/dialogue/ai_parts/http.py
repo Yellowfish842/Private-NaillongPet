@@ -383,6 +383,17 @@ def _stream_round(payload, stop_event):
     API 的场景，前两步原样重试已覆盖瞬时抖动。超时与 HTTP 5xx 同
     方案重试一次；4xx（鉴权/额度/参数）与已开始流式后的中断不重试，
     直接抛 ChatError 交给上层。
+
+    回答完整性信号（2026-12-10 stop_reason 完整分派改造）：
+    - payload["stream_abort"] = dict：调用方传入的空字典。流若在
+      「已经开始但没走到干净收尾」时夭折——已发过 SSE 数据后连接半途
+      断开、或 EOF 时既没收到 [DONE] 也没拿到 finish_reason——本函数
+      写入 {"mid_stream_abort": True}。此前这类断流被静默吞掉、半截
+      回答当完整交付（表现为"生成到一半突然停止"且无任何提示），主循
+      环现据此触发自动续写；干净收尾（[DONE] 或 finish_reason）不标注。
+    - payload["drop_reasoning_effort"] = True：body 不带 reasoning_effort
+      （思考模型「只思考不出正文」时主循环剔参重试的通道——部分网关
+      的 reasoning_effort 参数只调强弱、关不掉思考）。
     """
     rq = requests
     if rq is None:
@@ -401,7 +412,7 @@ def _stream_round(payload, stop_event):
         # 与 connect/read timeout 同一容错口径：配置被手工改坏（字符串/
         # 负数）时回退默认值，而不是 int() 抛 ValueError 让每轮请求都
         # 报「网络异常」永不自愈（KNOWN_ISSUES #28）。
-        "max_tokens": _int_cfg(cfg, "max_tokens", 1024, 1),
+        "max_tokens": _int_cfg(cfg, "max_tokens", 8192, 1),
     }
     # 思考模式开关（方案十质量修复，2026-11-29）：默认 "none" 关闭思考
     # ——思考内容会先流出来并把 max_tokens 吃光，导致正文（content）
@@ -409,7 +420,7 @@ def _stream_round(payload, stop_event):
     # （复杂推理更稳，配合主循环的截断续写机制）；空串 = 不下发该
     # 参数，跟随服务商默认（OpenAI o 系列默认 medium）。
     effort = str(cfg.get("reasoning_effort", "none") or "").strip()
-    if effort:
+    if effort and not payload.get("drop_reasoning_effort"):
         body["reasoning_effort"] = effort
     if payload.get("tools"):
         body["tools"] = payload["tools"]
@@ -417,6 +428,10 @@ def _stream_round(payload, stop_event):
     _PLAN = (None, None, NO_PROXY)
     step = 0                # 连接类故障已推进到的方案序号
     retried_same = False    # 超时 / 5xx / 400剔键 的同方案重试（共用一次）
+    # 半途断流检测（见 docstring）：调用方传入的空 dict，夭折时打标注。
+    abort = payload.get("stream_abort")
+    if not isinstance(abort, dict):
+        abort = None
     while True:
         proxies = _PLAN[step]
         try:
@@ -477,17 +492,21 @@ def _stream_round(payload, stop_event):
                 raise ChatError(error_message(resp, resp.status_code, text))
 
             buf = b""
+            got_data = False    # 已收到过 SSE 数据（进入过流式状态）
+            done = False        # 收到过 [DONE] 终止块
             try:
                 for chunk in resp.iter_content(chunk_size=None):
                     if stop_event.is_set():
                         return
                     if not chunk:
                         continue
+                    got_data = True
                     buf += chunk
                     while b"\n" in buf:
                         line_b, buf = buf.split(b"\n", 1)
                         piece, reasoning = _handle_line(line_b, acc)
                         if piece is _STOP:
+                            done = True
                             if not stop_event.is_set():
                                 yield from _finish_events(acc)
                             return
@@ -498,9 +517,13 @@ def _stream_round(payload, stop_event):
             except rq.exceptions.RequestException:
                 # 服务端半途断流（未发终止块就断开连接）：拿到多少算
                 # 多少，已收到的增量照常结算（下方 buf 尾处理 + 完成
-                # 事件），不算失败——断流不挂死。
+                # 事件），不算失败——断流不挂死。但「已流出内容后才断」
+                # 是残缺回答的明确信号，给调用方标注 mid_stream_abort，
+                # 主循环据此续写，不再把半截回答当完整交付。
                 if stop_event.is_set():
                     return
+                if abort is not None and got_data and not done:
+                    abort["mid_stream_abort"] = True
             if buf.strip() and not stop_event.is_set():
                 piece, reasoning = _handle_line(buf, acc)
                 if piece is _STOP:
@@ -510,6 +533,12 @@ def _stream_round(payload, stop_event):
                     yield {"reasoning": reasoning}
                 if piece:
                     yield {"text": piece}
+            # EOF 但没走干净收尾（无 [DONE] 也无 finish_reason）且不是
+            # 用户主动停止：同样是半途断流，标注给主循环触发续写。
+            if (abort is not None and got_data and not done
+                    and acc.finish_reason is None
+                    and not stop_event.is_set()):
+                abort["mid_stream_abort"] = True
             if not stop_event.is_set():
                 yield from _finish_events(acc)
             # 关键：这里必须 return——yield 位于 while True 重试循环内，
@@ -548,14 +577,23 @@ def build_image_content(text, image_paths):
 
     image_paths: 本地图片路径列表（png/jpg/webp 等）。
     图片转 base64 data-url 内嵌；总大小超限时报 ChatError。
+    heic/heif（iPhone 默认格式）vision 接口不认，先用系统工具转成
+    PNG 再编码；转不了（非 macOS/文件损坏）给出人话报错。
     """
+    from ..image_convert import convert_image, needs_convert
     parts = []
     if text:
         parts.append({"type": "text", "text": text})
     total = 0
     for p in image_paths:
+        read_path = str(p)
+        if needs_convert(read_path):
+            read_path = convert_image(read_path)
+            if not read_path:
+                raise ChatError("转不了图片 %s（heic 格式需要 macOS 图片"
+                                "转换工具，文件可能损坏）" % Path(p).name)
         try:
-            raw = Path(p).read_bytes()
+            raw = Path(read_path).read_bytes()
         except OSError as e:
             raise ChatError("读不了图片 %s：%s" % (p, e))
         total += len(raw)

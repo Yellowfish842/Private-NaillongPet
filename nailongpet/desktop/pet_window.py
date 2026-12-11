@@ -124,48 +124,50 @@ class PetWindow(QWidget):
         self.bubble.show_lines(header, items, msec)
         self.bubble.follow(self.frameGeometry())
 
-    def open_menu(self):
-        """弹出功能菜单（右键 / 双击都能调）。"""
+    def open_menu(self, at_pos=None):
+        """弹出功能菜单（右键 / 双击都能调）。
+
+        at_pos：全局坐标（右键传 event.globalPos()），菜单就在鼠标处
+        弹出，和主流桌面软件习惯一致；不传则回落到宠物头顶居中。
+        结构改为两段分组：上半是功能入口（课表/作业/资料/对话/详情/
+        设置），下半把 7 个卖萌动作收进「互动」子菜单，主菜单不再被
+        彩蛋项刷到要找「退出」得扫一整屏。
+        """
         self._mark_active()
         menu = QMenu(self)
+        # 高频功能置顶：「对话」是主入口放最前
         acts = [
+            ("对话", self.sig_open_chat),
             ("课表", self.sig_open_schedule),
             ("作业", self.sig_open_assignments),
             ("资料", self.sig_open_materials),
-            ("对话", self.sig_open_chat),
             ("查看详情", self.sig_open_details),
         ]
         for text, sig in acts:
             act = QAction(text, menu)
             act.triggered.connect(lambda _c=False, s=sig, t=text: self._on_menu(t, s))
             menu.addAction(act)
-        menu.addSeparator()
-        act = QAction("打招呼", menu)
-        act.triggered.connect(lambda _checked=False: self.greet())
+        act = QAction("设置", menu)
+        act.setToolTip("API 接入：接口账号（密钥）与账号库管理")
+        act.triggered.connect(lambda _checked=False: self.open_settings())
         menu.addAction(act)
-        act = QAction("吃东西", menu)
-        act.triggered.connect(lambda _checked=False: self.eat())
-        menu.addAction(act)
-        act = QAction("欢呼", menu)
-        act.triggered.connect(lambda _checked=False: self.cheer())
-        menu.addAction(act)
-        act = QAction("走两步", menu)
-        act.triggered.connect(lambda _checked=False: self.walk())
-        menu.addAction(act)
-        act = QAction("摇摆", menu)
-        act.triggered.connect(lambda _checked=False: self.dance())
-        menu.addAction(act)
-        act = QAction("睡觉", menu)
-        act.triggered.connect(lambda _checked=False: self.sleep())
-        menu.addAction(act)
-        act = QAction("害羞", menu)
-        act.triggered.connect(lambda _checked=False: self.shy())
-        menu.addAction(act)
+
+        # 卖萌动作收进「互动」子菜单，主菜单保持精简
+        interact = menu.addMenu("互动")
+        for text, fn in (("打招呼", self.greet), ("吃东西", self.eat),
+                         ("欢呼", self.cheer), ("走两步", self.walk),
+                         ("摇摆", self.dance), ("睡觉", self.sleep),
+                         ("害羞", self.shy)):
+            a = QAction(text, interact)
+            a.triggered.connect(lambda _c=False, f=fn: f())
+            interact.addAction(a)
+
         menu.addSeparator()
         act = QAction("退出", menu)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
-        menu.exec_(self.mapToGlobal(QPoint(PET_SIZE // 2, 0)))
+        menu.exec_(at_pos if at_pos is not None
+                   else self.mapToGlobal(QPoint(PET_SIZE // 2, 0)))
 
     def quit_app(self):
         self.sig_quit.emit()
@@ -287,21 +289,39 @@ class PetWindow(QWidget):
 
     # ================= AI 对话 =================
     def open_chat(self):
-        """对话入口：未接入 API 时先弹「奶龙的智能大脑」API 接入界面。"""
+        """对话入口：未接入 API 时先弹独立「设置」窗口做 API 接入。"""
         cfg = ai_config.load_config()
         if not ai_config.is_logged_in(cfg):
             self.show_bubble("还没接入智能助手，打开设置…", 1500)
-            self._open_brain(first_time=True)
+            self.open_settings()
             return
         self._ensure_chat().show_chat()
         self.show_bubble("奶龙竖起了耳朵，说吧说吧～", 1800)
 
+    def open_settings(self):
+        """打开独立「设置」窗口（API 接入：账号库/当前连接/搜索引擎…）。"""
+        from ..dialogue.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(self)
+        dlg.exec_()
+        if dlg.config_changed:
+            # 连接层改过（登录/换账号/搜索设置）：聊天窗口立即读到新配置
+            chat = self._ensure_chat()
+            chat.refresh_config()
+
     def open_brain(self):
-        """打开「奶龙的智能大脑」设置界面（聊天窗口的设置按钮也会用）。"""
+        """打开「奶龙的智能大脑」对话细节界面（聊天窗口自行管理入口）。"""
         self._open_brain(first_time=False)
 
     def _open_brain(self, first_time):
-        from ..dialogue import BrainDialog
+        # 未登录：直接开统一「设置」窗口（与聊天窗口入口同一页面形式）
+        if not ai_config.is_logged_in(ai_config.load_config()):
+            self.open_settings()
+            return
+        if ai_config.load_config().get("chat_theme") == "classic":
+            # 旧版奶龙黄大脑对话框（无边框 + TitleBar 逐字版）
+            from ..dialogue.login_dialog_legacy import BrainDialog
+        else:
+            from ..dialogue import BrainDialog
         dlg = BrainDialog(self)
         if first_time:
             dlg.setWindowTitle("奶龙的智能大脑 · 接口接入")
@@ -462,7 +482,7 @@ class PetWindow(QWidget):
                 self.greet()
 
     def mouseDoubleClickEvent(self, e):
-        self.open_menu()
+        self.open_menu(e.globalPos())
 
     def contextMenuEvent(self, e):
-        self.open_menu()
+        self.open_menu(e.globalPos())
