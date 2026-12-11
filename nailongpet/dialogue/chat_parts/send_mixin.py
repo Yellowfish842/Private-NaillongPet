@@ -65,7 +65,7 @@ class SendStreamMixin:
         try:
             from ..harness import get_session_log
             get_session_log().append(sid, kind, **data)
-        except Exception:
+        except Exception:      # why: 遥测自己出错不该打断对话，静默即可
             pass
 
     def send(self):
@@ -182,7 +182,7 @@ class SendStreamMixin:
             from ..ai_parts.asr import discover_model
             if not discover_model(self._cfg):
                 return None
-        except Exception:
+        except Exception:      # why: ASR 能力探测，缺依赖时当作没有语音输入
             return None
         from ..ai_parts.asr import transcribe
         cfg = dict(self._cfg)
@@ -444,7 +444,7 @@ class SendStreamMixin:
         if reasoning and self._client is not None:
             try:
                 thinking_secs = self._client.thinking_seconds()
-            except Exception:
+            except Exception:  # why: 计时失败只影响「思考 N 秒」装饰文字
                 thinking_secs = None
         if thinking_secs is None:
             thinking_secs = self._stream_thinking_secs

@@ -26,6 +26,7 @@ FILES = {
         from .mod_transitive import top
         from .mod_prop import Box
         from .mod_attr_live import use_dict
+        from .mod_chain_user import go
 
 
         def main():
@@ -34,6 +35,7 @@ FILES = {
             box = Box()
             box.width = 2
             use_dict({})
+            go()
     """,
     "pkg/mod_dead.py": """
         class Holder:
@@ -62,6 +64,11 @@ FILES = {
     "pkg/mod_color.py": """
         # 注释里提到 #e8c96a 不该算泄漏
         COLOR = "#e8c96a"
+
+
+        def doc():
+            "docstring 里写 #e8c96a 也不算泄漏"
+            return COLOR
     """,
     "pkg/mod_dup.py": """
         def fmt():
@@ -133,6 +140,35 @@ FILES = {
 
             def eventFilter(self, obj, event):
                 return False
+    """,
+    "pkg/mod_chain.py": """
+        class Live:
+            def run_task(self):
+                return 1
+
+
+        class Holder:
+            def __init__(self):
+                self.live = Live()
+    """,
+    "pkg/mod_unresolved.py": """
+        class Orphan:
+            def run_task(self):
+                return 2
+    """,
+    "pkg/mod_chain_user.py": """
+        from .mod_chain import Holder
+        from .mod_unresolved import Orphan
+
+
+        def go():
+            h = Holder()
+            h.live.run_task()
+
+
+        def poke(thing):
+            thing.run_task()
+            return Orphan
     """,
     "pkg/probe/__init__.py": "",
     "pkg/probe/p2/__init__.py": "",
@@ -210,7 +246,7 @@ def main():
         check("同名重复定义被抓到",
               any(q == "fmt" for _m, q, _f, _s in dups), dups)
 
-        dead, exempt = ch.check_dead(scans)
+        dead, exempt, suspect = ch.check_dead(scans)
         dead_names = {q for _m, q, _l, _k in dead}
         check("方法级死代码被抓到", "Holder.unused_method" in dead_names, dead_names)
         check("同名局部变量遮蔽不掩护死函数", "refresh" in dead_names, dead_names)
@@ -232,6 +268,13 @@ def main():
         check("PALETTE 色值外泄被抓到",
               any(str(p).endswith("mod_color.py") for p, _l, _k, _v in leaks), leaks)
         check("property setter 不报重名", not any(q.endswith(".width") for _m, q, _f, _s in dups), dups)
+        check("局部变量构造推断后实例链算活着",
+              "Holder.live" not in dead_names and "Live.run_task" not in dead_names,
+              dead_names)
+        check("解析不到的方法进 suspect 而不是 dead",
+              any(q == "Orphan.run_task" for _m, q, _l, _w in suspect)
+              and "Orphan.run_task" not in dead_names,
+              (dead_names, suspect))
         check("别处的属性调用不复活同名顶层函数",
               "clear" in dead_names, dead_names)
         check("注释里的色值不算外泄",

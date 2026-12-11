@@ -445,8 +445,7 @@ def _stop() -> int:
     return 1
 
 
-def main() -> int:
-    _prefer_project_python()
+def _parse_args():
     parser = argparse.ArgumentParser(description="启动奶龙桌宠统一入口")
     parser.add_argument("--install-deps", action="store_true", help="将依赖安装到当前 Python 环境")
     parser.add_argument("--foreground", action="store_true", help="在当前终端运行")
@@ -454,14 +453,11 @@ def main() -> int:
     parser.add_argument("--status", action="store_true", help="检查此项目桌宠状态")
     parser.add_argument("--canvas-url", help="Canvas 服务地址")
     parser.add_argument("--no-bootstrap", action="store_true", help="缺少依赖时不自动创建 .venv")
-    options, app_args = parser.parse_known_args()
-    if IS_WINDOWS and (options.stop or options.status):
-        print("[NailongPet] Windows 后台状态和停止功能尚未验证，已拒绝操作。")
-        return 1
-    if options.stop:
-        return _stop()
-    if options.status:
-        return _status()
+    return parser.parse_known_args()
+
+
+def _ensure_dependencies(options) -> int | None:
+    """依赖检查/自动补齐；返回 None 表示可以继续，否则是要透出的退出码。"""
     if options.install_deps:
         if not REQUIREMENTS.is_file():
             print(f"[NailongPet] 找不到依赖清单：{REQUIREMENTS}")
@@ -469,39 +465,48 @@ def main() -> int:
         if subprocess.call([sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)]):
             return 1
     ok, problems = dependencies_ok()
-    if not ok:
-        optional = ("pypdf:", "python-docx:", "python-pptx:")
+    if ok:
+        return None
+    optional = ("pypdf:", "python-docx:", "python-pptx:")
+    required_missing = any(not issue.startswith(optional) for issue in problems)
+    if required_missing and not options.no_bootstrap:
+        python = _bootstrap_project_runtime()
+        if python is not None and Path(sys.executable).resolve() != python.resolve():
+            _exec_python(python)
+        ok, problems = dependencies_ok()
         required_missing = any(not issue.startswith(optional) for issue in problems)
-        if required_missing and not options.no_bootstrap:
-            python = _bootstrap_project_runtime()
-            if python is not None and Path(sys.executable).resolve() != python.resolve():
-                _exec_python(python)
-            ok, problems = dependencies_ok()
-            required_missing = any(not issue.startswith(optional) for issue in problems)
-        if required_missing:
-            print("[NailongPet] 当前 Python 的依赖不可用：\n  " + "\n  ".join(problems))
-            print("请运行以下命令安装后重试：\n  " + shlex.join([
-                sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)
-            ]))
-            return 1
-        print("[NailongPet] 文档解析功能受限，继续启动。")
+    if required_missing:
+        print("[NailongPet] 当前 Python 的依赖不可用：\n  " + "\n  ".join(problems))
+        print("请运行以下命令安装后重试：\n  " + shlex.join([
+            sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)
+        ]))
+        return 1
+    print("[NailongPet] 文档解析功能受限，继续启动。")
+    return None
 
+
+def _build_env(options) -> dict:
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = str(ROOT) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
     if options.canvas_url:
         env["CANVAS_BASE_URL"] = options.canvas_url
     elif not env.get("CANVAS_BASE_URL", "").strip() and env.get("CANVAS_BASE", "").strip():
         env["CANVAS_BASE_URL"] = env["CANVAS_BASE"].strip()
-    cmd = [sys.executable, "-m", "nailongpet.app", *app_args]
-    if options.foreground or IS_WINDOWS or "--selftest" in app_args:
-        try:
-            return subprocess.call(cmd, cwd=str(ROOT), env=env)
-        except OSError as exc:
-            print(f"[NailongPet] 启动失败：{exc}")
-            return 1
+    return env
 
+
+def _exec_foreground(cmd, env) -> int:
+    try:
+        return subprocess.call(cmd, cwd=str(ROOT), env=env)
+    except OSError as exc:
+        print(f"[NailongPet] 启动失败：{exc}")
+        return 1
+
+
+def _launch_background(cmd, env) -> int:
     try:
         lock_handle = _acquire_start_lock()
     except RuntimeError as exc:
@@ -570,6 +575,25 @@ def main() -> int:
     finally:
         _release_start_lock(lock_handle)
 
+
+def main() -> int:
+    _prefer_project_python()
+    options, app_args = _parse_args()
+    if IS_WINDOWS and (options.stop or options.status):
+        print("[NailongPet] Windows 后台状态和停止功能尚未验证，已拒绝操作。")
+        return 1
+    if options.stop:
+        return _stop()
+    if options.status:
+        return _status()
+    code = _ensure_dependencies(options)
+    if code is not None:
+        return code
+    env = _build_env(options)
+    cmd = [sys.executable, "-m", "nailongpet.app", *app_args]
+    if options.foreground or IS_WINDOWS or "--selftest" in app_args:
+        return _exec_foreground(cmd, env)
+    return _launch_background(cmd, env)
 
 if __name__ == "__main__":
     raise SystemExit(main())

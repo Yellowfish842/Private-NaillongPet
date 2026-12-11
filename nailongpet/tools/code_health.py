@@ -82,6 +82,7 @@ class ModuleScan(ast.NodeVisitor):
         self.import_refs = []      # (owner, level, module, name)
         self.self_types = {}       # 类 -> {属性: 类名}
         self.class_bases = {}      # 类 -> [基类简单名]
+        self.method_returns = {}   # 类.方法 -> 返回类型名
         self.local_types = {}      # 函数 -> {变量: 类名}
         self.aliases = {}          # 本地名 -> 绝对模块名（import x / import x as y）
         self.from_imports = {}     # 本地名 -> (level, module | None, 原名)
@@ -122,8 +123,22 @@ class ModuleScan(ast.NodeVisitor):
                         (qual, self._names[-1][name], sub.lineno))
                 self._names[-1][name] = sub.lineno
                 self.symbols[qual] = sym
+                ret = sub.returns
+                if isinstance(ret, ast.Name):
+                    self.method_returns[qual] = ret.id
+                elif (isinstance(ret, ast.Constant)
+                      and isinstance(ret.value, str)):
+                    self.method_returns[qual] = ret.value.split("|")[0].strip()
             elif isinstance(sub, ast.ClassDef):
                 self._define(sub)
+            elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                ann = sub.annotation
+                if isinstance(ann, ast.Name):
+                    self.self_types.setdefault(node.name, {})[sub.target.id] = ann.id
+                elif (isinstance(ann, ast.Constant)
+                      and isinstance(ann.value, str)):
+                    self.self_types.setdefault(node.name, {})[
+                        sub.target.id] = ann.value.split("|")[0].strip()
         self._names.pop()
 
     def _record(self, sym):
@@ -160,11 +175,30 @@ class ModuleScan(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node):
+        call = node.value
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+            base = call.func.value
+            if (isinstance(base, ast.Name) and base.id == "self"
+                    and self.owner and "." in self.owner):
+                klass = self.owner.rsplit(".", 1)[0]
+                ret = self.method_returns.get(klass + "." + call.func.attr)
+                if not ret and isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+                    if base.value.id == "self":
+                        holder = self.self_types.get(klass, {}).get(base.attr)
+                        if holder:
+                            ret = self.method_returns.get(
+                                holder + "." + call.func.attr)
+                if ret:
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            self.local_types.setdefault(
+                                self.owner, {})[target.id] = ret
         cls = _called_class(node.value)
         if cls and isinstance(node.value, ast.Call):
             for target in node.targets:
                 if isinstance(target, ast.Name):
-                    self.local_types.setdefault(self.owner, {})[target.id] = cls
+                    types = self.local_types.setdefault(self.owner, {})
+                    types.setdefault(target.id, cls)
                 elif (isinstance(target, ast.Attribute)
                       and isinstance(target.value, ast.Name)
                       and target.value.id == "self"):
@@ -172,6 +206,19 @@ class ModuleScan(ast.NodeVisitor):
                              if self.owner and "." in self.owner else None)
                     if klass:
                         self.self_types.setdefault(klass, {})[target.attr] = cls
+        if isinstance(node.value, ast.Attribute):
+            chain = []
+            cur = node.value
+            while isinstance(cur, ast.Attribute):
+                chain.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name):
+                chain.append(cur.id)
+                chain.reverse()
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.local_types.setdefault(self.owner, {})[target.id] = (
+                            "chain", tuple(chain))
         if (isinstance(node.value, ast.Name)
                 and node.value.id in self.local_types.get(self.owner, {})):
             known = self.local_types[self.owner][node.value.id]
@@ -275,7 +322,7 @@ def _called_class(node):
     if isinstance(func, ast.Name):
         return func.id
     if isinstance(func, ast.Attribute):
-        return func.attr
+        return func.attr if func.attr[:1].isupper() else None
     return None
 
 
@@ -543,6 +590,7 @@ def _build_edges(scans):
                 classes.setdefault(qual, []).append((module, qual))
 
     edges = collections.defaultdict(set)   # (module, owner|None) -> {(m, qual)}
+    unresolved = set()                     # 解析不到 owner 类型的属性名 -> suspect
     module_methods = collections.defaultdict(lambda: collections.defaultdict(list))
     global_methods = collections.defaultdict(list)
     for module, (_p, _src, scan) in scans.items():
@@ -562,6 +610,7 @@ def _build_edges(scans):
 
     def class_of(name, module=None):
         hit = classes.get(name)
+
         if not hit:
             return None
         if module:
@@ -617,8 +666,8 @@ def _build_edges(scans):
                 if klass:
                     target = (module, klass)
                     for part in chain[1:]:
-                        types = scan.self_types.get(target[1], {})
-                        nxt = class_of(types.get(part, ""))
+                        types = scans[target[0]][2].self_types.get(target[1], {})
+                        nxt = class_of(types.get(part, ""), target[0])
                         if nxt is None:
                             target = None
                             break
@@ -629,9 +678,36 @@ def _build_edges(scans):
                         link(module, owner, hits)
                         continue
             elif chain and chain[0] in scan.local_types.get(owner, {}):
-                nxt = class_of(scan.local_types[owner][chain[0]])
-                if nxt is not None:
-                    link(module, owner, class_methods(nxt[0], nxt[1], attr))
+                self_cls = class_of(klass, module) if klass else None
+
+                def resolve_type(name, mod=module, seen=()):
+                    if name in seen:
+                        return None
+                    if name in ("self", "cls"):
+                        return self_cls
+                    t = scan.local_types.get(owner, {}).get(name)
+                    if isinstance(t, str):
+                        return class_of(t, mod)
+                    if isinstance(t, tuple) and t[0] == "chain":
+                        parts = t[1]
+                        cur = resolve_type(parts[0], mod, seen + (name,))
+                        for part in parts[1:]:
+                            if cur is None:
+                                return None
+                            holder = scans[cur[0]][2].self_types.get(
+                                cur[1], {}).get(part, "")
+                            cur = class_of(holder, cur[0])
+                        return cur
+                    return None
+
+                cur = resolve_type(chain[0])
+                for part in chain[1:]:
+                    if cur is None:
+                        break
+                    holder = scans[cur[0]][2].self_types.get(cur[1], {}).get(part, "")
+                    cur = class_of(holder, cur[0])
+                if cur is not None:
+                    link(module, owner, class_methods(cur[0], cur[1], attr))
                     continue
             elif chain and chain[0] in scan.aliases:
                 mod = scan.aliases[chain[0]]
@@ -665,11 +741,11 @@ def _build_edges(scans):
                     link(module, owner, class_methods(nxt[0], nxt[1], attr))
                     continue
 
-            # unknown base：只对非鸭子名做全局兜底，clear/connect 这类不复活
+            # 解析不到就记 suspect：不猜、不复活、也不判死
             if attr not in DUCK_NAMES:
-                for hit in global_methods.get(attr, ()):
-                    link(module, owner, [hit])
-    return edges
+                unresolved.add(attr)
+
+    return edges, unresolved
 
 
 def check_dead(scans):
@@ -689,7 +765,7 @@ def check_dead(scans):
                   and isinstance(node.args[1].value, str)):
                 dynamic.add(node.args[1].value)
 
-    edges = _build_edges(scans)
+    edges, unresolved = _build_edges(scans)
     reachable = set()
 
     def key(module, qual):
@@ -740,6 +816,25 @@ def check_dead(scans):
             if "." not in qual:
                 visit(module, qual)
 
+    # 两遍：先定 suspect（调用点解析不到，绝不判死），再让它的调用链保持存活
+    suspect, kept = [], []
+    for module, (_p, _src, scan) in scans.items():
+        if is_test(scan.path) or "tools" in scan.path.parts:
+            continue
+        for qual, sym in scan.symbols.items():
+            base = qual.rsplit(".", 1)[-1]
+            if base.startswith("__") or base in QT_OVERRIDES:
+                continue
+            if key(module, qual) in reachable:
+                continue
+            if sym.kind == "method" and base in unresolved:
+                suspect.append((module, qual, sym.lineno, "占位调用点无法解析"))
+                reachable.add(key(module, qual))
+                kept.append((module, qual))
+    for module, qual in kept:
+        for target in edges.get((module, qual), ()):
+            visit(*target)
+
     dead, exempt = [], []
     for module, (_p, _src, scan) in scans.items():
         if is_test(scan.path) or "tools" in scan.path.parts:
@@ -758,7 +853,7 @@ def check_dead(scans):
                 exempt.append((module, qual, sym.lineno, sym.kind, "字符串派发"))
                 continue
             dead.append((module, qual, sym.lineno, sym.kind))
-    return dead, exempt
+    return dead, exempt, suspect
 
 
 def _live_modules(scans):
@@ -782,10 +877,22 @@ def _strip_comments(source):
     """去掉注释再查色值：注释里提到 #f7c948 不算泄漏（tokenize 保留字符串）。"""
     import io
     import tokenize
+    doc_pos = set()
+    try:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                doc_pos.add((node.value.lineno, node.value.col_offset))
+    except SyntaxError:
+        doc_pos = set()
     out = []
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type == tokenize.COMMENT:
+                continue
+            if tok.type == tokenize.STRING and tok.start in doc_pos:
                 continue
             out.append(tok.string)
     except (tokenize.TokenError, IndentationError):
@@ -858,7 +965,7 @@ def main(argv):
     unused = check_unused_imports(scans)
     dups = check_duplicates(scans)
     redefs = check_redefinitions(scans)
-    dead, exempt = check_dead(scans)
+    dead, exempt, suspect = check_dead(scans)
     cycles = check_cycles(scans)
     longs = report_long(scans)
     silent = report_silent(scans)
@@ -883,6 +990,10 @@ def main(argv):
         print("豁免: %d（%s），逐条如下：" % (
             len(exempt), "，".join("%s %d" % (k, v) for k, v in by_why.items())))
         for module, qual, line, _kind, why in exempt[:40]:
+            print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
+    if suspect:
+        print("待人工确认（解析不到调用点，不算死代码）: %d" % len(suspect))
+        for module, qual, line, why in suspect[:20]:
             print("  %s %s（第 %d 行，%s）" % (module, qual, line, why))
     print("循环 import: %d 组" % len(cycles))
     print("PALETTE 色值外泄: %d" % len(leaks))
