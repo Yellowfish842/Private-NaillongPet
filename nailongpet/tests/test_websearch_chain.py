@@ -1,9 +1,3 @@
-"""联网搜索加固（2026-12-11）离线回归：多引擎降级链 + 浏览器通道解析。
-
-不发真实网络请求、不启动 GUI：引擎、普通网页请求和 subprocess 均用打桩替换，
-并检查浏览器授权、无痕窗口和失败回退。
-跑法：python3 nailongpet/tests/test_websearch_chain.py
-"""
 import json
 import os
 import socket
@@ -12,7 +6,7 @@ import sys
 import types
 from unittest.mock import patch
 
-# 测试进程不允许运行任何外部程序或访问网络，具体场景再覆盖为记录调用的替身。
+
 def _offline_block(*args, **kwargs):
     raise AssertionError("离线测试禁止启动子进程或访问网络")
 
@@ -24,7 +18,6 @@ socket.socket.connect_ex = _offline_block
 socket.create_connection = _offline_block
 socket.getaddrinfo = _offline_block
 
-# 只加载被测非 GUI 子模块，避免包初始化触及用户设置或钥匙串。
 _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _name, _path in (("nailongpet", _root),
                      ("nailongpet.dialogue", os.path.join(_root, "dialogue"))):
@@ -51,7 +44,6 @@ def check(name, cond):
         fail += 1
 
 
-# ---------- 相关性过滤：纯数字不算信号 ----------
 w, b, t = ws._query_terms("西交利物浦大学 2026 学费")
 check("数字词被剔除", "2026" not in w and "20" not in b)
 w2, b2, t2 = ws._query_terms("2026")
@@ -65,12 +57,12 @@ good = {"title": "2026年西交利物浦大学学费汇总", "snippet": "一年�
 check("真相关页保留",
       bool(ws._relevant_items([good], "西交利物浦大学 2026 学费")))
 
-# ---------- 多引擎降级链：前引擎全降级时后引擎结果顶上 ----------
 _rel = {"title": "苍南明天天气预报查询", "snippet": "苍南明天多云 12-18 度",
         "url": "https://w.com/cn"}
 
 
 def _stub(items_by_query):
+
     def f(query, max_results):
         items = items_by_query.get(query, [])
         if ws._looks_degraded(items, query):
@@ -81,14 +73,12 @@ def _stub(items_by_query):
 
 _orig = (ws._search_bing, ws._search_bing_rss, ws._search_360)
 try:
-    # 1) bing 全降级 → 360 命中
     ws._search_bing = _stub({})
     ws._search_bing_rss = _stub({})
     ws._search_360 = _stub({"苍南明天天气预报": [_rel]})
     r = ws._free_search("苍南明天天气预报", 5)
     check("降级链跳到 360", "苍南明天天气预报查询" in r)
 
-    # 2) 首引擎正常 → 不再请求后面的
     calls = []
 
     def _only_bing(query, max_results):
@@ -106,13 +96,11 @@ try:
     check("首引擎命中即停", "bing" in calls and "never" not in calls
           and "苍南" in r)
 
-    # 3) 全失败 → 空串（宁缺毋滥语义不变）
     ws._search_bing = _stub({})
     ws._search_bing_rss = _stub({})
     ws._search_360 = _stub({})
     check("全降级返回空串", ws._free_search("苍南明天天气预报", 5) == "")
 
-    # 4) 单引擎抛异常 → 链继续
     def _boom(query, max_results):
         raise ws.ChatError("炸了")
 
@@ -123,7 +111,6 @@ try:
 finally:
     ws._search_bing, ws._search_bing_rss, ws._search_360 = _orig
 
-# ---------- 浏览器通道纯函数 ----------
 out = ("B站UP主搜索" + chr(1) + "https://search.bilibili.com/x" + chr(1)
        + "正文" * 60 + chr(2) + "https://i/1.png" + chr(3)
        + "https://i/2.png")
@@ -164,7 +151,6 @@ check("无头参数不建窗口且用临时目录",
       and "--user-data-dir=/tmp/prof" in _hargs and _hargs[-1] == "https://a.com"
       and not any(a.startswith("--app=") for a in _hargs))
 
-# ---------- 默认关闭、明确授权和权限回退 ----------
 url = "https://space.bilibili.com/offline-test"
 page = {"title": "浏览器页面", "url": url, "text": "浏览器正文" * 50,
         "images": []}
@@ -241,8 +227,8 @@ with patch.object(ws, "requests", object()), \
                   for status in statuses))
 
 
-# ---------- 模拟 osascript（可见无痕窗口通道）：核验无痕、限定窗口清理和错误路径 ----------
 class FakeOsa:
+
     def __init__(self, fail_at=None, detail="模拟错误", preflight="2", created="42"):
         self.calls = []
         self.fail_at = fail_at
@@ -358,12 +344,12 @@ check("无法确认窗口标识时不访问目标或猜测关闭窗口",
       and [c[0] for c in fake.calls] == ["version", "create"]
       and all(url not in c[1][2] for c in fake.calls))
 
-# ---------- 无头静默通道：不弹窗、失败路径与参数校验 ----------
 _HTML_PAGE = ("<html><head><title>静默页面</title></head><body>"
               "<div>" + ("后台正文" * 40) + "</div></body></html>")
 
 
 class FakeHeadless:
+
     def __init__(self, html=None, fail_at=None, detail="模拟启动失败"):
         self.calls = []
         self.html = _HTML_PAGE if html is None else html
@@ -398,7 +384,7 @@ def _headless_error(fake, **kwargs):
 
 
 fake = FakeHeadless()
-hp = _run_headless(fake)                        # 不传 headless：应默认走后台
+hp = _run_headless(fake)
 hargs = fake.calls[0][0]
 check("默认走后台静默且正文正确",
       hp["title"] == "静默页面" and "后台正文" in hp["text"]

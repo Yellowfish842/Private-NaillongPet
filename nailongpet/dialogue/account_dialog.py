@@ -1,24 +1,10 @@
-"""「账号」编辑弹窗：新增 / 修改一个接口账号（多账号库的编辑单元）。
-
-一个账号 = 一套「服务商 + 接口地址 + 密钥 + 默认模型 + 可选模型清单」。
-在「奶龙的智能大脑」设置页的「账号库」里点「添加/编辑」弹出本窗；
-保存后由调用方写回 ai_config 的 accounts 列表（本窗只负责编辑并回填
-一个账号 dict，不直接落盘）。
-
-对外：
-    dlg = AccountDialog(parent, account=None)     # None=新增，dict=编辑
-    if dlg.exec_() == QDialog.Accepted:
-        account = dlg.result_account              # 规范化后的账号 dict
-
-复用登录流的后台 worker（测试连接 / 拉模型列表）与服务商预设。
-"""
 from PyQt5.QtCore import QSize, Qt
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QComboBox, QPushButton, QPlainTextEdit, QCheckBox, QMessageBox,
+    QComboBox, QPushButton, QPlainTextEdit, QMessageBox,
 )
 
-from . import ai_config, icons
+from . import icons
 from .login_parts.login_flow_mixin import _ModelListWorker, _TestWorker
 from .ui_kit import apply_chat_style
 
@@ -29,7 +15,6 @@ def _presets():
 
 
 class AccountDialog(QDialog):
-    """单账号编辑窗。account=None 新增；传入 dict 编辑（按 id 匹配）。"""
 
     def __init__(self, parent=None, account=None):
         super().__init__(parent)
@@ -72,7 +57,6 @@ class AccountDialog(QDialog):
         self._ed_base.textEdited.connect(self._on_base_edited)
         form.addRow("接口地址", self._ed_base)
 
-        # 密钥 + 显隐小眼睛
         self._ed_key = QLineEdit((self._account.get("api_key") or "").strip())
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（只存本机，不上传）")
@@ -91,7 +75,6 @@ class AccountDialog(QDialog):
 
         lay.addLayout(form)
 
-        # 可选模型清单（聊天窗模型下拉据此列出，一行一个）
         lab_models = QLabel("可用模型（一行一个，聊天时在这里挑的就能切）")
         lab_models.setProperty("role", "hint")
         lay.addWidget(lab_models)
@@ -116,7 +99,6 @@ class AccountDialog(QDialog):
         model_btns.addStretch(1)
         lay.addLayout(model_btns)
 
-        # 默认模型：从清单第一项取（清单为准，避免两处打架）
         self._lbl_test = QLabel("")
         self._lbl_test.setProperty("role", "hint")
         self._lbl_test.setWordWrap(True)
@@ -133,10 +115,8 @@ class AccountDialog(QDialog):
         btns.addWidget(save)
         lay.addLayout(btns)
 
-        # 服务商下拉回填 + 默认勾「拉取后自动去重」
         self._prefill_provider()
 
-    # ================= 回填 / 联动 =================
     def _prefill_provider(self):
         base = (self._account.get("api_base") or "").strip().rstrip("/")
         idx = len(_presets()) - 1
@@ -168,7 +148,6 @@ class AccountDialog(QDialog):
         self._eye_btn.setIcon(icons.icon(
             "eye_off" if hidden else "eye", "#c8860d", 14))
 
-    # ================= 模型清单 =================
     def _model_lines(self):
         return [ln.strip() for ln in
                 self._ed_models.toPlainText().splitlines() if ln.strip()]
@@ -208,7 +187,6 @@ class AccountDialog(QDialog):
         self._btn_fetch.setText("拉取模型列表")
         self._lbl_test.setText("✕ 获取模型失败：%s" % msg)
 
-    # ================= 测试连接 =================
     def _test_connection(self):
         base = self._ed_base.text().strip()
         key = self._ed_key.text().strip()
@@ -236,7 +214,6 @@ class AccountDialog(QDialog):
         self._btn_test.setText("测试连接")
         self._lbl_test.setText("✕ %s" % msg)
 
-    # ================= 保存 =================
     def _save(self):
         name = self._ed_name.text().strip()
         base = self._ed_base.text().strip()

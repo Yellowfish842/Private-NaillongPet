@@ -1,4 +1,3 @@
-"""AI 客户端 · 工具注册表：function calling 定义/执行体/来源收集 + 长文落盘。"""
 import hashlib
 import json
 import re
@@ -16,40 +15,16 @@ from .websearch import (LAST_PAGE_IMAGES, _fetch_page_text,
 BROWSER_PERMISSION_MARKER = "【BROWSER_PERMISSION_ERROR】"
 
 
-# fetch_image 校验成功时放本地路径（同 LAST_PAGE_IMAGES 的模块级回传
-# 约定）：ai_client 在 _exec_tool 后读取，把图片本体作为 vision 消息
-# 发回给模型亲眼确认——对齐 DeepSeek Harness 的 read_image 感知回路。
 LAST_FETCHED_IMAGE = []
 
 
-# ---------------------------------------------------------------------------
-# 工具注册表（优化方案二）：定义 / 执行 / 超时 / 状态提示 / 来源收集
-# 集中在一处。新增工具只需在 TOOLS 里加一项，payload 组装与分发自动跟随。
-# ---------------------------------------------------------------------------
-
-# 方案四：长网页全文落盘（spill）。read_webpage 只在回复里带开头几段，
-# 全文写进临时目录，模型用 read_spill 工具按区间继续读——
-# 避免 8k token 截断让模型只看到前 1/3 内容。
 SPILL_DIR = Path(tempfile.gettempdir()) / "nailongpet_spill"
-# 预算对齐 Agent harness（2026-12-07）：harness 的 web_fetch 一次回传
-# 整页，模型一轮就能拿到页面深处表格里的数据；此前 3000/3000 的窗口
-# 让模型读深位置要反复调 read_spill，复杂页面常在轮数耗尽前读不到
-# 目标数据。头部与翻页窗口各放大一倍上下，token 成本只在真读长页时
-# 才多付。
-SPILL_MAX_CHARS = 12000     # read_webpage 回复里直接附带的头部字符数
-SPILL_PAGE_CHARS = 10000    # read_spill 每次读取的字符数（翻页窗口）
-# （v9 各放大一倍：对齐 harness 的 web_fetch 整页回传口径——上下文预算
-# 已放宽到 60k，单页资料窗口不再需要按 24k 预算抠着给，深位置表格数据
-# 一两轮就能读到）
-SPILL_TTL_HOURS = 24        # 落盘文件最长保留时间，过期自动清理
+SPILL_MAX_CHARS = 12000
+SPILL_PAGE_CHARS = 10000
+SPILL_TTL_HOURS = 24
 
 
 def _spill_save(text):
-    """把长文本写入临时目录，返回 (绝对路径, 总字数)；太短不落盘 (None, 0)。
-
-    文件名 = sha1 前 12 位（同内容复用同一文件）；写入前顺手清理
-    超过 TTL 的旧文件。落盘失败静默降级（返回 None，调用方退回旧行为）。
-    """
     try:
         if len(text) <= SPILL_MAX_CHARS:
             return None, 0
@@ -70,7 +45,6 @@ def _spill_save(text):
 
 
 def _tool_web_search(args, config):
-    """web_search 执行体。返回给模型看的文本；None = 参数无效。"""
     query = str(args.get("query") or "").strip()
     if not query:
         return None
@@ -92,17 +66,10 @@ def _tool_web_search(args, config):
 
 
 def _tool_read_webpage(args, config):
-    """read_webpage 执行体：抓全文 → 落盘 → 回复里带头部 + 续读提示。
-
-    返回给模型看的文本；None = 参数无效。页面里的配图直链（og:image /
-    正文 <img>，由 _fetch_page_text 顺手提取进 LAST_PAGE_IMAGES）一并
-    附在结果末尾——模型据此可用 ![描述](直链) 把图片嵌进回答，
-    程序会下载并在气泡里显示（用户要求 2026-11-29）。
-    """
     url = str(args.get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
         return None
-    LAST_PAGE_IMAGES[:] = []           # 先清空，防上次抓页残留混入
+    LAST_PAGE_IMAGES[:] = []
     try:
         text = _fetch_page_text(url, max_chars=None, config=config)
     except BrowserPermissionError as e:
@@ -121,7 +88,7 @@ def _tool_read_webpage(args, config):
     LAST_PAGE_IMAGES[:] = []
     img_note = embed_hint(page_imgs) if page_imgs else ""
     spill_path, total = _spill_save(text)
-    if spill_path is None:          # 全文不长：直接给全文（旧行为）
+    if spill_path is None:
         return "【网页内容 %s】\n%s%s" % (url, text, img_note)
     head = text[:SPILL_MAX_CHARS]
     hint = ("（本页全文共约 %d 字，上面只是开头部分。要看后续内容，"
@@ -132,7 +99,6 @@ def _tool_read_webpage(args, config):
 
 
 def _tool_read_spill(args, config):
-    """read_spill 执行体：按字符区间读取落盘的网页全文（带路径逃逸守卫）。"""
     path = str(args.get("path") or "").strip()
     if not path:
         return None
@@ -162,13 +128,6 @@ def _tool_read_spill(args, config):
 
 
 def _tool_fetch_image(args, config):
-    """fetch_image 执行体：下载图片直链并校验（Agent 感知回路）。
-
-    成功：结果给出格式/尺寸/大小，并把本地路径放进 LAST_FETCHED_IMAGE
-    ——ai_client 随后把图片本体经 vision 消息发回，模型亲眼确认画面
-    内容后才写进回答。失败：具体原因（HTTP 状态/防盗链假图/超时/超限）
-    作为观察回灌，模型换直链再试；壁纸这类任务明确鼓励连续多试。
-    """
     url = str(args.get("url") or "").strip()
     full_url = str(args.get("full_url") or "").strip()
     LAST_FETCHED_IMAGE[:] = []
@@ -205,7 +164,6 @@ def _tool_fetch_image(args, config):
 
 
 def _tool_webpage_def():
-    """web_search / read_webpage / read_spill / fetch_image 的 function 定义。"""
     return {
         "web_search": {
             "type": "function",
@@ -313,8 +271,6 @@ def _tool_webpage_def():
     }
 
 
-# 注册表本体：name → {definition, handler, timeout_s, status, invalid_msg,
-# collect_sources}
 _TOOLS = _tool_webpage_def()
 TOOLS = {
     "web_search": {
@@ -352,24 +308,11 @@ TOOLS = {
 }
 
 
-# 联网工具名单：受「联网搜索」开关与联网轮数上限共同约束。
-# 其余工具（计算器/课表/记忆等）不依赖联网，恒可用。
-# fetch_image 走公网下载，计入联网额度（2026-12-10）。
 WEB_TOOL_NAMES = frozenset({"web_search", "read_webpage", "read_spill",
                             "fetch_image"})
 
 
 def tool_definitions(include_web=True):
-    """payload["tools"] 用：注册工具的 OpenAI function 定义列表。
-
-    include_web=False 时只返回本地工具——用户关掉「联网搜索」
-    （或联网轮数用尽）后，模型仍能查课表、算数、翻记忆。
-
-    run_python 的定义在出口处追加「真实沙箱环境清单」（local_tools.
-    python_env_hint，进程内探测一次并缓存）：注册表里的静态描述不写死
-    库名，环境探测失败自动降级为通用提示——模型第一次调用就选对库，
-    不再连续撞 ModuleNotFoundError 后手写 SVG 出错（2026-12-10）。
-    """
     from .local_tools import python_env_hint
     env_hint = python_env_hint()
     out = []
@@ -385,22 +328,13 @@ def tool_definitions(include_web=True):
     return out
 
 
-# ---------------------------------------------------------------------------
-# 本地工具集（2026-11-28，四个梯队）：资料库检索 / 课表 / 时间 / 天气 /
-# 计算器 / Python 沙箱 / 词典 / 百科 / 长期记忆。定义与执行体在
-# local_tools.py，这里合并进注册表——payload 组装与分发逻辑不变，
-# TOOLS 注册表统一维护定义与执行体，新增工具只改一处。
-# ---------------------------------------------------------------------------
 from .local_tools import LOCAL_TOOLS
+from .canvas_tools import CANVAS_TOOLS
 TOOLS.update(LOCAL_TOOLS)
+TOOLS.update(CANVAS_TOOLS)
 
 
 def _canonical_args(raw):
-    """工具参数规范化成可比较的键：JSON 解析后 sort_keys 重排再序列化。
-
-    解析失败按原字符串处理（等价参数 {"a":1,"b":2} 与参数顺序无关地
-    判等）；供方案三「重复工具调用提醒」使用。
-    """
     if raw is None:
         return ""
     try:
@@ -412,17 +346,11 @@ def _canonical_args(raw):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
 
 
-MAX_SEARCH_ROUNDS = 16  # 一次回复里联网工具（web 三件套）的轮数上限
-#                         （2026-12-07 对齐 harness 6 轮；v8 6→10；v9
-#                         10→16：与原认真模式 max_tool_rounds 同档，
-#                         主流 Agent 单任务工具回合普遍几十轮起步）
-TOTAL_TOOL_CAP = 64     # 全部工具轮数的安全兜底（防模型死循环烧 token；
-#                         v7 放宽到 24；v8 放到 40；v9 随联网轮 16 +
-#                         本地工具轮 + 查证轮 + 续写/重试余量放到 64）
+MAX_SEARCH_ROUNDS = 16
+TOTAL_TOOL_CAP = 64
 
 
 def _extract_sources(result_text, cap=8):
-    """从格式化搜索结果文本里提取 [{title, url}]（气泡来源区用）。"""
     import re
     sources = []
     for m in re.finditer(r"^\s*\d+\.\s*(.*?)（(https?://[^）]+)）",
@@ -435,13 +363,6 @@ def _extract_sources(result_text, cap=8):
 
 
 def _renumber_results(result_text, start):
-    """把搜索结果文本的「N.」序号改为从 start+1 起的全局续号。
-
-    一次回答里模型可能搜索多轮，而每轮结果原本都从 1 开始编号——
-    模型据其写的 [n] 引用无法唯一定位到一条来源。改为跨轮连续编号
-    后，「结果里的编号 == self.sources 的序号（1 起）」恒成立，
-    回答里的 [n] 才能精确映射到一条来源。纯函数。
-    """
     import re
     counter = {"n": start}
 
@@ -452,24 +373,12 @@ def _renumber_results(result_text, start):
     return re.sub(r"(?m)^\d+\.\s", _sub, result_text)
 
 
-# ---------------------------------------------------------------------------
-# 来源精选与回答链接清理（2026-11-28；v10 起单一模式全量生效）
-#
-# 用户痛点：① 模型有时在回答末尾自写「参考资料/来源」网址清单，与
-# 程序附在气泡下方的来源链接区重复且编号对不上（两处网址互相矛盾）；
-# ② 链接区把检索到的网页全部堆上去，而不是只留真正有用的。
-# ---------------------------------------------------------------------------
-
-# 裸 URL（供「这条来源是否被回答用到」与参考小节判定用）：
-# 在中文标点/括号/引号处截断，避免把句尾标点吞进链接
 _USED_URL_RE = re.compile(
     r"https?://[^\s（）()【】\[\]{}<>\"'，。；、！？…·]+", re.I)
 
-# 内联 Markdown 链接：[文字](url) / ![alt](url)
 _MD_LINK_RE = re.compile(
     r"!?\[([^\]\n]{1,100})\]\(\s*(?:https?://[^)\s]+)\s*\)")
 
-# 「参考资料 / 来源」小节标题行（整行只有标题本身，可带 #/*/【】/序号装饰）
 _REF_HEADER_WORDS = frozenset((
     "参考资料", "参考来源", "参考链接", "参考文档", "参考书目", "参考文献",
     "引用来源", "引用链接", "来源链接", "相关链接",
@@ -483,7 +392,6 @@ _REF_HEADER_PREFIX_RE = re.compile(
 
 
 def _is_ref_header(line):
-    """整行是否只是「参考资料/来源」这类小节标题（不含正文内容）。"""
     s = (line or "").strip()
     s = _REF_HEADER_PREFIX_RE.sub("", s)
     s = s.rstrip(":： \t")
@@ -493,7 +401,6 @@ def _is_ref_header(line):
     return s.lower() in _REF_HEADER_WORDS
 
 
-# 整行只有链接：可带列表符 / 序号 / [n] 引用号 / 「来源：」前缀，可有句尾标点
 _URL_LINE_RE = re.compile(
     r"^(?:[-*•]\s*|\d{1,2}\s*[.、)]\s*|[［\[]\d{1,2}[］\]]\s*"
     r"|(?:参考|来源|引用|链接|出处|原文)\s*[:：]\s*)*"
@@ -505,23 +412,9 @@ _MD_LINK_LINE_RE = re.compile(
 
 
 def strip_answer_links(text):
-    """清理回答文本里的链接类内容（每次回答完成后调用）。
-
-    只清「引用清单」性质的内容，正文语义不动：
-    1. 末尾的「参考资料/来源」小节：最后一个标题行之后若全是链接类
-       内容（各行都含 URL 或是不超过 40 字的备注），从标题行起整段删；
-    2. 末尾散落的纯链接行（裸 URL 行 / Markdown 链接行）连同尾部
-       空行逐行删；
-    3. 正文内联的 Markdown 链接 [文字](url) 只留文字——[1](url) 变
-       [1]（引用编号保留，与下方链接区的编号对应），
-       [新华网](url) 变 新华网。
-    正文中间的裸 URL（如「官网是 https://...」）保留——那是有语义的
-    正文，不是引用清单。函数幂等，重复调用结果一致。
-    """
     if not text:
         return text
     lines = text.split("\n")
-    # 1) 末尾「参考资料/来源」小节（只看最后一个标题行，避免误删正文）
     for i in range(len(lines) - 1, 0, -1):
         if _is_ref_header(lines[i]):
             after = [l for l in lines[i + 1:] if l.strip()]
@@ -529,8 +422,6 @@ def strip_answer_links(text):
                              or len(l.strip()) <= 40 for l in after):
                 lines = lines[:i]
             break
-    # 2) 末尾散落的纯链接行 + 尾部空行（![描述](直链) 图片行是正文，
-    #    保留——图片会被下载并内嵌显示，不能当引用清单删掉）
     while lines and (not lines[-1].strip()
                      or _URL_LINE_RE.match(lines[-1].strip())
                      or (_MD_LINK_LINE_RE.match(lines[-1].strip())
@@ -538,9 +429,7 @@ def strip_answer_links(text):
                      ):
         lines.pop()
     text = "\n".join(lines)
-    # 3) 内联 Markdown 链接只留文字；纯数字标签是引用编号，保留方括号
-    #    （[2](url) → [2]，与下方链接区的编号对应）。
-    #    图片 markdown ![alt](url) 原样保留（会被下载呈现，非引用清单）
+
     def _md_link_sub(m):
         if m.group(0).startswith("!"):
             return m.group(0)
@@ -554,33 +443,16 @@ def strip_answer_links(text):
 
 
 def _cited_numbers(text):
-    """提取回答里的引用编号集合：[3] / ［3］（含 [3](url) 形式）都算。
-
-    图片嵌入 `![3](url)` 不算引用：感叹号开头的方括号是 Markdown 图片
-    语法，alt 文字恰好是数字时会误判成引用编号，把无关来源挤进精选区
-    （2026-12-03 审计小修）。
-    """
     return {int(m.group(1))
             for m in re.finditer(r"(?<!!)[\[［](\d{1,2})[\]］]",
                                  text or "")}
 
 
 def _norm_url(u):
-    """来源 URL 归一化（比较用）：去空白与尾斜杠、小写。"""
     return str(u or "").strip().rstrip("/").lower()
 
 
 def filter_useful_sources(sources, reply_text, read_urls=(), cap=8):
-    """精选来源：只保留回答真正用到的，而不是检索到的全部网页。
-
-    判定按优先级分两档（对应 CAPABILITY_PROMPT 的 [n] 引用守则）：
-    1. 回答里以 [n] 编号引用的，或被 read_webpage 打开读过正文的
-       ——模型明确用到的，最可靠；
-    2. 回答文本里出现了完整 URL 的（模型自己列出的参考链接）；
-    3. 两档都判不出 → 退回全量（宁多勿缺，与旧行为一致）。
-    保留条目附带 n=原始编号，气泡/导出按它显示，与回答里的 [n]
-    编号一一对应（不再按展示顺序重排）。纯函数。
-    """
     items = [s for s in (sources or [])
              if isinstance(s, dict) and str(s.get("url") or "").strip()]
     if not items:

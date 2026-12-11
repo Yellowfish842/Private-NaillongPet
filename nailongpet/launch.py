@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""奶龙启动器：本机安全启动、状态、日志和自愿停止。"""
 from __future__ import annotations
 
 import argparse
@@ -28,11 +27,10 @@ STATE_NAME = "nailongpet.instance.json"
 LOCK_NAME = "nailongpet.start.lock"
 IS_WINDOWS = os.name == "nt"
 PYTHON_VERSION_MIN = (3, 9)
-PYTHON_VERSION_MAX = (3, 14)  # exclusive; PyQt5 wheels stop here for bootstrap
+PYTHON_VERSION_MAX = (3, 14)
 
 
 def _project_python() -> Path | None:
-    """Return the project virtualenv interpreter when one is available."""
     candidates = (
         HERE / ".venv" / "bin" / "python",
         HERE / ".venv" / "Scripts" / "python.exe",
@@ -44,7 +42,6 @@ def _project_python() -> Path | None:
 
 
 def _prefer_project_python() -> None:
-    """Re-run with .venv so direct `python3 launch.py` also uses project deps."""
     if os.environ.get("NAILONGPET_PROJECT_PYTHON") == "1" or os.environ.get("PYTHON"):
         return
     python = _project_python()
@@ -55,7 +52,6 @@ def _prefer_project_python() -> None:
             return
         _exec_python(python)
     except OSError:
-        # Fall through to the normal dependency check and its actionable error.
         pass
 
 
@@ -66,7 +62,6 @@ def _exec_python(python: Path) -> None:
 
 
 def _wheel_python_supported(version: tuple[int, int]) -> bool:
-    """Whether bootstrap should try PyQt5 wheels with this Python version."""
     version = tuple(version[:2])
     return PYTHON_VERSION_MIN <= version < PYTHON_VERSION_MAX
 
@@ -84,7 +79,6 @@ def _python_version(python: Path) -> tuple[int, int] | None:
 
 
 def _bootstrap_python_candidates() -> list[Path]:
-    """Find an interpreter that can create a PyQt5-compatible project venv."""
     candidates: list[Path] = []
     seen: set[Path] = set()
 
@@ -137,7 +131,6 @@ for module, package in mods.items():
 
 
 def _bootstrap_project_runtime() -> Path | None:
-    """Create/fill the project .venv when the current Python lacks GUI deps."""
     if not REQUIREMENTS.is_file():
         print(f"[NailongPet] 找不到依赖清单：{REQUIREMENTS}")
         return None
@@ -244,9 +237,7 @@ def _token_digest(token: str) -> str:
 
 
 class BackgroundControl:
-    """由后台实例持有监听 socket；Qt 定时器在主线程处理退出。"""
-
-    _instance = None  # 强引用锚：防止临时实例被 GC 关闭监听句柄
+    _instance = None
 
     def __init__(self, app):
         from PyQt5.QtCore import QTimer
@@ -272,13 +263,10 @@ class BackgroundControl:
         self.heal_timer.start(3000)
         self.app = app
         app.aboutToQuit.connect(self.close)
-        # 同步绑定：bind 不依赖事件循环。此前用 singleShot(0) 延后执行，
-        # 实测个别环境下单次触发定时器不回调，控制通道永远建不起来。
         self._listen()
         BackgroundControl._instance = self
 
     def _heal_socket(self):
-        """控制 socket 运行期间被外部误删时自动重新绑定，避免双击被误判为启动失败。"""
         if self.server is None or self.socket_path is None:
             return
         try:
@@ -290,7 +278,7 @@ class BackgroundControl:
             return
         try:
             if info is not None and not stat.S_ISSOCK(info.st_mode):
-                return  # 路径被非 socket 文件占用，保守不动
+                return
             self.server.close()
         except OSError:
             pass
@@ -312,7 +300,7 @@ class BackgroundControl:
             if exits_on_error:
                 self.app.exit(1)
             else:
-                self.server = None  # 交给 heal_timer 下一轮重试
+                self.server = None
 
     def _poll(self):
         if self.server is None:
@@ -507,7 +495,6 @@ def main() -> int:
     elif not env.get("CANVAS_BASE_URL", "").strip() and env.get("CANVAS_BASE", "").strip():
         env["CANVAS_BASE_URL"] = env["CANVAS_BASE"].strip()
     cmd = [sys.executable, "-m", "nailongpet.app", *app_args]
-    # Windows 的进程控制尚未实现，默认进入前台模式，避免双击启动时直接退出。
     if options.foreground or IS_WINDOWS or "--selftest" in app_args:
         try:
             return subprocess.call(cmd, cwd=str(ROOT), env=env)
@@ -555,7 +542,8 @@ def main() -> int:
             log.write_text("", encoding="utf-8")
         with log.open("ab", buffering=0) as handle:
             process = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,
-                                       stdout=handle, stderr=handle, close_fds=True)
+                                       stdout=handle, stderr=handle, close_fds=True,
+                                       start_new_session=not IS_WINDOWS)
         metadata = {"pid": process.pid, "project": str(ROOT), "socket": str(control_socket()),
                     "token": token, "token_digest": _token_digest(token), "created": time.time()}
         _atomic_write(state_file(), metadata)
@@ -571,8 +559,6 @@ def main() -> int:
                 return 1
             time.sleep(0.1)
         if process.poll() is None:
-            # 进程还活着，只是首次冷启动较慢（例如加载 PyQtWebEngine），
-            # 稍后窗口会自行出现；按成功返回，避免启动器误弹"打开失败"。
             print(f"[NailongPet] 已在后台启动（PID {process.pid}，较慢）。")
             print(f"[NailongPet] 日志：{log}")
             return 0

@@ -5,11 +5,15 @@ from pathlib import Path
 APP_DIR=".nailongpet"
 FILE_NAME="config.json"
 DEFAULT_BASE_URL="https://canvas.westlake.edu.cn"
+
+
 def config_path():
     override=os.environ.get("NAILONGPET_CONFIG")
     if override:
         return Path(override).expanduser()
     return Path.home() / APP_DIR / FILE_NAME
+
+
 def load():
     path=config_path()
     if not path.exists():
@@ -22,6 +26,8 @@ def load():
     if isinstance(data,dict):
         return data
     return {}
+
+
 def save(**fields):
     path=config_path()
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -35,18 +41,26 @@ def save(**fields):
         pass
 
     return path
+
+
 def clear():
     path=config_path()
     if path.exists():
         path.unlink()
         return True
     return False
+
+
 def get_token():
     value=load().get("token") or ""
     return str(value).strip()
+
+
 def get_base(default=""):
     value=load().get("base_url") or ""
     return str(value).strip() or str(default or "").strip()
+
+
 def get_ignore_rules():
     rules=[]
     for item in load().get("ignore") or []:

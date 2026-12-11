@@ -1,5 +1,3 @@
-"""附件 mixin：文件选择、输入框胶囊、拖放、缩略图与悬停预览。"""
-
 import base64
 from pathlib import Path
 
@@ -12,23 +10,18 @@ from PyQt5.QtWidgets import (QFileDialog, QWidget, QGraphicsBlurEffect,
                              QGraphicsScene)
 
 from ..file_extract import describe_file
+from ..media_extract import MEDIA_EXTS
 from .common import (MAX_ATTACHMENTS, IMAGE_EXTS, _SUPPORTED_EXTS,
-                     MEDIA_EXTS, _input_capsule_label)
+                     _input_capsule_label)
 
 
 class _DragOverlay(QWidget):
-    """拖放悬停遮罩：模糊窗口快照 + 冷色薄雾 + 虚线投放框 + 大号「+」。
-
-    文件拖到聊天窗上时盖满整窗（含标题栏），松开/拖离即收起。
-    WA_TransparentForMouseEvents + setAcceptDrops(False)：遮罩绝不
-    截胡鼠标与拖放事件链（Qt 路径继续上抛窗口，原生桥路径照常 drop）。
-    """
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAcceptDrops(False)
-        self._bg = None    # 模糊后的窗口快照（QPixmap，可为 None）
+        self._bg = None
         self.hide()
 
     def set_background(self, pixmap):
@@ -41,20 +34,16 @@ class _DragOverlay(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             w, h = float(self.width()), float(self.height())
-            # 底：模糊快照（毛玻璃），截不到就铺冷色底
             if self._bg is not None and not self._bg.isNull():
                 p.drawPixmap(self.rect(), self._bg)
             else:
                 p.fillRect(self.rect(), QColor(244, 248, 255))
-            # 冷色薄雾再盖一层，让投放提示更突出
             p.fillRect(self.rect(), QColor(244, 248, 255, 130))
-            # 内缩虚线框 = 可投放区域
             pen = QPen(QColor(43, 91, 215, 140), 2, Qt.CustomDashLine)
             pen.setDashPattern([6, 4])
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(QRectF(10.5, 10.5, w - 21, h - 21), 16, 16)
-            # 中央白圆 + 蓝色大「+」
             cx, cy, r = w / 2.0, h / 2.0 - 14.0, 46.0
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 235))
@@ -66,7 +55,6 @@ class _DragOverlay(QWidget):
             arm = 19.0
             p.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy))
             p.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm))
-            # 提示文案
             f = QFont(self.font())
             f.setPixelSize(15)
             f.setBold(True)
@@ -85,8 +73,8 @@ class _DragOverlay(QWidget):
             p.end()
 
 
-class AttachmentsMixin(object):
-    # ================= 附件输入（图片 + 文件） =================
+class AttachmentsMixin:
+
     def _pick_files(self):
         if self._attachment_count() >= MAX_ATTACHMENTS:
             self._set_status("一次最多带 %d 个附件哦" % MAX_ATTACHMENTS)
@@ -110,9 +98,6 @@ class AttachmentsMixin(object):
                 + len(self._pending_dirs) + len(self._pending_media))
 
     def _add_attachments(self, paths):
-        """把拖入/选择的文件分流：图片进 _pending_images、文档进
-        _pending_files、文件夹进 _pending_dirs（发送时转目录树清单）；
-        新增的以胶囊图片字符嵌入输入框光标处。"""
         added_paths = []
         unsupported = []
         for p in paths:
@@ -154,11 +139,7 @@ class AttachmentsMixin(object):
     def _file_meta(self, path):
         return describe_file(path)
 
-    # ================= 输入框内嵌附件胶囊 =================
     def _capsule_pixmap(self, path, is_image, is_media=False):
-        """渲染输入框内嵌的附件胶囊位图（QPainter 画，视觉与气泡 chip
-        同风格：浅灰圆角底 + 图标 + 文件名[类型]）。按 2x 渲染保证
-        高分屏清晰，QTextImageFormat 里写逻辑尺寸。"""
         label = _input_capsule_label(path, is_image)
         font = QFont(self._input.font())
         font.setPixelSize(10)
@@ -166,8 +147,6 @@ class AttachmentsMixin(object):
         fm = QFontMetrics(font)
         text_w = fm.horizontalAdvance(label)
         icon_w = 12
-        # 胶囊高 20px ≈ 输入框 13px 字号的行高（约 17-18px）略高一点，
-        # 配合 QTextImageFormat.AlignBottom 底对齐，与文字视觉居中
         h = 20
         w = 8 + icon_w + 4 + text_w + 8
         dpr = 2.0
@@ -184,8 +163,6 @@ class AttachmentsMixin(object):
             p.setPen(QPen(QColor("#e8dcb8"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect, 8, 8)
-            # 图标：图片用真实缩略图，文档用 emoji（heic 等 Qt 不认的
-            # 格式先读转码产物，转不了退回 emoji 图标）
             if is_image:
                 thumb = QPixmap(str(path))
                 if thumb.isNull():
@@ -226,13 +203,6 @@ class AttachmentsMixin(object):
         p.drawText(QRect(x, 0, icon_w, h), Qt.AlignCenter, icon)
 
     def _insert_capsules(self, paths):
-        """把新加入的附件以胶囊形式插入输入框光标处（用户要求：胶囊
-        直接嵌入对话文本之中，而不是悬浮在输入框上方）。
-
-        每个胶囊是文档里的一个内联图片字符（QTextImageFormat，资源名
-        chip:<id>），跟文字一起换行、删除；退格删掉胶囊字符即移除
-        附件——_sync_chips_with_document 在 textChanged 里对账。
-        """
         cursor = self._input.textCursor()
         for p in paths:
             is_image = (Path(p).is_file()
@@ -251,17 +221,14 @@ class AttachmentsMixin(object):
             dpr = pm.devicePixelRatio() or 1.0
             fmt.setWidth(pm.width() / dpr)
             fmt.setHeight(pm.height() / dpr)
-            # 底对齐：胶囊底边贴行底（而非默认的坐在基线上），
-            # 与 13px 输入文字视觉居中，不再「浮」在文字上方
             fmt.setVerticalAlignment(QTextCharFormat.AlignBottom)
-            fmt.setToolTip(str(p))    # 悬停胶囊可看完整路径
+            fmt.setToolTip(str(p))
             cursor.insertImage(fmt)
             cursor.insertText(" ")
         self._input.setTextCursor(cursor)
         self._input.setFocus()
 
     def _doc_chip_ids(self):
-        """扫描输入文档，返回仍存在的胶囊 id 集合。"""
         found = set()
         block = self._input.document().firstBlock()
         while block.isValid():
@@ -277,11 +244,6 @@ class AttachmentsMixin(object):
         return found
 
     def _sync_chips_with_document(self):
-        """输入文档变化后对账：胶囊字符被删掉 = 对应附件被移除。
-
-        用户直接在文本里退格删除胶囊（或全选清空），待发附件列表
-        跟着更新——胶囊与附件状态永远一致，无需独立的 ✕ 按钮。
-        """
         if not self._file_chips:
             return
         present = self._doc_chip_ids()
@@ -306,7 +268,6 @@ class AttachmentsMixin(object):
         self._file_chips = {}
 
     def _thumb_data_url(self, path, side=320):
-        """聊天页内嵌预览：缩略图转 base64 data URL（按文件缓存）。"""
         path = str(path)
         try:
             st = Path(path).stat()
@@ -334,10 +295,7 @@ class AttachmentsMixin(object):
         self._thumb_cache[key] = url
         return url
 
-    # ---- 拖放悬停遮罩：大「+」+ 模糊页面（用户要求 2026-11-28） ----
     def _blurred_snapshot(self):
-        """截当前窗口内容做高斯模糊（毛玻璃底）。截不到返回 None，
-        遮罩退化为纯冷色底。"""
         try:
             pm = self.grab()
         except Exception:
@@ -364,10 +322,9 @@ class AttachmentsMixin(object):
             item.setGraphicsEffect(None)
             return out
         except Exception:
-            return pm    # 模糊失败退回原图（仍有薄雾层兜底）
+            return pm
 
     def _show_drag_overlay(self):
-        """进入拖放悬停：整窗盖模糊遮罩 + 大「+」（幂等）。"""
         if self._drag_overlay is None:
             self._drag_overlay = _DragOverlay(self)
         ov = self._drag_overlay
@@ -379,22 +336,16 @@ class AttachmentsMixin(object):
         ov.raise_()
 
     def _hide_drag_overlay(self):
-        # isVisibleTo(父窗)：只看遮罩自身显隐、不受父窗是否已 show 影响
-        # （未显示窗口里 isVisible() 恒为 False，会漏掉 hide）
         ov = self._drag_overlay
         if ov is not None and ov.isVisibleTo(self):
             ov.hide()
 
     def _on_native_drag_state(self, state):
-        """macOS 原生拖放桥的状态回调：enter=文件悬停 / leave=离开或
-        已放置。原生桥接管了 QNSView 拖放回调后 Qt 的 dragEnter/Leave
-        事件不再触发，遮罩全靠这条通知。"""
         if state == "enter":
             self._show_drag_overlay()
         else:
             self._hide_drag_overlay()
 
-    # ---- 拖放观测：真机拖不进时靠 [DND] 日志定位事件是否到达 Qt 层 ----
     @staticmethod
     def _dnd_log(msg):
         try:
@@ -409,24 +360,18 @@ class AttachmentsMixin(object):
                       % (md.hasUrls(), [f for f in md.formats()][:5]))
         if md.hasUrls():
             e.acceptProposedAction()
-            self._show_drag_overlay()    # 文件进窗：大「+」+ 页面模糊
+            self._show_drag_overlay()
         else:
             e.ignore()
 
     def dragMoveEvent(self, e: QDragMoveEvent):
-        # 技术栈方案关键坑（macOS/Qt）：dragEnterEvent 与 dragMoveEvent
-        # 必须同时放行——拖拽悬停期间 Qt 持续发 QDragMoveEvent，只在
-        # enter 里接受的话，macOS 上移动一下鼠标投放就被判定为拒绝，
-        # dropEvent 永远不触发（此前拖不进的真因）。
-        # 不打日志：悬停期间高频触发，会刷爆日志文件。
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
-            self._show_drag_overlay()    # 幂等：已显示则无副作用
+            self._show_drag_overlay()
         else:
             e.ignore()
 
     def dragLeaveEvent(self, e):
-        # 拖离窗口/按 Esc 取消：收起遮罩（原生桥路径由 conclude 通知）
         self._hide_drag_overlay()
         super().dragLeaveEvent(e)
 
@@ -434,24 +379,17 @@ class AttachmentsMixin(object):
         paths = [u.toLocalFile() for u in e.mimeData().urls()
                  if u.isLocalFile()]
         self._dnd_log("drop %d 个文件: %s" % (len(paths), paths[:3]))
-        self._hide_drag_overlay()        # 放下即收起，别挡住附件胶囊反馈
+        self._hide_drag_overlay()
         if paths:
             self._add_attachments(paths)
         e.acceptProposedAction()
 
     def showEvent(self, e):
         super().showEvent(e)
-        # macOS/Qt5 保险：个别场景下窗口显示前设置的 acceptDrops 对应的
-        # NSView 拖放注册会在显示时被重置——显示后再确认一次（幂等）。
         if not self.acceptDrops():
             self._dnd_log("show 后 acceptDrops 被重置，重新开启")
             self.setAcceptDrops(True)
-        # macOS 原生拖放桥（幂等）：Qt 的 pasteboard 转换在新系统上对
-        # Finder 拖拽读不到内容（详见 dnd_bridge 模块注释）——桥在
-        # ObjC 层直接接管 QNSView 拖放回调并回调 _add_attachments。
         try:
-            # dnd_bridge 在 dialogue/ 下（拆分时漏改相对层级，曾导致
-            # Finder 拖放桥静默失效退回纯 Qt 路径——见 nailongpet.log）
             from .. import dnd_bridge
             dnd_bridge.set_logger(self._dnd_log)
             dnd_bridge.install_for_window(self, self._add_attachments,

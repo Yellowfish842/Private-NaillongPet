@@ -1,4 +1,3 @@
-"""课表模块使用的 PyQt5 控件统一导出。"""
 from __future__ import annotations
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -70,21 +69,10 @@ QSplitter = QtWidgets.QSplitter
 
 QShortcut = QtWidgets.QShortcut
 
-DIALOG_ACCEPTED = 1     # QDialog::Accepted，两个绑定都是这个值
+DIALOG_ACCEPTED = 1
 
 
-# ----------------------------------------------------------------------
-# 高分屏：Windows 125% / 150% 缩放时不要"放大一倍的位图"
-# ----------------------------------------------------------------------
 def enable_high_dpi() -> str:
-    """在 **QApplication 之前**调用：让 Qt 按真实缩放比渲染，而不是先画 100% 再被系统拉伸。
-
-    Windows 设成 125% 时，Qt 默认的取整策略会把比例四舍五入成 1.0，
-    窗口按 100% 画完交给 DWM 放大 1.25 倍——整屏文字都会糊。
-    PassThrough 保留 1.25，字体按真实像素渲染，边缘才干净。
-
-    返回实际生效的策略名（给日志/自检看）。
-    """
     try:
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
@@ -100,10 +88,6 @@ def enable_high_dpi() -> str:
     return policy
 
 
-# ----------------------------------------------------------------------
-# 界面字体：默认字体是 SimSun（宋体）时，小字号在屏幕上又细又糊
-# ----------------------------------------------------------------------
-# 优先级从高到低：Windows 的 UI 变体（有 ClearType 微调）→ 普通雅黑 → macOS → Linux
 UI_FONT_CANDIDATES = (
     "Microsoft YaHei UI",
     "Microsoft YaHei",
@@ -115,7 +99,6 @@ UI_FONT_CANDIDATES = (
 
 
 def pick_ui_family() -> str:
-    """挑一个本机确实装了的界面字体；都没有就返回空串（用系统默认）。"""
     try:
         families = set(QFontDatabase().families())
     except Exception:                    # noqa: BLE001 - 没有字体库就退回默认
@@ -127,7 +110,6 @@ def pick_ui_family() -> str:
 
 
 def ui_font(pixel_size: int = 14, bold: bool = False) -> QFont:
-    """按**整数像素**造界面字体：整数尺寸 + 全像素 hinting，比 9pt 宋体清楚得多。"""
     family = pick_ui_family()
     font = QFont(family) if family else QFont()
     font.setPixelSize(max(8, int(pixel_size)))
@@ -156,7 +138,6 @@ def exec_menu(menu, global_pos) -> None:
 
 
 def is_deleted(widget) -> bool:
-    """面板可能在别的槽里被销毁，访问前先确认对象还活着。"""
     if widget is None:
         return True
     return bool(sip.isdeleted(widget))

@@ -1,32 +1,3 @@
-"""petlog —— 桌宠的"证据管道"。
-
-目的：把"肉眼看现象 → 文字转述给 AI"变成"程序自己留下证据"。
-setup_logging() 接好后，下面这些平时会丢掉的现场都会自动落进
-logs/nailongpet.log（自动轮转，2MB × 3 份）：
-
-1. 主线程未捕获异常（sys.excepthook）
-2. 子线程未捕获异常（threading.excepthook）
-3. Qt 槽函数里抛出的异常（接管 sys.excepthook 后，PyQt5 会转交
-   给它而不是直接 abort）
-4. Qt 层的 warning/critical（qInstallMessageHandler，例如
-   "QPixmap: It is not safe to use pixmaps outside the GUI thread"）
-5. 所有写到 stderr 的内容（PyQt 打印的 QThread 崩溃栈等）
-
-接入方式（放在任何入口的 QApplication 创建之前，三行）：
-
-    from nailongpet import petlog
-    petlog.setup_logging()
-
-出 bug 时一条命令生成可粘贴的报告：
-
-    python -m nailongpet.petlog          # 环境信息 + 最近 120 行
-    python -m nailongpet.petlog 400      # 自定义行数
-    python -m nailongpet.petlog --path   # 只看日志文件在哪
-    python -m nailongpet.petlog --clear  # 当前日志挪到带时间戳的备份，重新记
-
-纯标准库实现；安装 PyQt5 时自动接入 Qt 消息桥。
-日志目录默认在仓库根的 logs/，可用环境变量 NAILONGPET_LOG_DIR 覆盖。
-"""
 from __future__ import annotations
 
 import logging
@@ -44,8 +15,6 @@ __all__ = [
     "clear", "get_logger",
 ]
 
-# 仓库根 = nailongpet/ 的上一级。日志放在这里而不是 Application Support，
-# 为的是"打开项目文件夹就能看到"，便携版副本也会各自独立成套。
 _ROOT = Path(__file__).resolve().parent.parent
 _LOGGER_NAME = "nailongpet"
 _STDERR_LOGGER_NAME = "nailongpet.stderr"
@@ -62,7 +31,6 @@ _STATE = {
 
 
 def log_dir() -> Path:
-    """日志目录：默认 <仓库根>/logs/，环境变量 NAILONGPET_LOG_DIR 可覆盖。"""
     override = os.environ.get("NAILONGPET_LOG_DIR", "").strip()
     if override:
         return Path(override).expanduser()
@@ -74,12 +42,6 @@ def log_path() -> Path:
 
 
 class _StderrTee:
-    """把写向 stderr 的每一行镜像进日志文件。
-
-    PyQt 打印的"QThread 里炸了的 traceback"走的是 stderr，如果不镜像，
-    打包成 .app 后（没有终端）这些现场就永远丢了。镜像行只进文件、
-    不进控制台（原样透传已经出现在控制台了），所以不会看两遍。
-    """
 
     def __init__(self, original, file_handler):
         self._original = original
@@ -96,7 +58,6 @@ class _StderrTee:
                     line, self._line_buffer = self._line_buffer.split("\n", 1)
                     line = line.rstrip()
                     if line:
-                        # propagate=False，只挂文件 handler：不回灌控制台
                         logging.getLogger(_STDERR_LOGGER_NAME).error("%s", line)
             except Exception:
                 pass
@@ -124,8 +85,6 @@ class _StderrTee:
 
 
 def _excepthook(exc_type, exc, tb):
-    """主线程未捕获异常。不链回默认钩子：默认钩子会把栈打到 stderr，
-    stderr 镜像再记一遍，同一现场就会存两份。"""
     try:
         logging.getLogger(_LOGGER_NAME).critical(
             "未捕获异常（主线程）", exc_info=(exc_type, exc, tb))
@@ -134,7 +93,6 @@ def _excepthook(exc_type, exc, tb):
 
 
 def _thread_excepthook(args):
-    """子线程（threading.Thread）未捕获异常。同理不链回默认钩子。"""
     try:
         name = getattr(args.thread, "name", "?") if args.thread is not None else "?"
         logging.getLogger(_LOGGER_NAME).critical(
@@ -145,7 +103,6 @@ def _thread_excepthook(args):
 
 
 def _qt_enum(module, name):
-    """兼容不同 PyQt5 版本对 QtMsgType 枚举的暴露方式。"""
     enum_cls = getattr(module, "QtMsgType", None)
     if enum_cls is not None and hasattr(enum_cls, name):
         return getattr(enum_cls, name)
@@ -164,7 +121,6 @@ def _qt_message_handler(msg_type, context, message, mapping):
 
 
 def _install_qt_bridge() -> bool:
-    """把 PyQt5 的日志系统（qInstallMessageHandler）接进 logging。"""
     try:
         module = __import__("PyQt5.QtCore", fromlist=["qInstallMessageHandler"])
         mapping = {
@@ -197,11 +153,6 @@ def _banner():
 
 
 def setup_logging(level=logging.INFO, console=True, force=False) -> Path:
-    """接通全部证据管道。幂等：重复调用只生效一次（force=True 重装）。
-
-    console=True 时，控制台只显示 WARNING 及以上（细节都在文件里），
-    这样 .command 终端和打包后的 .app 都不会被 INFO 刷屏。
-    """
     if _STATE["configured"]:
         if not force:
             return log_path()
@@ -211,7 +162,6 @@ def setup_logging(level=logging.INFO, console=True, force=False) -> Path:
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
-        # 日志目录建不出来（只读盘等）就退到临时目录，绝不影响主程序
         d = Path(tempfile.gettempdir())
 
     fh = logging.handlers.RotatingFileHandler(
@@ -226,26 +176,23 @@ def setup_logging(level=logging.INFO, console=True, force=False) -> Path:
     root.addHandler(fh)
 
     if console and sys.stderr is not None:
-        ch = logging.StreamHandler(sys.stderr)   # 注意：此时 sys.stderr 还是原装的
+        ch = logging.StreamHandler(sys.stderr)
         ch.setLevel(logging.WARNING)
         ch.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
         ch._petlog_console = True
         root.addHandler(ch)
 
-    # stderr 镜像专用 logger：只挂文件 handler，不向上传播
     stderr_logger = logging.getLogger(_STDERR_LOGGER_NAME)
     stderr_logger.setLevel(logging.DEBUG)
     stderr_logger.propagate = False
     stderr_logger.addHandler(fh)
 
-    # 三个钩子：先保存原装的，供 reset() 恢复
     _STATE["orig_excepthook"] = sys.excepthook
     _STATE["orig_thread_excepthook"] = getattr(threading, "excepthook", None)
     sys.excepthook = _excepthook
     if hasattr(threading, "excepthook"):
         threading.excepthook = _thread_excepthook
 
-    # stderr 镜像（必须在保存 orig_stderr 之后、在 console handler 之后）
     if sys.stderr is not None:
         _STATE["orig_stderr"] = sys.stderr
         tee = _StderrTee(sys.stderr, fh)
@@ -261,7 +208,6 @@ def setup_logging(level=logging.INFO, console=True, force=False) -> Path:
 
 
 def reset():
-    """撤销 setup_logging 装的一切（测试隔离用）。"""
     if _STATE["orig_stderr"] is not None:
         sys.stderr = _STATE["orig_stderr"]
     if _STATE["orig_excepthook"] is not None:
@@ -294,12 +240,10 @@ def reset():
 
 
 def get_logger(name=None) -> logging.Logger:
-    """拿一个挂在 nailongpet 体系下的 logger，日志统一进 logs/nailongpet.log。"""
     return logging.getLogger(name or _LOGGER_NAME)
 
 
 def bug_report(lines: int = 120) -> str:
-    """生成可直接粘贴给 AI 的 bug 报告：环境信息 + 日志尾部 + 错误统计。"""
     path = log_path()
     parts = ["===== NailongPet bug 报告 ====="]
     parts.append("时间: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
@@ -334,7 +278,6 @@ def bug_report(lines: int = 120) -> str:
 
 
 def clear():
-    """把当前日志挪到带时间戳的备份（文件被占用时返回 None）。"""
     src = log_path()
     if not src.exists():
         return None
@@ -357,7 +300,7 @@ def _cli(argv=None) -> int:
     parser.add_argument("--clear", action="store_true",
                         help="把当前日志挪到带时间戳的备份后重新开始")
     args = parser.parse_args(argv)
-    try:  # Windows 控制台编码不支持中文时保命
+    try:
         sys.stdout.reconfigure(errors="replace")
     except Exception:
         pass

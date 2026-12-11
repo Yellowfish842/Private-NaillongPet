@@ -1,29 +1,8 @@
-"""独立「设置」窗口——统一管理 API 接入（连接层）。
-
-2026-12-09 拆分（用户要求）：智能大脑（BrainDialog）只负责当前对话的
-详细设置（人设/随机度…），「接入哪个 AI、用哪把 Key」这类连接层设置
-全部搬到这里集中管理。
-
-2026-12-09 二次改版（用户要求「都做成同一个页面形式」）：窗口恒为
-**一页**——当前在用连接 + 接口账号库（多 Key 增删改/设为当前）
-+ 搜索引擎 + 思考模式 + 重启后保留聊天记录。未接入时不再切到登录
-表单页：账号库为空，点「添加」用账号编辑弹窗录入第一把 Key 即可
-（与添加第二把账号完全同一路径，所见即所得）。
-
-皮肤跟随 chat_theme：classic = 经典奶龙黄（无边框 + TitleBar，
-与 login_dialog_legacy 同款构造）；其余 = 最简版（系统窗口）。
-
-对外：
-    from nailongpet.dialogue.settings_dialog import SettingsDialog
-    dlg = SettingsDialog(parent)
-    if dlg.exec_() and dlg.config_changed:
-        ...   # 连接层配置真的被改过，聊天窗口需要 refresh_config
-"""
-
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QCheckBox, QFrame, QMessageBox, QScrollArea,
+    QSlider,
 )
 
 from . import ai_config
@@ -31,7 +10,6 @@ from .login_parts.accounts_flow_mixin import AccountsFlowMixin
 
 
 class SettingsDialog(AccountsFlowMixin, QDialog):
-    """API 接入设置（单页）：账号库、当前连接、搜索引擎、思考模式、聊天保留。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -46,22 +24,17 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         self.setWindowTitle("设置 · API 接入")
         self.setModal(False)
         self.setMinimumWidth(520)
-        self.config_changed = False   # 对外：连接层配置真的被改过
+        self.config_changed = False
 
         self._cfg = ai_config.load_config()
 
         root = QVBoxLayout(self)
         if self._classic:
-            # 经典版：无边框 + 自绘标题栏（同 login_dialog_legacy）。
-            # Qt.Window 而非 Qt.Dialog：macOS 上 Qt.Dialog=QNSPanel，
-            # 系统的「CapsLock 切换中/英」只认普通 NSWindow。
             root.setContentsMargins(2, 2, 2, 10)
             root.setSpacing(0)
             self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
             from .ui_kit_legacy import TitleBar
             bar = TitleBar("设置 · API 接入")
-            # 显式「✕ 关闭」（2026-12-09 用户反馈设置打开后关不掉）：
-            # 无边框窗口不能只依赖 mac 红绿灯，给一个永远在的关闭钮。
             btn_close = QPushButton("✕")
             btn_close.setFixedSize(30, 30)
             btn_close.setCursor(Qt.PointingHandCursor)
@@ -90,7 +63,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         banner.setProperty("role", "title")
         body_lay.addWidget(banner)
 
-        # 内容滚动区（小屏/账号多时页面照常可滚）
         page = QFrame()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -104,7 +76,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         scroll.setMinimumHeight(380)
         body_lay.addWidget(scroll, 1)
 
-        # 当前在用连接
         acc = QFrame()
         acc_lay = QHBoxLayout(acc)
         acc_lay.setContentsMargins(10, 6, 10, 6)
@@ -117,9 +88,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         acc_lay.addWidget(self._lbl_account, 1)
         lay.addWidget(acc)
 
-        # 接口账号库（多 Key）：聊天窗口工具行的模型菜单按账号分文件夹，
-        # 这里负责账号的增删改与「设为当前」。未接入时就是空列表 +
-        # 「添加」，与加第二把账号走同一条路径（单页形态）。
         sec_acc = QLabel("接口账号库")
         sec_acc.setProperty("role", "title")
         lay.addWidget(sec_acc)
@@ -131,7 +99,6 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         lay.addWidget(self._hint_acc)
         lay.addLayout(self._build_account_area())
 
-        # 联网与回答质量（连接层参数）
         sec = QLabel("联网与回答质量")
         sec.setProperty("role", "title")
         lay.addWidget(sec)
@@ -184,19 +151,32 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         grid.addWidget(browser_warning, row, 0, 1, 2)
         row += 1
 
-        self._lab_reasoning = QLabel("思考模式")
-        self._cb_reasoning = QComboBox()
-        self._cb_reasoning.setToolTip(
-            "回答前让模型先「想一下」再作答：复杂推理/数学/多步问题更准，"
-            "但首字延迟变长。默认关闭；开启后若思考占满输出额度，程序会"
-            "自动加大额度重试，不会出现「只思考不回答」。")
-        self._cb_reasoning.addItem("关闭（默认，响应最快）", "none")
-        self._cb_reasoning.addItem("跟随服务商默认", "")
-        self._cb_reasoning.addItem("低（简短思考）", "low")
-        self._cb_reasoning.addItem("中（推荐）", "medium")
-        self._cb_reasoning.addItem("高（最深入，最慢）", "high")
+        self._lab_reasoning = QLabel("新对话默认思考强度")
+        self._sl_reasoning = QSlider(Qt.Horizontal)
+        self._sl_reasoning.setRange(0, len(ai_config.REASONING_LEVELS) - 1)
+        self._sl_reasoning.setTickPosition(QSlider.TicksBelow)
+        self._sl_reasoning.setTickInterval(1)
+        self._sl_reasoning.setToolTip(
+            "新建对话的默认值；已有对话可在右键奶龙 →「对话」→"
+            "「大脑设置」里用同一个滑块单独调节，互不影响。")
+        self._lbl_reasoning_val = QLabel()
+        self._lbl_reasoning_val.setMinimumWidth(64)
+        self._sl_reasoning.valueChanged.connect(
+            lambda v: self._lbl_reasoning_val.setText(
+                ai_config.reasoning_label(v)))
+        rh = QHBoxLayout()
+        rh.addWidget(self._sl_reasoning)
+        rh.addWidget(self._lbl_reasoning_val)
         grid.addWidget(self._lab_reasoning, row, 0)
-        grid.addWidget(self._cb_reasoning, row, 1)
+        grid.addLayout(rh, row, 1)
+        row += 1
+        reason_hint = QLabel(
+            "这里只是新对话的默认值；每个历史对话在自己的「大脑设置」"
+            "里有独立滑块，改了只影响那一段对话。")
+        reason_hint.setProperty("role", "hint")
+        reason_hint.setWordWrap(True)
+        reason_hint.setMinimumWidth(0)
+        grid.addWidget(reason_hint, row, 1)
         row += 1
 
         self._ck_remember = QCheckBox("重启后保留聊天记录")
@@ -211,7 +191,7 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         btns = QHBoxLayout()
         self._btn_save = QPushButton("保存")
         self._btn_save.setDefault(True)
-        self._btn_save.setToolTip("保存搜索引擎/浏览器读取/思考模式/聊天记录保留等设置")
+        self._btn_save.setToolTip("保存搜索引擎/浏览器读取/新对话默认思考强度/聊天记录保留等设置")
         self._btn_save.clicked.connect(self._save_conn_settings)
         btns.addStretch(1)
         btns.addWidget(self._btn_save)
@@ -219,11 +199,9 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
 
         self._load_values()
 
-    # ================= 回填与保存 =================
     def _load_values(self):
         cfg = ai_config.load_config()
         self._cfg = cfg
-        # 当前连接卡：已接入显示掩码 Key，未接入提示走「添加」
         if ai_config.is_logged_in(cfg):
             acct = ai_config.active_account(cfg)
             who = ("%s · " % acct["name"]) if acct else ""
@@ -246,23 +224,23 @@ class SettingsDialog(AccountsFlowMixin, QDialog):
         browser = str(cfg.get("browser_read_mode") or "off").strip().lower()
         idx_b = self._cb_browser.findData(browser)
         self._cb_browser.setCurrentIndex(idx_b if idx_b >= 0 else 0)
-        effort = str(cfg.get("reasoning_effort", "none") or "none")
-        idx_r = self._cb_reasoning.findData(effort)
-        self._cb_reasoning.setCurrentIndex(idx_r if idx_r >= 0 else 0)
+        effort = cfg.get("reasoning_effort", "none")
+        if effort is None:
+            effort = "none"
+        effort = str(effort)
+        self._sl_reasoning.setValue(ai_config.reasoning_index(effort))
+        self._lbl_reasoning_val.setText(ai_config.reasoning_label(
+            self._sl_reasoning.value()))
         self._ck_remember.setChecked(bool(cfg.get("remember", True)))
         self._refresh_account_list()
 
     def _save_conn_settings(self):
-        """保存连接层参数（搜索引擎/思考模式/聊天记录保留）。
-
-        账号库与「当前在用连接」在每次增删改/设为当前时已即时落盘
-        （AccountsFlowMixin），这里只兜底其余连接层开关。
-        """
         cfg = ai_config.load_config()
         cfg["search_provider"] = self._cb_search.currentData() or "bing"
         cfg["search_api_key"] = self._ed_search_key.text().strip()
         cfg["browser_read_mode"] = self._cb_browser.currentData() or "off"
-        cfg["reasoning_effort"] = self._cb_reasoning.currentData() or "none"
+        cfg["reasoning_effort"] = ai_config.reasoning_value(
+            self._sl_reasoning.value())
         cfg["remember"] = self._ck_remember.isChecked()
         ai_config.save_config(cfg)
         self._cfg = cfg

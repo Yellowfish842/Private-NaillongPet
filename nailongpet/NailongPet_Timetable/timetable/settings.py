@@ -1,14 +1,10 @@
-"""``data/settings.json``：学期和界面偏好。
-
-这个文件是给人手改的（改完面板下一次刷新就生效），所以读取时对任何
-坏数据都只记一条 warning，绝不抛异常把面板带崩。
-"""
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+
 
 def _parse_date(raw) -> tuple[date | None, str]:
     text = str(raw or "").strip()
@@ -17,7 +13,7 @@ def _parse_date(raw) -> tuple[date | None, str]:
     try:
         return date.fromisoformat(text), ""
     except ValueError:
-        return None, "settings.term_start「{0}」不是 YYYY-MM-DD，已忽略".format(text)
+        return None, f"settings.term_start「{text}」不是 YYYY-MM-DD，已忽略"
 
 
 @dataclass
@@ -37,7 +33,7 @@ class Settings:
         }
 
     @classmethod
-    def load(cls, path: Path) -> "Settings":
+    def load(cls, path: Path) -> Settings:
         settings = cls()
         path = Path(path)
         if not path.exists():
@@ -46,7 +42,7 @@ class Settings:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            settings.warnings.append("settings.json 读不出来（{0}），已使用默认值".format(exc))
+            settings.warnings.append(f"settings.json 读不出来（{exc}），已使用默认值")
             return settings
         if not isinstance(raw, dict):
             settings.warnings.append("settings.json 不是对象，已使用默认值")

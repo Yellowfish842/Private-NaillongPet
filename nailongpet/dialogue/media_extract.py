@@ -1,23 +1,3 @@
-"""视频/音频附件处理（方案二：ffmpeg 随软件打包，跨平台）。
-
-定位 ffmpeg（find_ffmpeg，只探测一次）：
-    ① 环境变量 NAILONGPET_FFMPEG 显式指定（高级用户/测试注入）；
-    ② 随包目录：应用根及其父级下的 bin/、resources/bin/
-       （pyinstaller 打 .app 时 Resources/bin 即在 exe 父级一层；
-        开发环境为仓库根 bin/）；
-    ③ 系统 PATH 兜底（brew install ffmpeg / 手动安装的用户）。
-
-能力（任何失败都返回 (None/[列表], 人话说明)，绝不抛异常——调用点在
-send() 的 Qt 槽里，契约同 file_extract）：
-    probe_media(path)     ffprobe 读时长等元信息
-    extract_video(path)   ffmpeg 抽帧（场景切换关键帧 + 均匀采样补齐），
-                          JPEG 缓存到临时目录，按 路径+mtime+大小 做键
-    extract_media(path)   统一入口：视频 → 帧 + 说明；音频 → 说明
-
-没有 ffmpeg 时不报错硬扛：返回「看不了」+ 指引文案（用户把静态版
-ffmpeg 放进应用根 bin/ 目录即可，或安装到系统）。
-"""
-
 import hashlib
 import os
 import shutil
@@ -25,18 +5,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-# 抽帧策略：场景切换关键帧优先，不足补均匀采样；帧数/尺寸上限防
-# vision 请求体膨胀（单帧压到 1280 宽、JPEG 质量 90）
 MAX_FRAMES = 8
-MIN_UNIFORM = 3            # 场景帧太少时的均匀采样个数
+MIN_UNIFORM = 3
 SCENE_THRESHOLD = 0.30
 FRAME_MAX_SIDE = 1280
-SCENE_TIMEOUT = 120        # 全片解码找关键帧，长视频留足余量
+SCENE_TIMEOUT = 120
 SAMPLE_TIMEOUT = 60
 PROBE_TIMEOUT = 15
 
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv",
-              ".wmv", ".m4v", ".mpg", ".mpeg", ".3gp"}   # .ts 归 TypeScript
+              ".wmv", ".m4v", ".mpg", ".mpeg", ".3gp"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
               ".opus", ".wma", ".amr", ".aiff"}
 MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
@@ -46,7 +24,7 @@ _MISSING_HINT = ("看不了视频/音频：找不到 ffmpeg。"
                  "或安装到系统（macOS 用 brew install ffmpeg）后即可")
 
 _CACHE_NAME = "nailongpet_media"
-_FF_STATE = {}             # 二进制定位缓存：{name: path|None}
+_FF_STATE = {}
 _ENV_VAR = "NAILONGPET_FFMPEG"
 
 
@@ -55,15 +33,12 @@ def _exe_names(name):
 
 
 def _bin_roots():
-    """随包 bin/ 的候选根：应用根 + 上级（.app 的 Contents 布局）、
-    包根 + 上两级（开发环境 nailongpet/ 的上一层即仓库根）。"""
     here = Path(__file__).resolve()
     roots = [here.parents[1], here.parents[2], here.parents[3]]
     out = []
     for r in roots:
         for sub in ("bin", "resources" + os.sep + "bin"):
             out.append(r / sub)
-    # pyinstaller onefile：随包文件解到 _MEIPASS 下
     meipass = getattr(os.sys, "_MEIPASS", None) if "sys" in os.sys.modules else None
     if meipass:
         out.append(Path(meipass) / "bin")
@@ -72,7 +47,6 @@ def _bin_roots():
 
 
 def find_binary(name):
-    """找 ffmpeg/ffprobe：env 覆盖 → 随包 bin/ → 系统 PATH。找不到 None。"""
     if name in _FF_STATE:
         return _FF_STATE[name]
     found = None
@@ -99,17 +73,11 @@ def find_ffmpeg():
     return find_binary("ffmpeg")
 
 
-def ffmpeg_available():
-    return find_ffmpeg() is not None
-
-
 def reset_probe_cache():
-    """测试用：清空二进制定位缓存。"""
     _FF_STATE.clear()
 
 
 def _cache_dir():
-    """帧缓存目录；拿不到返回 None（同 image_convert 的兜底链）。"""
     home_fallback = Path.home() / ".nailongpet" / _CACHE_NAME
     for d in (Path(tempfile.gettempdir()) / _CACHE_NAME, home_fallback):
         try:
@@ -135,25 +103,15 @@ def _media_key(p):
 
 
 def _run(cmd, timeout):
-    """跑外部命令：返回 CompletedProcess 或 None（找不到/超时/异常）。"""
     try:
         return subprocess.run(cmd, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
-def _parse_ts(v):
-    try:
-        return max(0.0, float(v))
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def probe_media(path):
-    """ffprobe 读元信息 → {"duration": 秒|None}；拿不到返回 None。"""
     exe = find_binary("ffprobe") or find_ffmpeg()
     if not exe or not exe.endswith("ffprobe"):
-        # 只有 ffmpeg 没带 ffprobe：用 ffmpeg -i 的 stderr 兜底读时长
         proc = _run([exe, "-i", str(path)], PROBE_TIMEOUT) if exe else None
         text = (proc.stderr or b"").decode("utf-8", errors="replace") \
             if proc else ""
@@ -175,19 +133,12 @@ def probe_media(path):
 
 
 def _showinfo_times(stderr_b):
-    """从 showinfo 滤镜的 stderr 输出按序提取每帧 pts_time（秒）。"""
     import re
     text = (stderr_b or b"").decode("utf-8", errors="replace")
     return [float(m) for m in re.findall(r"pts_time:([0-9.]+)", text)]
 
 
 def _scene_frames(ffmpeg, src, key, cache_dir):
-    """全片找场景切换关键帧 → [(秒, jpeg 路径), ...]。失败返回 []。
-
-    时间戳不靠 -frame_pts（pts 取决于解码时基，各容器不同不可换算）：
-    select 后串 showinfo，stderr 里的 pts_time 就是真实秒数，与
-    image2 顺序输出的 JPEG 按序配对。
-    """
     proc = _run([ffmpeg, "-nostdin", "-i", str(src),
                  "-vf", "select=gt(scene\\,%s),showinfo,scale=%d:-2"
                  % (SCENE_THRESHOLD, FRAME_MAX_SIDE),
@@ -214,11 +165,6 @@ def _scene_frames(ffmpeg, src, key, cache_dir):
 
 
 def _uniform_frames(ffmpeg, src, key, cache_dir, count, duration):
-    """每 时长/(count+1) 秒取一帧 → [(秒, jpeg 路径), ...]。失败 []。
-
-    fps 滤镜首帧对齐源起点 t=0（实测），第 i 张（1 起）落在
-    (i-1)*interval 秒。
-    """
     if not duration or duration <= 0:
         return []
     interval = max(1.0, duration / (count + 1))
@@ -246,7 +192,6 @@ def _uniform_frames(ffmpeg, src, key, cache_dir, count, duration):
 
 
 def _even_pick(items, n):
-    """按时间序均匀挑 n 个（首尾都有机会，中间等距）。"""
     if len(items) <= n:
         return list(items)
     step = len(items) / float(n)
@@ -254,7 +199,6 @@ def _even_pick(items, n):
 
 
 def extract_video(path):
-    """视频 → (帧 JPEG 路径列表, 人话说明)。契约见模块头。"""
     src = Path(path)
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
@@ -271,7 +215,6 @@ def extract_video(path):
                         key=lambda f: f.name)
         usable = [f for f in cached if f.stat().st_size > 0]
         if usable:
-            # 缓存命中：帧与时间点从 sidecar json 恢复，不再跑 ffmpeg
             frames = [(i * 0.0, str(f)) for i, f in enumerate(usable)]
             duration = None
             try:
@@ -293,7 +236,6 @@ def extract_video(path):
                                           MIN_UNIFORM, duration)
             frames.sort(key=lambda it: it[0])
             if not frames:
-                # 场景/采样两条都空：硬抽中间一帧兜底（超短/奇怪容器）
                 mid = max(0.0, (duration or 0.0) / 2.0)
                 _run([ffmpeg, "-nostdin", "-ss", "%g" % mid,
                       "-i", str(src), "-frames:v", "1",
@@ -307,8 +249,6 @@ def extract_video(path):
                     return [], "抽帧失败（ffmpeg 报错或视频损坏）"
             if len(frames) > MAX_FRAMES:
                 frames = _even_pick(frames, MAX_FRAMES)
-            # 场景帧带 -frame_pts 文件名（_s 段）：归一化成 _u 序号名，
-            # 保证下次缓存命中 glob 一致；时间点写进 sidecar json
             norm = []
             for i, (ts, fp) in enumerate(frames, 1):
                 target = cache_dir / ("%s_u%03d.jpg" % (key, i))
@@ -344,7 +284,6 @@ def extract_video(path):
 
 
 def has_audio_stream(path):
-    """ffprobe 判断容器里有没有音轨；探测不了当作有（宁可试一下）。"""
     exe = find_binary("ffprobe")
     if not exe:
         return True
@@ -357,12 +296,6 @@ def has_audio_stream(path):
 
 
 def extract_media(path, asr=None):
-    """统一入口 → (帧 JPEG 列表, 人话说明, 语音转写文字稿|空串)。
-
-    asr：可选回调 fn(path) -> (文本|None, 说明)（ai_parts.asr.transcribe
-    的部分应用）。给了就尝试转写——音频必试；视频先查有音轨才试。
-    转写失败平滑降级（文字稿为空串），绝不抛。
-    """
     p = Path(path)
     ext = p.suffix.lower()
     speech = ""

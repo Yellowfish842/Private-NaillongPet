@@ -1,34 +1,78 @@
-"""PetWindow —— 桌面宠物主窗口（骨架 v0）。
-
-你负责的 desktop base 的核心。其他三个模块只通过
-    - 六个信号 (sig_open_schedule / ... / sig_bubble_link )
-    - show_bubble(text)
-来跟它打交道，不许直接 import 它。
-
-v0 已具备：无边框 / 透明背景 / 置顶 / 可拖动 / 呼吸浮动 / 气泡 / 右键菜单；
-菜单动作可被外部模块接管（menu_handler）。
-v1 要做的：把占位圆形换成奶龙的帧动画（QMovie 或自绘帧表）。
-"""
 import json
-import math
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer, QPoint, QRect, QRectF, pyqtSignal
-from PyQt5.QtGui import QPainter, QColor, QBrush, QPen, QRadialGradient, QPixmap
+from PyQt5.QtCore import Qt, QTimer, QPoint, QRect, pyqtSignal
+from PyQt5.QtGui import QPainter, QPixmap
 from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 from .bubble import BubbleWindow
-from ..dialogue import ai_config
+from ..dialogue import BrainDialog, ai_config
 
-PET_SIZE = 180          # 窗口边长（像素，逻辑像素）
-FPS = 30                # 自绘动画帧率
+PET_SIZE = 180
+FPS = 30
 AUTO_SLEEP_SECONDS = 90.0
 ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "nailong"
+APPEARANCE_DIRS = {
+    "classic": ASSET_DIR,
+    "loli": ASSET_DIR.parent / "nailong_loli",
+}
+SHEET_NAMES = ("idle", "walk", "greet", "eat", "cheer", "dance",
+               "sleep", "sleep_loop", "wake", "shy")
+
+ACTION_LABELS = {
+    "classic": {
+        "greet": "打招呼", "eat": "吃东西", "cheer": "欢呼",
+        "walk": "走两步", "dance": "摇摆", "sleep": "睡觉",
+        "shy": "害羞",
+    },
+    "loli": {
+        "greet": "哼，看你一眼", "eat": "才不是馋了", "cheer": "勉强高兴一下",
+        "walk": "散、散步而已", "dance": "别、别盯着看", "sleep": "才不困呢",
+        "shy": "哼，不许笑",
+    },
+}
+
+ACTION_BUBBLES = {
+    "classic": {
+        "greet": ("你好呀～", 1400),
+        "eat": ("好吃！", 1400),
+        "cheer": ("耶！", 1200),
+        "walk": ("走两步～", 1200),
+        "dance": ("跟着节拍摇一摇～", 1400),
+        "sleep": ("呼…呼…", 2200),
+        "wake": ("醒啦醒啦～", 1400),
+        "shy": ("嘿嘿…别一直看啦", 1800),
+        "switch": ("经典奶龙来啦～", 1600),
+        "hello": ("嗨！右键我 →「对话」设置奶龙大脑就能聊天啦", 4000),
+        "chat": ("奶龙竖起了耳朵，说吧说吧～", 1800),
+        "no_login": ("还没接入智能助手，打开设置…", 1500),
+        "no_login_loli": ("还没接入智能助手，打开设置…", 1500),
+    },
+    "loli": {
+        "greet": ("哼，你好…才、才不是特意等你呢", 1600),
+        "eat": ("才、才不是馋了！只是刚好想吃…", 1600),
+        "cheer": ("勉、勉强高兴一下啦！", 1400),
+        "walk": ("散、散步而已，别跟过来…", 1400),
+        "dance": ("别、别盯着看啦！", 1500),
+        "sleep": ("才不困呢…呼…", 2200),
+        "wake": ("醒、醒了啦…别催", 1500),
+        "shy": ("哼，不许笑！", 1800),
+        "switch": ("哼，换、换了个蝴蝶结而已…", 1800),
+        "hello": ("哼，右键我…才、才不是想让你来设置呢", 4000),
+        "chat": ("有、有话快说啦…", 1800),
+        "no_login": ("还没接入智能助手…笨蛋，打开设置啦", 1600),
+        "no_login_loli": ("还没接入智能助手…笨蛋，打开设置啦", 1600),
+    },
+}
+
+
+def _persona_text(persona_id, key, default=""):
+    table = ACTION_BUBBLES.get(persona_id) or ACTION_BUBBLES["classic"]
+    return table.get(key, ACTION_BUBBLES["classic"].get(key, default))
 
 
 class PetWindow(QWidget):
-    # ---- 对外的四个接口（菜单点击后会发出，别人 connect 这个就行）----
     sig_open_schedule = pyqtSignal()
     sig_open_assignments = pyqtSignal()
     sig_open_materials = pyqtSignal()
@@ -39,24 +83,20 @@ class PetWindow(QWidget):
 
     def __init__(self):
         super().__init__()
-        # 注意：不要加 Qt.Tool。macOS 上 Tool 是 NSPanel，App 一旦失活窗口就自动
-        # 隐藏 —— 后台启动或用户点了别的 App，奶龙就"消失"了。打包时用
-        # Info.plist 的 LSUIElement 去掉 Dock 图标才是正确做法。
         self.setWindowFlags(
-            Qt.FramelessWindowHint       # 去掉标题栏
-            | Qt.WindowStaysOnTopHint    # 永远在最前面
+            Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
         )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)   # 背景透明
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)   # 启动时不抢焦点
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setFixedSize(PET_SIZE, PET_SIZE)
 
-        self._drag_offset = None    # 拖动起点
+        self._drag_offset = None
         self._press_pos = None
         self._drag_moved = False
         self._last_active = time.monotonic()
-        self._t = 0.0               # 动画时间（秒）
-        self._blink_left = 0        # 剩余眨眼帧数
         self._sheets = {}
+        self._persona_id = ai_config.DEFAULT_PERSONA_ID
         self._state = "idle"
         self._state_t = 0.0
         self._state_oneshot = False
@@ -64,110 +104,130 @@ class PetWindow(QWidget):
         self._state_next = "idle"
         self._walk_left = 0.0
         self._walk_dir = 1
-        for name in ("idle", "walk", "greet", "eat", "cheer", "dance",
-                     "sleep", "sleep_loop", "wake", "shy"):
-            try:
-                meta = json.loads((ASSET_DIR / f"{name}_sheet.json").read_text(encoding="utf-8"))
-                sheet = QPixmap(str(ASSET_DIR / f"{name}_sheet.png"))
-                if not sheet.isNull() and int(meta.get("frames", 0)) > 0:
-                    self._sheets[name] = (sheet, meta)
-            except (OSError, ValueError, TypeError):
-                pass
-        if "idle" not in self._sheets and self._sheets:
-            self._sheets["idle"] = next(iter(self._sheets.values()))
+        self._load_sheets(self._persona_id)
 
         self.bubble = BubbleWindow()
         self.bubble.line_clicked.connect(self.sig_bubble_link)
         self.menu_handler = None
-        self._chat_window = None    # 懒加载的聊天窗口
+        self._chat_window = None
 
-        # 帧循环：QTimer 定时刷新重绘，这就是"动画"
+        self.apply_persona(self._startup_persona_id(), announce=False)
+
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(int(1000 / FPS))
 
-        # 开局打个招呼（按当前人设自我介绍；没登录 AI 时提示怎么登录）
-        if ai_config.is_logged_in():
-            hello = self._persona_hello()
-        else:
-            hello = "嗨！右键我 →「对话」登录智能助手就能聊天啦"
-        QTimer.singleShot(400, lambda: self.show_bubble(hello, 4000))
+        text, msec = _persona_text(self._persona_id, "hello")
+        QTimer.singleShot(400, lambda: self.show_bubble(text, msec))
 
-    def _persona_hello(self):
-        """从人设里提取名字做开场白；提不出来就用通用问候。"""
-        import re
-        prompt = (ai_config.load_config().get("persona_prompt") or "").strip()
-        # 常见句式："你是XXX" / "你是XXX，" / "你的名字是XXX"
-        m = re.search(r"你是([\u4e00-\u9fa5A-Za-z0-9]{1,12})", prompt)
-        name = m.group(1) if m else ""
-        if name and not any(w in name for w in ("一个", "一名", "只")):
-            return "嗨，我是%s！点我聊天～" % name
-        if name:
-            name = name.split("一个")[0].split("一名")[0]
-            if name:
-                return "嗨，我是%s！点我聊天～" % name
-        return "嗨！点我聊天，右键有更多功能～"
+    def _startup_persona_id(self):
+        cfg = ai_config.load_config()
+        pid = ai_config.persona_id_for(
+            cfg.get("persona_id"), cfg.get("persona_prompt"))
+        try:
+            from ..dialogue.chat_parts.common import _sessions_load
+            data = _sessions_load()
+            sessions = data.get("sessions") or []
+            active = next((s for s in sessions
+                           if s.get("id") == data.get("active_id")), None)
+            if active is None and sessions:
+                active = max(sessions, key=lambda s: s.get("updated") or 0)
+            if active:
+                brain = active.get("brain") or {}
+                pid = ai_config.persona_id_for(
+                    brain.get("persona_id") or pid,
+                    brain.get("persona_prompt") or cfg.get("persona_prompt"))
+        except Exception:
+            pass
+        return pid
 
-    # ================= 对外接口 =================
+    def _load_sheets(self, persona_id):
+        pid = ai_config.persona_id_for(persona_id)
+        folder = APPEARANCE_DIRS.get(pid, ASSET_DIR)
+        sheets = {}
+        for name in SHEET_NAMES:
+            for base in (folder, ASSET_DIR):
+                try:
+                    meta = json.loads(
+                        (base / f"{name}_sheet.json").read_text(encoding="utf-8"))
+                    sheet = QPixmap(str(base / f"{name}_sheet.png"))
+                    if not sheet.isNull() and int(meta.get("frames", 0)) > 0:
+                        sheets[name] = (sheet, meta)
+                        break
+                except (OSError, ValueError, TypeError):
+                    continue
+        if sheets:
+            self._sheets = sheets
+            self._persona_id = pid
+        return bool(sheets)
+
+    def apply_persona(self, persona_id, announce=False):
+        pid = ai_config.persona_id_for(persona_id)
+        if pid == self._persona_id:
+            return
+        if not self._load_sheets(pid):
+            return
+        self._state = "idle"
+        self._state_t = 0.0
+        self._state_oneshot = False
+        self._state_next = "idle"
+        self._mark_active()
+        if announce:
+            if pid == "loli":
+                self.set_state("shy", one_shot=True)
+            else:
+                self.set_state("greet", one_shot=True)
+            text, msec = _persona_text(pid, "switch")
+            self.show_bubble(text, msec)
+        self.update()
+
     def _mark_active(self):
         self._last_active = time.monotonic()
 
     def show_bubble(self, text, msec=3000):
-        """在奶龙头顶显示一句话。其他模块的唯一"说话"入口。"""
         self._mark_active()
         self.bubble.show_text(text, msec)
         self.bubble.follow(self.frameGeometry())
 
     def show_bubble_lines(self, header, items, msec=12000):
-        """显示带可点击行的气泡，行数据为 None 时不可点击。"""
         self._mark_active()
         self.bubble.show_lines(header, items, msec)
         self.bubble.follow(self.frameGeometry())
 
-    def open_menu(self, at_pos=None):
-        """弹出功能菜单（右键 / 双击都能调）。
-
-        at_pos：全局坐标（右键传 event.globalPos()），菜单就在鼠标处
-        弹出，和主流桌面软件习惯一致；不传则回落到宠物头顶居中。
-        结构改为两段分组：上半是功能入口（课表/作业/资料/对话/详情/
-        设置），下半把 7 个卖萌动作收进「互动」子菜单，主菜单不再被
-        彩蛋项刷到要找「退出」得扫一整屏。
-        """
+    def open_menu(self):
         self._mark_active()
         menu = QMenu(self)
-        # 高频功能置顶：「对话」是主入口放最前
         acts = [
-            ("对话", self.sig_open_chat),
             ("课表", self.sig_open_schedule),
             ("作业", self.sig_open_assignments),
             ("资料", self.sig_open_materials),
+            ("对话", self.sig_open_chat),
             ("查看详情", self.sig_open_details),
         ]
         for text, sig in acts:
             act = QAction(text, menu)
             act.triggered.connect(lambda _c=False, s=sig, t=text: self._on_menu(t, s))
             menu.addAction(act)
-        act = QAction("设置", menu)
-        act.setToolTip("API 接入：接口账号（密钥）与账号库管理")
-        act.triggered.connect(lambda _checked=False: self.open_settings())
-        menu.addAction(act)
-
-        # 卖萌动作收进「互动」子菜单，主菜单保持精简
-        interact = menu.addMenu("互动")
-        for text, fn in (("打招呼", self.greet), ("吃东西", self.eat),
-                         ("欢呼", self.cheer), ("走两步", self.walk),
-                         ("摇摆", self.dance), ("睡觉", self.sleep),
-                         ("害羞", self.shy)):
-            a = QAction(text, interact)
-            a.triggered.connect(lambda _c=False, f=fn: f())
-            interact.addAction(a)
-
+        menu.addSeparator()
+        labels = ACTION_LABELS.get(self._persona_id, ACTION_LABELS["classic"])
+        animate = [
+            (labels["greet"], self.greet),
+            (labels["eat"], self.eat),
+            (labels["cheer"], self.cheer),
+            (labels["walk"], self.walk),
+            (labels["dance"], self.dance),
+            (labels["sleep"], self.sleep),
+            (labels["shy"], self.shy)
+        ]
+        for text, func in animate:
+            act = QAction(text, menu)
+            act.triggered.connect(lambda _c=False, f=func: f())
+            menu.addAction(act)
         menu.addSeparator()
         act = QAction("退出", menu)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
-        menu.exec_(at_pos if at_pos is not None
-                   else self.mapToGlobal(QPoint(PET_SIZE // 2, 0)))
+        menu.exec_(self.mapToGlobal(QPoint(PET_SIZE // 2, 0)))
 
     def quit_app(self):
         self.sig_quit.emit()
@@ -177,14 +237,12 @@ class PetWindow(QWidget):
         self.close()
 
     def _screen_bounds(self):
-        """返回当前宠物所在屏幕的可用边界。"""
         screen = QApplication.screenAt(self.frameGeometry().center())
         if screen is None:
             screen = QApplication.primaryScreen()
         return screen.availableGeometry() if screen else None
 
     def _move_clamped(self, x, y):
-        """移动到屏幕边界内，边界处继续拖动不再产生位移。"""
         bounds = self._screen_bounds()
         if bounds is None:
             self.move(x, y)
@@ -197,47 +255,36 @@ class PetWindow(QWidget):
         )
 
     def set_state(self, name, one_shot=False, seconds=None, next_state="idle"):
-        """切换动画状态；缺少素材时使用已有的待机状态。"""
         if name not in self._sheets:
-            name = "idle" if "idle" in self._sheets else None
-        if name is None:
+            name = "idle"
+        if name not in self._sheets:
             return
         self._state = name
         self._state_t = 0.0
         self._state_oneshot = one_shot
         self._state_next = next_state if next_state in self._sheets else "idle"
-        if name != "walk":
-            self._walk_left = 0.0
         meta = self._sheets[name][1]
         if seconds is None:
-            seconds = float(meta.get("frames", 1)) / float(meta.get("fps", 10) or 10)
+            seconds = float(meta["frames"])/ float(meta["fps"])
         self._state_end = float(seconds)
 
+    def _say(self, key):
+        text, msec = _persona_text(self._persona_id, key)
+        self.show_bubble(text, msec)
+
     def greet(self):
-        if "greet" not in self._sheets:
-            self.show_bubble("你好呀～", 1500)
-            return
         self.set_state("greet", one_shot=True, seconds=4.2)
-        self.show_bubble("你好呀～", 1400)
+        self._say("greet")
 
     def eat(self):
-        if "eat" not in self._sheets:
-            self.show_bubble("还没准备好零食…", 1500)
-            return
         self.set_state("eat", one_shot=True, seconds=3.2)
-        self.show_bubble("好吃！", 1400)
+        self._say("eat")
 
     def cheer(self):
-        if "cheer" not in self._sheets:
-            self.show_bubble("耶！", 1000)
-            return
         self.set_state("cheer", one_shot=True, seconds=3.0)
-        self.show_bubble("耶！", 1200)
+        self._say("cheer")
 
     def walk(self, seconds=4.0):
-        if "walk" not in self._sheets:
-            self.show_bubble("我还没学会走路…", 1500)
-            return
         try:
             seconds = float(seconds)
         except (TypeError, ValueError):
@@ -248,89 +295,49 @@ class PetWindow(QWidget):
         self._walk_left = seconds
         area = self._screen_bounds()
         self._walk_dir = 1 if area is None or self.x() < area.center().x() else -1
-        self.show_bubble("走两步～", 1200)
+        self._say("walk")
 
     def dance(self):
-        if "dance" not in self._sheets:
-            self.show_bubble("节奏呢？我先摇两下～", 1500)
-            return
         self.set_state("dance", one_shot=True)
-        self.show_bubble("跟着节拍摇一摇～", 1400)
+        self._say("dance")
 
     def _begin_sleep(self):
-        if "sleep" not in self._sheets:
-            return False
-        if "sleep_loop" in self._sheets:
-            self.set_state("sleep", one_shot=True, next_state="sleep_loop")
-        else:
-            self.set_state("sleep")
-        return True
+        self.set_state("sleep", one_shot=True, next_state="sleep_loop")
 
     def sleep(self):
-        if not self._begin_sleep():
-            self.show_bubble("还不太困…", 1500)
-            return
-        self.show_bubble("呼…呼…", 2200)
+        self._begin_sleep()
+        self._say("sleep")
 
     def wake(self):
-        if "wake" not in self._sheets:
-            self.set_state("idle")
-            self.show_bubble("醒啦醒啦～", 1200)
-            return
         self.set_state("wake", one_shot=True)
-        self.show_bubble("醒啦醒啦～", 1400)
+        self._say("wake")
 
     def shy(self):
-        if "shy" not in self._sheets:
-            self.show_bubble("嘿嘿…", 1500)
-            return
         self.set_state("shy", one_shot=True)
-        self.show_bubble("嘿嘿…别一直看啦", 1800)
+        self._say("shy")
 
-    # ================= AI 对话 =================
     def open_chat(self):
-        """对话入口：未接入 API 时先弹独立「设置」窗口做 API 接入。"""
         cfg = ai_config.load_config()
+        if self._state in ("sleep", "sleep_loop"):
+            if "wake" in self._sheets:
+                self.set_state("wake", one_shot=True)
+        else:
+            self.set_state("idle")
+
         if not ai_config.is_logged_in(cfg):
-            self.show_bubble("还没接入智能助手，打开设置…", 1500)
-            self.open_settings()
+            self._say("no_login")
+            self._open_brain(first_time=True)
             return
         self._ensure_chat().show_chat()
-        self.show_bubble("奶龙竖起了耳朵，说吧说吧～", 1800)
-
-    def open_settings(self):
-        """打开独立「设置」窗口（API 接入：账号库/当前连接/搜索引擎…）。"""
-        from ..dialogue.settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self)
-        dlg.exec_()
-        if dlg.config_changed:
-            # 连接层改过（登录/换账号/搜索设置）：聊天窗口立即读到新配置
-            chat = self._ensure_chat()
-            chat.refresh_config()
-
-    def open_brain(self):
-        """打开「奶龙的智能大脑」对话细节界面（聊天窗口自行管理入口）。"""
-        self._open_brain(first_time=False)
+        self._say("chat")
 
     def _open_brain(self, first_time):
-        # 未登录：直接开统一「设置」窗口（与聊天窗口入口同一页面形式）
-        if not ai_config.is_logged_in(ai_config.load_config()):
-            self.open_settings()
-            return
-        if ai_config.load_config().get("chat_theme") == "classic":
-            # 旧版奶龙黄大脑对话框（无边框 + TitleBar 逐字版）
-            from ..dialogue.login_dialog_legacy import BrainDialog
-        else:
-            from ..dialogue import BrainDialog
         dlg = BrainDialog(self)
         if first_time:
             dlg.setWindowTitle("奶龙的智能大脑 · 接口接入")
         dlg.exec_()
         if not dlg.config_changed:
             return
-        # 配置改过（登录/改人设/调参数）：让聊天窗口立即读到新配置。
-        # 不能只在"登录成功"时刷新——聊天窗口已开着时，从设置界面
-        # 改人设/参数，旧快照会让后续对话仍用旧人设。
         chat = self._ensure_chat()
         chat.refresh_config()
         if ai_config.is_logged_in():
@@ -340,12 +347,19 @@ class PetWindow(QWidget):
         if self._chat_window is None:
             from ..dialogue import ChatWindow
             self._chat_window = ChatWindow()
+            try:
+                self._chat_window.sig_persona_changed.connect(
+                    lambda pid: self.apply_persona(pid, announce=True))
+            except Exception:
+                pass
+            try:
+                self.apply_persona(self._chat_window._persona_id(),
+                                   announce=False)
+            except Exception:
+                pass
         return self._chat_window
 
-    # ================= 内部 =================
     def _on_menu(self, text, sig):
-        # 公开入口信号是菜单点击的稳定契约：每次点击恰好发出一次。
-        # 具体页面由 app.py 的旧式 menu_handler 或集成层负责打开。
         sig.emit()
         is_chat = getattr(sig, "signal", "") == self.sig_open_chat.signal
         handler = self.menu_handler
@@ -358,7 +372,6 @@ class PetWindow(QWidget):
 
     def _tick(self):
         dt = 1.0 / FPS
-        self._t += dt
         self._state_t += dt
         if self._state_oneshot and self._state_t >= self._state_end:
             self.set_state(self._state_next)
@@ -379,79 +392,36 @@ class PetWindow(QWidget):
         if (self._state == "idle" and not self._state_oneshot
                 and time.monotonic() - self._last_active >= AUTO_SLEEP_SECONDS):
             self._begin_sleep()
-        if self._blink_left > 0:
-            self._blink_left -= 1
-        elif int(self._t * FPS) % 90 == 0:   # 大约每 3 秒眨一次
-            self._blink_left = 4
         if self.bubble.isVisible():
             self.bubble.follow(self.frameGeometry())
         self.update()
 
-    # ---- 绘制：v0 用矢量画的占位奶龙，换成素材时只改这个函数 ----
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-        if self._sheets:
-            state = self._state if self._state in self._sheets else "idle"
-            sheet, meta = self._sheets[state]
-            frames = max(1, int(meta.get("frames", 1)))
-            fps = float(meta.get("fps", 15))
-            cols = max(1, int(meta.get("cols", 1)))
-            fw = int(meta.get("frame_w", 256))
-            fh = int(meta.get("frame_h", 256))
-            frame = int(self._state_t * fps)
-            frame = min(frame, frames - 1) if self._state_oneshot else frame % frames
-            src = QRect((frame % cols) * fw, (frame // cols) * fh, fw, fh)
-            if state == "walk" and self._walk_dir < 0:
-                p.save()
-                p.translate(self.width(), 0)
-                p.scale(-1, 1)
-                p.drawPixmap(self.rect(), sheet, src)
-                p.restore()
-            else:
-                p.drawPixmap(self.rect(), sheet, src)
+        if not self._sheets:
             return
 
-        bob = math.sin(self._t * 2.4) * 3.0      # 上下浮动 3px
-        cx, cy = PET_SIZE / 2, PET_SIZE / 2 + 8 + bob
-        r = 62
+        state = self._state if self._state in self._sheets else "idle"
+        sheet, meta = self._sheets[state]
+        frames = max(1, int(meta.get("frames", 1)))
+        fps = float(meta.get("fps", 15))
+        cols = max(1, int(meta.get("cols", 1)))
+        fw = int(meta.get("frame_w", 256))
+        fh = int(meta.get("frame_h", 256))
+        frame = int(self._state_t * fps)
+        frame = min(frame, frames - 1) if self._state_oneshot else frame % frames
+        src = QRect((frame % cols) * fw, (frame // cols) * fh, fw, fh)
+        if state == "walk" and self._walk_dir < 0:
+            p.save()
+            p.translate(self.width(), 0)
+            p.scale(-1, 1)
+            p.drawPixmap(self.rect(), sheet, src)
+            p.restore()
+        else:
+            p.drawPixmap(self.rect(), sheet, src)
 
-        # 影子
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 45))
-        p.drawEllipse(QRectF(cx - 46, cy + r - 8, 92, 16))
-
-        # 身体（黄色渐变球）
-        g = QRadialGradient(cx - 18, cy - 24, r * 1.5)
-        g.setColorAt(0.0, QColor(255, 240, 150))
-        g.setColorAt(0.55, QColor(255, 214, 92))
-        g.setColorAt(1.0, QColor(240, 170, 40))
-        p.setBrush(QBrush(g))
-        p.drawEllipse(QRectF(cx - r, cy - r * 0.92, r * 2, r * 1.84))
-
-        # 腮红
-        p.setBrush(QColor(255, 130, 130, 110))
-        p.drawEllipse(QRectF(cx - 46, cy + 6, 24, 14))
-        p.drawEllipse(QRectF(cx + 22, cy + 6, 24, 14))
-
-        # 眼睛（眨眼时压成一条线）
-        p.setBrush(QColor(60, 45, 30))
-        eye_w, eye_h = 13, (2 if self._blink_left else 17)
-        for dx in (-24, 24):
-            p.drawEllipse(QRectF(cx + dx - eye_w / 2, cy - 22 - eye_h / 2, eye_w, eye_h))
-        if not self._blink_left:  # 高光
-            p.setBrush(QColor(255, 255, 255))
-            for dx in (-24, 24):
-                p.drawEllipse(QRectF(cx + dx + 1, cy - 27, 5, 5))
-
-        # 嘴
-        p.setPen(QPen(QColor(70, 50, 30), 3, Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(cx - 14, cy - 6, 28, 20), 200 * 16, 140 * 16)
-
-    # ---- 鼠标：拖动 + 右键菜单 ----
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._mark_active()
@@ -482,7 +452,7 @@ class PetWindow(QWidget):
                 self.greet()
 
     def mouseDoubleClickEvent(self, e):
-        self.open_menu(e.globalPos())
+        self.open_menu()
 
     def contextMenuEvent(self, e):
-        self.open_menu(e.globalPos())
+        self.open_menu()

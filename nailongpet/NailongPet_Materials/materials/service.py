@@ -1,14 +1,3 @@
-"""MaterialsService: the stable Materials-library API.
-
-Public contract (interfaces.md v1):
-
-    search_docs(q: str) -> list[dict]
-        [{"title": str, "path": str, "snippet": str}, ...]
-
-``search_hits`` is an internal, richer variant used by the panel (it also
-returns course/kind/score).  The public function deliberately strips it down
-to the three agreed keys.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -56,7 +45,6 @@ def _unlink(path: Path) -> None:
 
 
 class MaterialsService:
-    """Owns the ``material`` table, extracted-text sidecars and search cache."""
 
     def __init__(
         self,
@@ -76,11 +64,7 @@ class MaterialsService:
         self._cache_revision: tuple[str, int] | None = None
         self._cache_docs: list[dict] = []
 
-    # ------------------------------------------------------------------
-    # add / list
-    # ------------------------------------------------------------------
     def add(self, file_path: str | Path, course: str, title: str | None = None) -> dict:
-        """Copy a file in, extract its text and upsert one material row."""
         if isinstance(file_path, str) and re.match(r"^https?://", file_path, re.I):
             return self.add_link(file_path, course, title)
 
@@ -95,8 +79,6 @@ class MaterialsService:
 
         dest_dir = self.materials_dir / _safe_course(course)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        # Keep the readable original name after the stable id, so opening the
-        # materials folder is still understandable to a human.
         dest = dest_dir / f"{material_id}_{source.name}"
         if source.resolve() != dest.resolve():
             shutil.copy2(source, dest)
@@ -126,7 +108,6 @@ class MaterialsService:
         return self._store_row(row)
 
     def add_link(self, url: str, course: str, title: str | None = None) -> dict:
-        """Index a URL by title only; opening it uses the browser."""
         course = (course or "未分类").strip() or "未分类"
         url = url.strip()
         material_id = self._material_id(url)
@@ -143,13 +124,6 @@ class MaterialsService:
         return self._store_row(row)
 
     def delete(self, material_id: str) -> bool:
-        """Delete one material row, its copied file and its text sidecars.
-
-        Returns ``False`` when the id is unknown.  Only files inside
-        ``materials_dir`` are removed; the original file passed to ``add()``
-        and external paths are never touched.  Link rows only remove the DB
-        row.
-        """
         if not material_id:
             return False
 
@@ -178,13 +152,13 @@ class MaterialsService:
                 try:
                     resolved.relative_to(materials_root)
                 except ValueError:
-                    return True  # external path: keep the file
+                    return True
                 if resolved.is_file():
                     resolved.unlink()
                     parent = resolved.parent
                     if parent != materials_root:
                         try:
-                            parent.rmdir()  # only succeeds when empty
+                            parent.rmdir()
                         except OSError:
                             pass
             except (OSError, ValueError):
@@ -192,7 +166,6 @@ class MaterialsService:
         return True
 
     def list(self, course: str | None = None) -> list[dict]:
-        """List materials, newest first.  Never raise to the UI."""
         sql = "SELECT * FROM material"
         params: list[str] = []
         if course and course not in {"全部科目", "全部"}:
@@ -235,11 +208,7 @@ class MaterialsService:
         except Exception:  # noqa: BLE001
             return ("", 0)
 
-    # ------------------------------------------------------------------
-    # search
-    # ------------------------------------------------------------------
     def search_hits(self, q: str, course: str | None = None, limit: int = 5) -> list[dict]:
-        """Internal richer search used by the panel."""
         if not q or not q.strip():
             return []
         query = parse_query(q)
@@ -275,15 +244,11 @@ class MaterialsService:
             return []
 
     def search_docs(self, q: str) -> list[dict]:
-        """Frozen public contract: exactly title/path/snippet."""
         return [
             {"title": hit["title"], "path": hit["path"], "snippet": hit["snippet"]}
             for hit in self.search_hits(q)
         ]
 
-    # ------------------------------------------------------------------
-    # open / demo / maintenance
-    # ------------------------------------------------------------------
     @staticmethod
     def open_path(path: str, kind: str | None = None) -> None:
         if kind == "link" or re.match(r"^https?://", path or "", re.I):
@@ -300,7 +265,6 @@ class MaterialsService:
             subprocess.Popen(["xdg-open", str(target)])
 
     def seed_demo(self) -> int:
-        """Create a few real, searchable sample materials on an empty DB."""
         if self.stats() > 0:
             return 0
 
@@ -356,9 +320,6 @@ class MaterialsService:
                 _log.exception("seed demo failed: %s", filename)
         return added
 
-    # ------------------------------------------------------------------
-    # internals
-    # ------------------------------------------------------------------
     @staticmethod
     def _material_id(seed: str) -> str:
         digest = hashlib.sha1(seed.encode("utf-8", errors="replace")).hexdigest()

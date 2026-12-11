@@ -1,19 +1,3 @@
-"""课表服务层：面板、桌宠接入器都只跟这一层打交道。
-
-职责：
-
-* 把 ``settings.json`` + SQLite 组装成一只只读的 ``Board``；
-* 增删改课程 / 课节（写库、备份、bump 版本号）；
-* 给桌宠准备一句人话（``briefing``）。
-
-课表**纯手动维护**：不接 Canvas、不识别文件、不抓教务系统，
-导入通道全部去掉之后，唯一的数据来源就是面板上的「＋课程 / ＋课节」。
-
-两条硬规则：
-
-1. 读路径不抛异常：坏文件、坏库、坏配置都变成 ``Board.warnings`` 里的一行字；
-2. 写路径先备份到 ``data/backup/``，再改库、bump 版本号。
-"""
 from __future__ import annotations
 
 import json
@@ -29,7 +13,6 @@ BACKUP_KEEP = 12
 
 
 def _ensure_dir(path: Path) -> None:
-    """mkdir -p，并容忍沙箱代理环境下 mkdir(exist_ok=True) 仍抛 FileExistsError 的误报。"""
     try:
         path.mkdir(parents=True, exist_ok=True)
     except FileExistsError:
@@ -38,6 +21,7 @@ def _ensure_dir(path: Path) -> None:
 
 
 class TimetableService:
+
     def __init__(
         self,
         data_dir: Path | str | None = None,
@@ -58,9 +42,6 @@ class TimetableService:
         self._board: Board | None = None
         self._board_revision = -1
 
-    # ------------------------------------------------------------------
-    # 基础
-    # ------------------------------------------------------------------
     @staticmethod
     def _mtime(path: Path) -> float:
         try:
@@ -69,7 +50,6 @@ class TimetableService:
             return 0.0
 
     def settings(self) -> Settings:
-        """每次读都看一眼文件有没有被手改过。"""
         mtime = self._mtime(self.settings_path)
         if mtime != self._settings_mtime:
             self._settings = Settings.load(self.settings_path)
@@ -100,11 +80,7 @@ class TimetableService:
         self._board = None
         self._board_revision = -1
 
-    # ------------------------------------------------------------------
-    # 读：组装 Board
-    # ------------------------------------------------------------------
     def board(self, refresh: bool = False) -> Board:
-        """组装只读快照。课表是手动维护的，这里只读本地库。"""
         revision = self.store.revision()
         if (
             not refresh
@@ -136,7 +112,6 @@ class TimetableService:
         )
 
     def empty_board(self) -> Board:
-        """不读库的空白课表，供面板完成首轮 UI 装配。"""
         settings = self.settings()
         return Board(
             term=Term(settings.term_name, settings.term_start, settings.total_weeks),
@@ -144,9 +119,6 @@ class TimetableService:
             warnings=list(settings.warnings),
         )
 
-    # ------------------------------------------------------------------
-    # 写：课程 / 课节
-    # ------------------------------------------------------------------
     def add_course(self, **fields) -> int:
         course_id = self.store.add_course(fields)
         self._invalidate()
@@ -177,9 +149,6 @@ class TimetableService:
         self._invalidate()
         return deleted
 
-    # ------------------------------------------------------------------
-    # 备份
-    # ------------------------------------------------------------------
     def payload(self) -> dict:
         board = self._local_board([])
         courses = {course.id: course for course in board.courses}
@@ -220,7 +189,7 @@ class TimetableService:
             return None
         folder = self.data_dir / "backup"
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / "backup-{0}-{1}.json".format(wk.backup_stamp(), reason)
+        target = folder / f"backup-{wk.backup_stamp()}-{reason}.json"
         try:
             target.write_text(
                 json.dumps(self.payload(), indent=2, ensure_ascii=False) + "\n",
@@ -236,9 +205,6 @@ class TimetableService:
                 pass
         return target
 
-    # ------------------------------------------------------------------
-    # 给桌宠 / 别处用的一句话
-    # ------------------------------------------------------------------
     def briefing(self, now: datetime | None = None) -> str:
         now = now or datetime.now()
         board = self.board()
@@ -246,9 +212,7 @@ class TimetableService:
         if not today:
             return "今天没有课，可以摸鱼～"
         first = today[0]
-        text = "今天 {0} 节课，第一节 {1} {2}".format(
-            len(today), board.period_start(first.start_period), board.course_name(first)
-        )
+        text = f"今天 {len(today)} 节课，第一节 {board.period_start(first.start_period)} {board.course_name(first)}"
         upcoming = board.next_class(now)
         if upcoming is not None:
             session, moment = upcoming

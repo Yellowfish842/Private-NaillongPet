@@ -1,13 +1,3 @@
-"""SQLite 持久化：课程、课节、元数据。
-
-约定（和面板的线程模型有关）：
-
-* **每次调用都开一条新连接**，用完就关。这样面板主线程、导入线程、
-  桌宠的气泡查询可以各用各的，不需要锁，也不会共享连接。
-* 任何写操作都会把 ``meta.revision`` 加一，面板靠它判断"别处改了数据"，
-  和资料库面板用的是同一套办法。
-* 数据库文件可以随便删：删了就是空课表，不会自动生成任何课程。
-"""
 from __future__ import annotations
 
 import sqlite3
@@ -54,20 +44,18 @@ _SESSION_FIELDS = (
 
 
 class Store:
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self.ensure()
 
-    # ------------------------------------------------------------------
-    # 连接与建表
-    # ------------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA journal_mode=WAL")
         except sqlite3.Error:
-            pass  # 某些网络盘不支持 WAL，退回默认日志模式即可
+            pass
         return conn
 
     def ensure(self) -> None:
@@ -83,9 +71,6 @@ class Store:
             )
             conn.commit()
 
-    # ------------------------------------------------------------------
-    # 元数据
-    # ------------------------------------------------------------------
     def _get_meta(self, conn: sqlite3.Connection, key: str, default: str = "") -> str:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return str(row["value"]) if row else default
@@ -112,9 +97,6 @@ class Store:
         except ValueError:
             return 1
 
-    # ------------------------------------------------------------------
-    # 读
-    # ------------------------------------------------------------------
     def courses(self) -> list[Course]:
         with closing(self._connect()) as conn:
             rows = conn.execute(
@@ -137,9 +119,6 @@ class Store:
             ).fetchone()
         return int(row["n"]) == 0
 
-    # ------------------------------------------------------------------
-    # 课程
-    # ------------------------------------------------------------------
     @staticmethod
     def _course_values(data: dict) -> dict:
         return {
@@ -170,7 +149,7 @@ class Store:
         with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE course SET {0} WHERE id = ?".format(
-                    ", ".join("{0} = ?".format(key) for key in _COURSE_FIELDS)
+                    ", ".join(f"{key} = ?" for key in _COURSE_FIELDS)
                 ),
                 [values[key] for key in _COURSE_FIELDS] + [int(course_id)],
             )
@@ -178,7 +157,6 @@ class Store:
             conn.commit()
 
     def delete_course(self, course_id: int) -> int:
-        """删课程，连带删掉它的课节；返回被删掉的课节数。"""
         with closing(self._connect()) as conn:
             removed = conn.execute(
                 "SELECT COUNT(*) AS n FROM session WHERE course_id = ?", (int(course_id),)
@@ -189,9 +167,6 @@ class Store:
             conn.commit()
         return int(removed)
 
-    # ------------------------------------------------------------------
-    # 课节
-    # ------------------------------------------------------------------
     @staticmethod
     def _session_values(data: dict) -> dict:
         start = int(data.get("start_period") or 1)
@@ -230,7 +205,7 @@ class Store:
         with closing(self._connect()) as conn:
             conn.execute(
                 "UPDATE session SET {0} WHERE id = ?".format(
-                    ", ".join("{0} = ?".format(key) for key in _SESSION_FIELDS)
+                    ", ".join(f"{key} = ?" for key in _SESSION_FIELDS)
                 ),
                 [values[key] for key in _SESSION_FIELDS] + [int(session_id)],
             )

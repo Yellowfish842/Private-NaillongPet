@@ -1,16 +1,3 @@
-"""stop_reason 完整分派改造（2026-12-10）行为测试。
-
-覆盖「生成到一半突然停止 / 只思考不出正文」两类线上事故的修复：
-1. 半途断流（EOF 无 [DONE] 无 finish_reason）→ 协议层标注
-   mid_stream_abort，主循环自动续写而不是把半截回答当完整交付；
-2. 断流后续写轮又炸 → 降级交付已生成部分，不整轮报「网络异常」；
-3. 空正文（思考吃光输出）不再只认 length——非 length 也能自救：
-   先剔 reasoning_effort 重试，再加倍 max_tokens，用尽才放弃；
-4. tool_definitions 出口注入 run_python 真实沙箱环境清单。
-
-离屏铁律：不跑网络、不写真实配置目录（_stream_round 全部换成脚本）。
-运行：nailongpet/.venv/bin/python nailongpet/tests/test_stream_robustness.py
-"""
 import os
 import sys
 import threading
@@ -33,6 +20,7 @@ def check(name, cond):
 
 
 class _Noop:
+
     def emit(self, *a):
         pass
 
@@ -86,18 +74,17 @@ def ev_abort(abort, val=True):
         abort["mid_stream_abort"] = val
 
 
-# ---------- 1. 半途断流 → 自动续写 ----------
 c = make_client()
 calls = []
 
 
 def stream_abort_then_done(payload, stop):
-    calls.append(payload)      # 存引用：messages 列表会被循环续写
+    calls.append(payload)
     n = len(calls)
     if n == 1:
+
         def gen1():
             yield {"text": "半截回答"}
-            # 模拟协议层半途断流标注（真实实现见 ai_parts/http.py）
             payload["stream_abort"]["mid_stream_abort"] = True
             yield {"tool_calls": [], "finish_reason": None,
                    "usage": None}
@@ -120,7 +107,6 @@ check("续写请求携带续写指令",
           and "继续输出" in str(m.get("content"))
           for m in calls[1]["messages"]))
 
-# ---------- 2. 续写轮又炸 → 交付残稿而不是整轮失败 ----------
 c = make_client()
 calls = []
 failed = []
@@ -140,7 +126,6 @@ c.sig_done.emit = lambda s: done.append(s)
 ai_client.ChatClient.run(c)
 check("续写失败降级交付残稿", done == ["半截"] and failed == [])
 
-# ---------- 3. 空正文（finish=None）：剔 reasoning_effort 重试 ----------
 c = make_client()
 calls = []
 cfg = {"reasoning_effort": "low", "max_tokens": 8192}
@@ -150,7 +135,7 @@ c._payload["config"] = dict(cfg)
 def stream_empty(payload, stop):
     calls.append(dict(payload))
     n = len(calls)
-    if n == 1:      # 只思考不回答，网关回 stop（非 length）
+    if n == 1:
         return iter([{"reasoning": "想了一堆"}, dict(EV_STOP)])
     return iter([{"text": "正文来了"}, dict(EV_STOP)])
 
@@ -164,7 +149,6 @@ check("重试轮 payload 要求剔除思考参数",
       calls[1].get("drop_reasoning_effort") is True)
 check("自救后正常交付正文", done == ["正文来了"])
 
-# ---------- 4. 空正文 + length：保持原有加倍额度语义 ----------
 c = make_client()
 calls = []
 c._payload["config"] = {"max_tokens": 1000}
@@ -187,7 +171,6 @@ check("length 空正文加倍额度",
       len(calls) == 2 and calls[1]["config"]["max_tokens"] == 2000)
 check("加倍后交付", done == ["好了"])
 
-# ---------- 5. 自救用尽：不再交付正文（UI 按错误态处理） ----------
 c = make_client()
 calls = []
 
@@ -201,12 +184,11 @@ ai_client._stream_round = stream_always_empty
 done = []
 c.sig_done.emit = lambda s: done.append(s)
 ai_client.ChatClient.run(c)
-check("重试有上限不死循环", len(calls) == 3)   # 原始1 + 加倍额度2
+check("重试有上限不死循环", len(calls) == 3)
 check("全程空不再发 done（空串不进历史）", done == [])
 
 restore()
 
-# ---------- 6. run_python 环境清单注入工具定义 ----------
 from nailongpet.dialogue.ai_parts import tools as tools_mod
 from nailongpet.dialogue.ai_parts import local_tools
 

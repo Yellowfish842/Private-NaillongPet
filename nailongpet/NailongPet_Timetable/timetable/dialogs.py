@@ -1,12 +1,3 @@
-"""课表用的几个对话框：课程、课节、学期。
-
-对话框只负责收集和校验输入，**不写数据库**：
-
-* ``CourseDialog`` 返回一个课程 dict；
-* ``SessionDialog`` 返回一个课节 dict，新建的课程放在 ``new_course`` 里带回去。
-
-这样"取消"永远不会留下半截数据，面板拿到结果后再一次性落库。
-"""
 from __future__ import annotations
 
 from datetime import date
@@ -37,7 +28,6 @@ NEW_COURSE = "__new_course__"
 
 
 def _dialog_buttons(dialog, ok_text: str = "确定") -> QDialogButtonBox:
-    """统一三个对话框的“确定/取消”按钮和信号连接。"""
     buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     buttons.button(QDialogButtonBox.Ok).setText(ok_text)
     buttons.button(QDialogButtonBox.Cancel).setText("取消")
@@ -48,7 +38,6 @@ def _dialog_buttons(dialog, ok_text: str = "确定") -> QDialogButtonBox:
 
 
 class CourseDialog(QDialog):
-    """新增 / 编辑一门课。"""
 
     def __init__(self, course: dict | None = None, parent=None):
         super().__init__(parent)
@@ -148,7 +137,6 @@ class CourseDialog(QDialog):
 
 
 class SessionDialog(QDialog):
-    """新增 / 编辑一节课。"""
 
     def __init__(self, board: Board, session: Session | None = None,
                  weekday: int = 1, period: int = 1, parent=None):
@@ -157,7 +145,7 @@ class SessionDialog(QDialog):
         self.session = session
         self._result: dict | None = None
         self._courses: list[dict] = [course.as_dict() for course in board.courses]
-        self._pending: dict[int, dict] = {}     # 负 id → 还没落库的新课程
+        self._pending: dict[int, dict] = {}
         self._last_course_index = 0
         self._new_course: dict | None = None
 
@@ -255,7 +243,6 @@ class SessionDialog(QDialog):
 
         root.addWidget(_dialog_buttons(self))
 
-        # 预填
         if session is not None:
             self.weekday_combo.setCurrentIndex(max(0, min(6, session.weekday - 1)))
             self.start_spin.setValue(session.start_period)
@@ -274,7 +261,6 @@ class SessionDialog(QDialog):
         self.weeks_edit.textChanged.connect(self._update_preview)
         self._update_preview()
 
-    # ------------------------------------------------------------------
     def _fill_courses(self, current_id: int | None) -> None:
         self.course_combo.blockSignals(True)
         self.course_combo.clear()
@@ -339,10 +325,10 @@ class SessionDialog(QDialog):
         if end < start:
             self.preview.setText("结束节次不能小于开始节次。")
             return
-        text = "{0} 第 {1}".format(wk.weekday_name(weekday), start)
+        text = f"{wk.weekday_name(weekday)} 第 {start}"
         if end != start:
-            text += "-{0}".format(end)
-        text += " 节 · {0}-{1}".format(self.board.period_start(start), self.board.period_end(end))
+            text += f"-{end}"
+        text += f" 节 · {self.board.period_start(start)}-{self.board.period_end(end)}"
         raw_weeks = self.weeks_edit.text().strip()
         if raw_weeks:
             parsed = wk.parse_weeks(raw_weeks, self.board.total_weeks())
@@ -408,11 +394,6 @@ class SessionDialog(QDialog):
 
 
 class TermDialog(QDialog):
-    """学期设置：名称、开学日期、总周数。
-
-    开学日期是"第几周"的唯一依据；勾了「还没有定开学日期」就只按周次显示，
-    每列的日期留空（很多人的课表就是只知道周次）。
-    """
 
     def __init__(self, term: Term, parent=None):
         super().__init__(parent)
@@ -484,7 +465,7 @@ class TermDialog(QDialog):
         start = self._chosen_start()
         weeks = int(self.weeks_spin.value())
         if start is None:
-            self._preview_label.setText("第 1 周 = 未设日期；共 {0} 周".format(weeks))
+            self._preview_label.setText(f"第 1 周 = 未设日期；共 {weeks} 周")
             return
         current = wk.week_of(start, date.today())
         if current < 1:
@@ -492,9 +473,9 @@ class TermDialog(QDialog):
         elif current > weeks:
             tail = "已经放假了"
         else:
-            tail = "今天是第 {0} 周".format(current)
+            tail = f"今天是第 {current} 周"
         self._preview_label.setText(
-            "第 1 周 {0} 起，共 {1} 周；{2}".format(start.isoformat(), weeks, tail)
+            f"第 1 周 {start.isoformat()} 起，共 {weeks} 周；{tail}"
         )
 
     def _accept(self) -> None:

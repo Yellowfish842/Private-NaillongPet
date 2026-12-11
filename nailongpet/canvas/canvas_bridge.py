@@ -15,14 +15,20 @@ CACHE_SECONDS=60
 MAX_ITEMS=5
 QUIET_AFTER_DAYS=7
 _active_loaders=set()
+
+
 class Loader(QThread):
     done=pyqtSignal(object)
+
     def run(self):
         try:
             self.done.emit(api.snapshot())
         except Exception as exc:
             self.done.emit({"_error": str(exc)})
+
+
 class CanvasBridge(QObject):
+
     def __init__(self,pet,auto=True,attach_menu=True):
         QObject.__init__(self,pet)
         self.pet=pet
@@ -38,6 +44,7 @@ class CanvasBridge(QObject):
         pet.sig_bubble_link.connect(self._on_link_clicked)
         if auto:
             QTimer.singleShot(1500,self._auto)
+
     def _on_menu(self,text):
         for word,kind in (("作业","assignments"),("资料","materials")):
             if word in text:
@@ -47,6 +54,7 @@ class CanvasBridge(QObject):
             self.open_viewer()
             return True
         return False
+
     def refresh(self,kind="assignments"):
         self._kind=kind
         self._requested=True
@@ -60,6 +68,7 @@ class CanvasBridge(QObject):
             self._say("正在问 Canvas…",1500)
         else:
             self._say("还在问 Canvas，等我一下…",1500)
+
     def _start_loader(self):
         if self._loader is not None or self._shutting_down:
             return False
@@ -72,15 +81,18 @@ class CanvasBridge(QObject):
         loader.finished.connect(self._loader_finished)
         loader.start()
         return True
+
     def _loader_finished(self):
         loader=self.sender()
         if self._loader is loader:
             self._loader=None
+
     def _auto(self):
         if (not self._requested and not self._shutting_down
                 and (os.environ.get("CANVAS_TOKEN","").strip() or token_store.get_token())):
             self._kind="auto"
             self._start_loader()
+
     def _on_loaded(self,data):
         if self._shutting_down:
             return
@@ -93,6 +105,7 @@ class CanvasBridge(QObject):
             return
         self._data,self._at=data,time.time()
         self._report(data)
+
     def shutdown(self):
         self._shutting_down=True
         if self._loader is not None:
@@ -101,20 +114,23 @@ class CanvasBridge(QObject):
             if not self._loader.isRunning():
                 self._loader.deleteLater()
             self._loader=None
+
     def _report(self,data):
         if self._kind=="auto":
             _rows,overdue=self._to_hand_in(data)
             if overdue:
-                self._say("有 {0} 份作业过期了，点我看看".format(overdue),5000)
+                self._say(f"有 {overdue} 份作业过期了，点我看看",5000)
         elif self._kind=="assignments":
             self._show_assignments(data)
         else:
             _g,stats=api.group_materials(data.get("materials") or [])
             self._say("资料：{0} 个文件 · {1} 门课 · {2} 个文件夹{3}".format(
                 stats["total"],stats["courses"],stats["folders"],self._tail(data)),7000)
+
     def _tail(self,data):
         errors=data.get("errors") or []
-        return "\n（{0} 处错误，数据可能不全）".format(len(errors)) if errors else ""
+        return f"\n（{len(errors)} 处错误，数据可能不全）" if errors else ""
+
     def _to_hand_in(self,data):
         groups,_stats=api.group_assignments(data.get("assignments") or [])
         rows=[(course,a)
@@ -138,6 +154,7 @@ class CanvasBridge(QObject):
                         continue
             kept.append((course,a))
         return kept,sum(1 for _c,a in kept if a.get("_overdue"))
+
     def _show_assignments(self,data):
         rows,overdue=self._to_hand_in(data)
         if not rows:
@@ -146,15 +163,18 @@ class CanvasBridge(QObject):
         items=[("· " + a.get("title","") + ("（过期）" if a.get("_overdue") else ""),a)
                  for _c,a in rows[:MAX_ITEMS]]
         if len(rows)>MAX_ITEMS:
-            items.append(("… 还有 {0} 份".format(len(rows) - MAX_ITEMS),None))
-        head="{0} 份待交".format(len(rows))
+            items.append((f"… 还有 {len(rows) - MAX_ITEMS} 份",None))
+        head=f"{len(rows)} 份待交"
         if overdue:
-            head += "（{0} 份已过期）".format(overdue)
+            head += f"（{overdue} 份已过期）"
         self.pet.show_bubble_lines(head,items,12000)
+
     def _ask_token(self,head="还没配置 Canvas 访问令牌"):
         self.pet.show_bubble_lines(head,[("· 点这里填写 Canvas 访问令牌",{"action": "settings"})],12000)
+
     def _say(self,text,msec=3000):
         self.pet.show_bubble(text,msec)
+
     def open_viewer(self,note="正在打开详情窗口…",focus=None,settings=False):
         alive=self._viewer is not None and getattr(self._viewer,"poll",lambda: 1)() is None
         if alive:
@@ -171,11 +191,12 @@ class CanvasBridge(QObject):
                                             close_fds=True)
         except Exception as exc:
             self._viewer=None
-            self._say("打不开详情窗口：{0}".format(str(exc)[:60]),5000)
+            self._say(f"打不开详情窗口：{str(exc)[:60]}",5000)
             return False
         if note:
             self._say(note,3000)
         return True
+
     def _on_link_clicked(self,payload):
         if isinstance(payload,dict):
             if payload.get("action")=="settings":
@@ -183,6 +204,8 @@ class CanvasBridge(QObject):
                 return
             title=(payload.get("title") or "").strip()
             self.open_viewer("已打开详情窗口 · " + title[:18],focus=title)
+
+
 def _pythonw():
     exe=Path(sys.executable)
     if os.name=="nt":

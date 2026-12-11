@@ -1,10 +1,3 @@
-"""Text extraction for the materials library.
-
-Only the standard library is required for ``.txt`` / ``.md`` / ``.py`` /
-``.json`` / ``.csv``.  PDF, DOCX and PPTX are optional: when their library is
-missing or extraction fails, the file is still kept and openable, but the
-sidecar text is empty and an error message is recorded.
-"""
 from __future__ import annotations
 
 import re
@@ -22,7 +15,6 @@ TEXT_SUFFIXES = {
     ".htm",
 }
 
-# Extensions shown in the file dialog.
 DIALOG_FILTER = (
     "资料文件 (*.md *.txt *.pdf *.docx *.pptx *.py *.json *.csv);;"
     "所有文件 (*.*)"
@@ -130,11 +122,6 @@ def clean_text(text: str) -> str:
 
 
 def extract_text(path: str | Path) -> tuple[str, str]:
-    """Return ``(text, error)`` and never raise.
-
-    ``error`` is an empty string on success.  A link is treated as a
-    title-only material because there is no local body to read.
-    """
     if isinstance(path, str) and re.match(r"^https?://", path, re.I):
         return "", ""
     path = Path(path)

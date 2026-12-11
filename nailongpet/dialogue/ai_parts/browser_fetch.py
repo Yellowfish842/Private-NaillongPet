@@ -1,12 +1,3 @@
-"""macOS 浏览器网页抓取（两条通道）。
-
-一、后台静默通道（推荐，默认）：直接以无头模式启动 Edge/Chrome/Quark 的可执行
-文件（``--headless=new --dump-dom``），全程**不弹任何窗口、不抢前台焦点**；
-每次使用临时用户目录，比无痕窗口更干净（不共享已有无痕会话、不留缓存）。
-二、可见无痕窗口通道（AppleScript）：仅当用户明确选择「无痕窗口」模式时才
-新建 Chromium 无痕窗口，看得见抓取过程。Safari 暂不支持：其 AppleScript
-接口无法可靠创建并核验隔离的隐私窗口。
-"""
 import json
 import os
 import plistlib
@@ -18,11 +9,11 @@ from urllib.parse import urlparse
 
 
 class BrowserPermissionError(PermissionError):
-    """macOS 自动化或浏览器 Apple Events JavaScript 权限不足（无痕窗口通道）。"""
+    pass
 
 
 class BrowserFetchError(RuntimeError):
-    """浏览器选择、启动、隐私窗口或页面抓取失败。"""
+    pass
 
 
 _JS_HEAVY_HOSTS = (
@@ -36,7 +27,6 @@ _READY_TRIES = 30
 _STABLE_TRIES = 10
 _OSA_TIMEOUT = 45
 _CLEANUP_TIMEOUT = 5
-# 无头通道：给 JS 站点留足渲染时间；子进程硬超时兜底。
 _HEADLESS_TIMEOUT = 45
 _HEADLESS_VTB = "12000"
 _MIN_HTML = 200
@@ -83,24 +73,17 @@ def _installed():
 
 
 def available():
-    """是否存在可用浏览器（后台通道只要求可执行文件存在）。"""
     if sys.platform != "darwin":
         return False
     return any(os.path.isfile(exe) for exe in _APP_EXECUTABLES.values())
 
 
 def prefer_browser(url):
-    """该 URL 是否属于 JS 重渲染站；不构成浏览器使用授权。"""
     host = (urlparse(url).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in _JS_HEAVY_HOSTS)
 
 
-# ---------------------------------------------------------------------------
-# 通道一：后台无头（不弹窗、不抢焦点）
-# ---------------------------------------------------------------------------
-
 def _front_app():
-    """当前前台 App 的 (name, bundle id)；拿不到返回 None。"""
     if sys.platform != "darwin":
         return None
     try:
@@ -114,7 +97,6 @@ def _front_app():
 
 
 def _bundle_id(app_path):
-    """从 .app 的 Info.plist 读 bundle id；失败返回空串。"""
     try:
         with open(app_path + "/Contents/Info.plist", "rb") as fh:
             return str(plistlib.load(fh).get("CFBundleIdentifier") or "")
@@ -123,13 +105,11 @@ def _bundle_id(app_path):
 
 
 def _restore_focus(before, launched_app):
-    """无头进程万一抢了焦点，把焦点还给抓取前的前台 App（尽力而为）。"""
     if not before:
         return
     now = _front_app()
     if not now or now[0] == before[0]:
         return
-    # 只有前台确实变成了本次拉起的浏览器才抢回来，避免打扰用户的手动切换。
     if launched_app:
         app_path = _APP_EXECUTABLES.get(launched_app, "").split(
             "/Contents/MacOS/")[0]
@@ -142,14 +122,13 @@ def _restore_focus(before, launched_app):
         from AppKit import NSRunningApplication
         for app in NSRunningApplication.runningApplicationsWithBundleIdentifier_(
                 before[1]):
-            app.activateWithOptions_(1 << 1)   # NSApplicationActivateIgnoringOtherApps
+            app.activateWithOptions_(1 << 1)
             break
     except Exception:
         pass
 
 
 def _headless_args(exe, url, profile_dir, mobile):
-    """无头启动参数：临时用户目录 + 不占默认浏览器 + dump 渲染后的 DOM。"""
     args = [exe, "--headless=new", "--disable-gpu", "--disable-software-rasterizer",
             "--no-first-run", "--no-default-browser-check",
             "--disable-extensions", "--no-sandbox",
@@ -164,7 +143,6 @@ def _headless_args(exe, url, profile_dir, mobile):
     return args
 
 
-# 无头页面 HTML → 正文文本
 _DROP_TAGS = ("script", "style", "noscript", "svg", "canvas", "iframe",
               "template")
 _DROP_RE = re.compile(
@@ -188,7 +166,6 @@ def _unescape(text):
 
 
 def _html_to_text(html):
-    """渲染后的 HTML → 近似 innerText 的纯文本（无头通道用，尽力而为）。"""
     text = _DROP_RE.sub(" ", html or "")
     text = _NEWLINE_RE.sub("\n", text)
     text = _TAG_RE.sub(" ", text)
@@ -198,13 +175,11 @@ def _html_to_text(html):
     lines = [ln.strip() for ln in text.split("\n")]
     text = "\n".join(ln for ln in lines if ln)
     text = _BLANK_RE.sub("\n\n", text)
-    # 单个超长无空格串（内联脚本残留/压缩文本）切短，避免撑爆 token
     return _RUNAWAY_RE.sub(r"\1\n", text).strip()
 
 
 def _page_from_html(html, url):
-    """无头 dump 的 HTML → 与无痕通道同构的 page dict；无正文返回 None。"""
-    from .websearch import _page_images   # 延迟导入避开循环依赖
+    from .websearch import _page_images
     text = _html_to_text(html)
     if not text:
         return None
@@ -222,7 +197,6 @@ def _page_from_html(html, url):
 
 
 def _headless_fetch(exe, name, url, max_chars, mobile):
-    """后台无头抓取：不建窗口、不抢焦点；失败抛 BrowserFetchError。"""
     before = _front_app()
     with tempfile.TemporaryDirectory(prefix="nailongpet_headless_") as profile:
         args = _headless_args(exe, url, profile, mobile)
@@ -252,19 +226,13 @@ def _headless_fetch(exe, name, url, max_chars, mobile):
     return page
 
 
-# ---------------------------------------------------------------------------
-# 通道二：可见无痕窗口（AppleScript，用户明确选择时才用）
-# ---------------------------------------------------------------------------
-
 def _q(value):
-    """转义 AppleScript 字符串；不允许源码中出现裸控制字符。"""
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise BrowserFetchError("AppleScript 字符串包含不允许的控制字符")
     return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _chromium_script(app, url, js):
-    """只生成访问已核验窗口的脚本，不创建或选择已有窗口。"""
     return (
         'tell application %s\n'
         '  set w to window id windowId\n'
@@ -290,12 +258,7 @@ def _chromium_script(app, url, js):
          _STABLE_TRIES, _q(_JS_LEN), _q(js))
 
 
-def _safari_script(url, js):
-    raise BrowserFetchError("Safari 无法可靠创建并核验隔离的隐私窗口，暂不支持")
-
-
 def _run(script, timeout=_OSA_TIMEOUT):
-    """执行有时限的 AppleScript，保留可识别的权限及运行错误。"""
     try:
         result = subprocess.run(["osascript", "-e", script], capture_output=True,
                                 text=True, timeout=timeout)
@@ -321,8 +284,6 @@ def _run(script, timeout=_OSA_TIMEOUT):
 
 
 def _incognito_fetch(name, url, max_chars):
-    """在所选 Chromium 浏览器新建无痕窗口读取网页（会弹出窗口）。"""
-    import os
     app = _q(name)
     try:
         _run('tell application %s to get version' % app)
@@ -331,7 +292,6 @@ def _incognito_fetch(name, url, max_chars):
     except BrowserFetchError as exc:
         raise BrowserFetchError(
             "无法读取浏览器版本；请检查 macOS 自动化权限及浏览器安装状态：%s" % exc) from exc
-    # 创建后先取得 id；后续任何步骤失败时只清理该窗口。
     try:
         created = _run(
         'tell application %s\n'
@@ -393,12 +353,6 @@ def _incognito_fetch(name, url, max_chars):
 
 
 def browser_fetch(url, max_chars=3000, browser=None, headless=True, mobile=False):
-    """用明确选择的浏览器读取网页，失败时抛异常。
-
-    headless=True（默认）：后台无头进程，不弹窗口、不抢焦点。
-    headless=False：新建可见无痕窗口（用户明确选择「无痕窗口」模式时）。
-    mobile=True：JS 重渲染站改用窄视口，更接近手机页效果。
-    """
     if not isinstance(browser, str) or not browser.strip():
         raise BrowserFetchError("必须由用户明确选择浏览器，不能自动选择")
     name = _NAMES.get(browser.strip().lower())
@@ -429,7 +383,6 @@ def browser_fetch(url, max_chars=3000, browser=None, headless=True, mobile=False
 
 
 def _parse(out, url):
-    """解析 AppleScript 输出，兼容旧版分隔符；无正文时返回 None。"""
     if not out:
         return None
     try:

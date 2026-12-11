@@ -5,15 +5,20 @@ from.canvas_client import (CanvasAuthError,CanvasClient,CanvasError,
                            human_due,parse_due)
 __all__=["snapshot","assignments","upcoming","materials",
          "group_assignments","group_materials","SUBMITTED_STATES"]
+
+
 def _course_error(code,what,exc):
     if isinstance(exc,CanvasAuthError):
-        return "{0} {1}：没有访问权限（这门课程可能受限，其他课程不受影响）".format(
-            code,what)
-    return "{0} {1}失败：{2}".format(code,what,exc)
+        return f"{code} {what}：没有访问权限（这门课程可能受限，其他课程不受影响）"
+    return f"{code} {what}失败：{exc}"
+
+
 def _client(offline=False):
     c=CanvasClient()
     c.offline=offline
     return c
+
+
 def _ignored(course_text,title_text,rules):
     course_text=(course_text or "").lower()
     title_text=(title_text or "").lower()
@@ -25,6 +30,8 @@ def _ignored(course_text,title_text,rules):
         elif rule in title_text:
             return True
     return False
+
+
 def _course_map(courses):
     out={}
     for c in courses or []:
@@ -34,6 +41,8 @@ def _course_map(courses):
             "name": c.get("name") or "",
         }
     return out
+
+
 def _submission_state(assignment):
     sub=assignment.get("submission") or {}
     raw=sub.get("workflow_state") or ""
@@ -51,6 +60,8 @@ def _submission_state(assignment):
     if sub.get("submitted_at"):
         return "已提交"
     return "未知"
+
+
 def _iso(dt):
     if dt:
         return dt.isoformat()
@@ -67,6 +78,8 @@ SUBMIT_LABELS={
     "on_paper": "纸质提交",
     "none": "无需提交",
 }
+
+
 def _submit_info(assignment):
     sub=assignment.get("submission") or {}
     raw_types=assignment.get("submission_types")
@@ -95,6 +108,8 @@ def _submit_info(assignment):
     if not text:
         text="未知方式"
     return True,text,types
+
+
 def _folder_index(folders):
     folders=folders or []
     root_name=""
@@ -125,6 +140,8 @@ def _folder_index(folders):
             name=parts[-1]
         index[f.get("id")]={"name": name,"path": parts}
     return index
+
+
 def _file_path(folder_id,index):
     info=index.get(folder_id)
     if info is None:
@@ -132,6 +149,8 @@ def _file_path(folder_id,index):
     if not info["path"]:
         return ["（课程根目录）"]
     return info["path"]
+
+
 def _absolute(base_url,url):
     url=(url or "").strip()
     if not url:
@@ -139,6 +158,8 @@ def _absolute(base_url,url):
     if url.startswith("http://") or url.startswith("https://"):
         return url
     return (base_url or "").rstrip("/") + "/" + url.lstrip("/")
+
+
 def _planner_url(base_url,item,plannable):
     raw=item.get("html_url") or plannable.get("html_url")
     url=_absolute(base_url,raw)
@@ -154,31 +175,43 @@ def _planner_url(base_url,item,plannable):
     pid=item.get("plannable_id") or plannable.get("id")
     cid=item.get("course_id") or plannable.get("course_id")
     if segment and pid and cid and base_url:
-        return "{0}/courses/{1}/{2}/{3}".format(base_url,cid,segment,pid)
+        return f"{base_url}/courses/{cid}/{segment}/{pid}"
     return ""
+
+
 def _due_key(row):
     value=row.get("due_iso")
     if not value:
         return "9999"
     return value
+
+
 def _when_key(row):
     value=row.get("when_iso")
     if not value:
         return "9999"
     return value
+
+
 def _open(offline):
     try:
         return _client(offline),""
     except CanvasError as e:
         return None,str(e)
+
+
 def _empty(with_window=False):
     result={"items": [],"errors": [],"from_cache": False}
     if with_window:
         result["window"]=""
     return result
+
+
 def _fetch_courses(client):
     raw,meta=client.courses()
     return list(_course_map(raw).values()),meta.get("from_cache",False)
+
+
 def _assignment_row(client,info,a,rules):
     dt=parse_due(a.get("due_at"))
     need,kind,types=_submit_info(a)
@@ -201,6 +234,8 @@ def _assignment_row(client,info,a,rules):
         "submit_kind": kind,
         "need_submit": need,
     }
+
+
 def _collect_assignments(client,courses,result):
     rules=token_store.get_ignore_rules()
     for info in courses:
@@ -213,6 +248,8 @@ def _collect_assignments(client,courses,result):
         for a in items:
             result["items"].append(_assignment_row(client,info,a,rules))
     result["items"].sort(key=_due_key)
+
+
 def _collect_upcoming(client,result,days_ahead):
     today=date.today()
     start=(today-timedelta(days=1)).isoformat()
@@ -242,6 +279,8 @@ def _collect_upcoming(client,result,days_ahead):
             "url": _planner_url(client.base_url,it,p),
         })
     result["items"].sort(key=_when_key)
+
+
 def _material_row(client,info,f,index):
     updated_raw=f.get("updated_at") or f.get("created_at")
     updated_dt=parse_due(updated_raw)
@@ -258,6 +297,8 @@ def _material_row(client,info,f,index):
         "updated": human_due(updated_raw) if updated_dt else "",
         "updated_iso": updated_dt.isoformat() if updated_dt else None,
     }
+
+
 def _collect_materials(client,courses,result):
     for info in courses:
         try:
@@ -273,6 +314,8 @@ def _collect_materials(client,courses,result):
             index={}
         for f in files:
             result["items"].append(_material_row(client,info,f,index))
+
+
 def assignments(offline=False):
     result=_empty()
     client,err=_open(offline)
@@ -284,10 +327,12 @@ def assignments(offline=False):
         result["from_cache"]=cached
         _collect_assignments(client,courses,result)
     except CanvasError as e:
-        result["errors"].append("课程列表读取失败：{0}".format(e))
+        result["errors"].append(f"课程列表读取失败：{e}")
     finally:
         client.close()
     return result
+
+
 def upcoming(days_ahead=14,offline=False):
     result=_empty(True)
     client,err=_open(offline)
@@ -301,6 +346,8 @@ def upcoming(days_ahead=14,offline=False):
     finally:
         client.close()
     return result
+
+
 def materials(offline=False):
     result=_empty()
     client,err=_open(offline)
@@ -312,12 +359,16 @@ def materials(offline=False):
         result["from_cache"]=cached
         _collect_materials(client,courses,result)
     except CanvasError as e:
-        result["errors"].append("课程列表读取失败：{0}".format(e))
+        result["errors"].append(f"课程列表读取失败：{e}")
     finally:
         client.close()
     return result
+
+
 def _unique(items):
-    return list(dict.fromkeys(items))          
+    return list(dict.fromkeys(items))
+
+
 def snapshot(days_ahead=14,offline=False):
     generated=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     data={"generated_at": generated,"offline": offline,"base_url": "","courses": [],
@@ -338,11 +389,11 @@ def snapshot(days_ahead=14,offline=False):
         _collect_assignments(client,courses,a)
         _collect_materials(client,courses,m)
     except CanvasError as e:
-        errors.append("课程列表读取失败：{0}".format(e))
+        errors.append(f"课程列表读取失败：{e}")
     try:
         _collect_upcoming(client,u,days_ahead)
     except CanvasError as e:
-        u["errors"].append("日历读取失败：{0}".format(e))
+        u["errors"].append(f"日历读取失败：{e}")
     finally:
         client.close()
     data["assignments"]=a["items"]
@@ -352,6 +403,8 @@ def snapshot(days_ahead=14,offline=False):
     data["errors"]=_unique(errors + a["errors"] + u["errors"] + m["errors"])
     return data
 SUBMITTED_STATES=set(["已提交","已评分","待批阅"])
+
+
 def group_assignments(items,now=None):
     if now is None:
         now=datetime.now(timezone.utc)
@@ -405,8 +458,12 @@ def group_assignments(items,now=None):
         "overdue": overdue,
     }
     return groups,stats
+
+
 def _name_key(row):
     return (row.get("name") or "").lower()
+
+
 def group_materials(items):
     total=0
     by_course={}

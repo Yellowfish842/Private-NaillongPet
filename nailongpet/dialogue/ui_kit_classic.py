@@ -1,46 +1,30 @@
-"""经典主题「奶龙黄」（双版本 UI 之一，2026-12-07 用户要求保留两版）。
-
-两个界面版本：
-    minimal —— 现在的「最简版」：Qt 原生窗口 + 默认控件外观（默认）；
-    classic —— 之前的「奶龙黄版」：奶白→奶油黄渐变纸面 + 金色渐变按钮 +
-               白卡输入区 + 白色卡片/奶油黄卡片气泡（本模块）。
-
-版本开关存配置键 chat_theme（"minimal"/"classic"），聊天窗工具行的
-「奶龙黄 / 简洁」按钮一键互切，即时生效、重启记住。
-
-本模块只做「皮肤」：QSS 样式表 + 窗口背景板 + 气泡 HTML 取色常量。
-窗口保持系统原生标题栏（不做无边框改造）——旧版的无边框 + 隐藏标题栏
-方案曾引发拖动抖动与 CapsLock 切中英失效（2026-11/12 排查记录），
-两版共用原生窗框最稳。
-"""
 import sys
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPainter, QLinearGradient, QColor, QPen, QBrush
 from PyQt5.QtWidgets import QWidget
 
-# ---------------------------------------------------------------- 主题令牌
-PAPER = "#fffef8"        # 纸面·奶白（渐变起点）
-PAPER_2 = "#fff3cf"      # 纸面·奶油黄（渐变末端）
-EDGE = "#e8c96a"         # 金描边
-INK = "#4a3b22"          # 正文·深咖
-INK_TITLE = "#8a5a12"    # 标题·焦糖
-HINT = "#b08d4f"         # 提示·浅棕
-GOLD = "#f7c948"         # 主金色（按钮渐变深端）
-GOLD_HI = "#ffe08a"      # 主金色（按钮渐变亮端）
-GOLD_DEEP = "#e0b53f"    # 金·描边
-GOLD_FILL = "#ffe9a8"    # 金·选中底
-ACCENT = "#e8862e"       # 点缀橙（眉标/生成中）
-LINK_GOLD = "#a16207"    # 链接/强调·琥珀
-ICON_GOLD = "#c8860d"    # 图标·金褐
-CHIP_LINK = "#8a5a12"    # 附件 chip·焦糖
-CHIP_BG = "#fdf6e3"      # 附件 chip·底
-BUBBLE_AI_BG = "#ffffff"     # 奶龙气泡·白卡
-BUBBLE_AI_EDGE = "#f0e2b6"   # 奶龙气泡·金细边
-BUBBLE_ME_BG = "#fff3c9"     # 我的气泡·奶油黄卡
-BUBBLE_ME_EDGE = "#f2d78f"   # 我的气泡·边
-BUBBLE_ERR_BG = "#fdecec"    # 错误气泡·淡红
-SOFT_BG = "#fff7e0"          # 柔和方块底（输入卡内按钮）
+PAPER = "#fffef8"
+PAPER_2 = "#fff3cf"
+EDGE = "#e8c96a"
+INK = "#4a3b22"
+INK_TITLE = "#8a5a12"
+HINT = "#b08d4f"
+GOLD = "#f7c948"
+GOLD_HI = "#ffe08a"
+GOLD_DEEP = "#e0b53f"
+GOLD_FILL = "#ffe9a8"
+ACCENT = "#e8862e"
+LINK_GOLD = "#a16207"
+ICON_GOLD = "#c8860d"
+CHIP_LINK = "#8a5a12"
+CHIP_BG = "#fdf6e3"
+BUBBLE_AI_BG = "#ffffff"
+BUBBLE_AI_EDGE = "#f0e2b6"
+BUBBLE_ME_BG = "#fff3c9"
+BUBBLE_ME_EDGE = "#f2d78f"
+BUBBLE_ERR_BG = "#fdecec"
+SOFT_BG = "#fff7e0"
 
 if sys.platform == "darwin":
     FONT_STACK = '"PingFang SC","Hiragino Sans GB"'
@@ -49,16 +33,11 @@ elif sys.platform == "win32":
 else:
     FONT_STACK = '"Noto Sans CJK SC","WenQuanYi Zen Hei"'
 
-# ---------------------------------------------------------------- 气泡取色
-# 思考过程/状态行灰棕（渲染 mixin 与 _fmt_muted 在 classic 下取此值）
 MUTED_CLASSIC = "#a8946a"
 
 
 def classic_bubble_body(role, inner, error=False, pending=False,
                         color="#4a3b22"):
-    """消息正文卡片（仅 classic 主题调用）：
-    奶龙=白卡金细边靠左；我=奶油黄卡靠右（焦糖字）；流式/错误=色块
-    （流式受 UTF-16 位置追踪限制不能包表格，见旧版注释）。"""
     if role == "assistant" and not error and not pending:
         return ('<table width="100%%" cellspacing="0" cellpadding="8" '
                 'border="1" bordercolor="%s" bgcolor="%s">'
@@ -75,9 +54,7 @@ def classic_bubble_body(role, inner, error=False, pending=False,
         bg, color, inner)
 
 
-# ---------------------------------------------------------------- 背景板
 class _RootBackdrop(QWidget):
-    """QPainter 自绘渐变纸面（半透明平台上 QSS 背景不可靠时的兜底）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,7 +71,6 @@ class _RootBackdrop(QWidget):
         p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 12, 12)
 
 
-# ---------------------------------------------------------------- 样式表
 QSS_CHAT = """
 /* ---- 根窗口：奶白→奶油黄渐变 + 金描边 ---- */
 QWidget#chatRoot {
@@ -247,7 +223,6 @@ QListWidget::item:selected { background: %(GOLD_FILL)s; color: %(INK)s; }
 
 
 def is_mac_native_gui():
-    """macOS 真机（非 offscreen 无头）：用不透明窗面，跳过自绘背景板。"""
     import os
     if sys.platform != "darwin":
         return False
@@ -256,18 +231,10 @@ def is_mac_native_gui():
 
 
 def apply_chat_theme(win, classic):
-    """把聊天窗口切成 classic（奶龙黄）或 minimal（Qt 默认）皮肤。
-
-    纯外观操作，可反复调用即时切换：objectName + 样式表 + 背景板
-    显隐 + 输入卡套壳属性 + 消息区透明。布局与控件层级不动，
-    流式渲染/事件过滤均不受影响。
-    """
-    from PyQt5.QtWidgets import QStyle
     if classic:
         win.setObjectName("chatRoot")
         win.setStyleSheet(QSS_CHAT)
         if is_mac_native_gui():
-            # 不透明原生窗：QSS 渐变直接铺满，无需背景板
             bd = getattr(win, "_classic_backdrop", None)
             if bd is not None:
                 bd.hide()
@@ -279,7 +246,6 @@ def apply_chat_theme(win, classic):
             bd.setGeometry(0, 0, win.width(), win.height())
             bd.show()
             bd.lower()
-        # 输入卡白底圆角套壳 + 输入框透明化
         for child in win.findChildren(QWidget):
             if child.objectName() == "inputCardHost":
                 child.setObjectName("inputCard")
@@ -292,7 +258,6 @@ def apply_chat_theme(win, classic):
         for child in win.findChildren(QWidget):
             if child.objectName() == "inputCard":
                 child.setObjectName("inputCardHost")
-    # polish 一次让 QSS 属性选择器（role=ghost/soft）立即重算
     for child in win.findChildren(QWidget):
         child.style().unpolish(child)
         child.style().polish(child)
@@ -300,8 +265,3 @@ def apply_chat_theme(win, classic):
     win.style().polish(win)
 
 
-def resize_backdrop(win):
-    """窗口 resize 时同步背景板尺寸（minimal/非 mac 下自动空转）。"""
-    bd = getattr(win, "_classic_backdrop", None)
-    if bd is not None and bd.isVisible():
-        bd.setGeometry(0, 0, win.width(), win.height())

@@ -1,26 +1,15 @@
-"""「奶龙的智能大脑」账号库流 mixin：多接口账号的列表管理（增删改/设为当前）。
-
-设置页里嵌一块「接口账号库」：列出已保存的账号（名称 + 掩码 Key + 默认
-标记），提供「添加 / 编辑 / 删除 / 设为当前」。新增/编辑复用独立的
-AccountDialog（account_dialog.py），本 mixin 只做列表装配与状态同步，
-保存后把库连同「当前在用连接」一起落盘。
-
-经典版与最简版共用本 mixin：两版设置页各调一次 self._build_account_area()
-把返回的控件插进自己的布局即可。
-"""
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QListWidget, QListWidgetItem, QPushButton, QHBoxLayout, QVBoxLayout,
-    QLabel, QMessageBox,
+    QMessageBox,
 )
 
 from .. import ai_config
 
 
-class AccountsFlowMixin(object):
-    # ================= 装配 =================
+class AccountsFlowMixin:
+
     def _build_account_area(self):
-        """构建「接口账号库」区块（标题 + 列表 + 按钮行），返回外层控件。"""
         box = QListWidget()
         box.setMaximumHeight(140)
         box.setToolTip("已保存的接口账号；聊天时可在工具行按账号分组切模型")
@@ -40,7 +29,6 @@ class AccountsFlowMixin(object):
         btn_default.setToolTip("把这个账号设为默认：新建对话与未单独选账号的"
                                "对话都用它连接")
         btn_default.clicked.connect(self._account_set_default)
-        self._btn_account_default = btn_default
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -58,9 +46,7 @@ class AccountsFlowMixin(object):
         lay.addLayout(row)
         return lay
 
-    # ================= 刷新 =================
     def _refresh_account_list(self):
-        """按配置重填账号列表（保留当前选中项）。"""
         lst = getattr(self, "_acc_list", None)
         if lst is None:
             return
@@ -92,7 +78,6 @@ class AccountsFlowMixin(object):
         it = lst.currentItem()
         return it.data(Qt.UserRole) if it is not None else None
 
-    # ================= 增删改 =================
     def _account_add(self):
         from ..account_dialog import AccountDialog
         dlg = AccountDialog(self)
@@ -115,12 +100,6 @@ class AccountsFlowMixin(object):
         self._apply_account_edit(dlg.result_account, keep_active=False)
 
     def _apply_account_edit(self, account, keep_active):
-        """把 AccountDialog 的结果写进库并落盘。
-
-        keep_active=True（新增）：不动已有默认账号（除非库里原本没有默认）。
-        keep_active=False（编辑）：编辑的是当前默认账号时，把顶层「当前在用
-        连接」同步成新值，其余只改库条目。
-        """
         if not account:
             return
         cfg = ai_config.load_config()
@@ -158,7 +137,6 @@ class AccountsFlowMixin(object):
                       == acc_id)
         ai_config.remove_account(cfg, acc_id)
         if was_active:
-            # 当前连接改指向新的默认账号（库里没有则清空顶层连接）
             nxt = ai_config.active_account(cfg)
             if nxt is not None:
                 ai_config.apply_account(cfg, nxt)
@@ -179,7 +157,7 @@ class AccountsFlowMixin(object):
         acct = ai_config.get_account(cfg, acc_id)
         if acct is None or not ai_config.set_active_account(cfg, acc_id):
             return
-        ai_config.apply_account(cfg, acct)   # 当前在用连接切到该账号
+        ai_config.apply_account(cfg, acct)
         ai_config.save_config(cfg)
         self.config_changed = True
         self._refresh_account_list()

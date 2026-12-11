@@ -1,8 +1,3 @@
-"""数据模型：学期、课程、课节、课表快照。
-
-这一层不依赖 Qt、不依赖数据库，只回答"这节课在哪一周、哪一天、几点上下课"。
-面板把 ``Board`` 当只读快照用，所有写操作走 ``service``。
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,7 +7,6 @@ from . import weeks as wk
 
 WEEKDAYS = wk.WEEKDAYS
 
-# 固定作息：13 节。课表和所有时间展示都以这里为唯一来源。
 DEFAULT_PERIODS: list[tuple[str, str]] = [
     ("08:00", "08:45"),
     ("08:50", "09:35"),
@@ -29,7 +23,6 @@ DEFAULT_PERIODS: list[tuple[str, str]] = [
     ("20:10", "20:55"),
 ]
 
-# (名字, 主色, 浅色底) —— 颜色只存名字，换配色时不用改数据库。
 COLOR_PALETTE: list[tuple[str, str, str]] = [
     ("奶黄", "#c8901a", "#fff2cc"),
     ("蜜桃", "#d9704f", "#ffe4d8"),
@@ -49,7 +42,6 @@ DEFAULT_COLOR = COLOR_PALETTE[0][0]
 
 
 def palette_entry(name: str | None) -> tuple[str, str, str]:
-    """按名字取配色；名字丢了（老数据 / 手写 JSON）就退回第一个。"""
     text = str(name or "").strip()
     for entry in COLOR_PALETTE:
         if entry[0] == text:
@@ -58,7 +50,6 @@ def palette_entry(name: str | None) -> tuple[str, str, str]:
 
 
 def parse_hhmm(text: str, fallback: time) -> time:
-    """``08:00`` → ``time(8, 0)``；坏数据退回 fallback，不抛异常。"""
     try:
         hour, minute = str(text).strip().split(":")[:2]
         return time(int(hour), int(minute))
@@ -78,6 +69,7 @@ class Term:
             "start": self.start.isoformat() if self.start else "",
             "weeks": int(self.weeks or 20),
         }
+
 
 @dataclass
 class Course:
@@ -101,7 +93,7 @@ class Course:
         }
 
     @classmethod
-    def from_row(cls, row) -> "Course":
+    def from_row(cls, row) -> Course:
         data = dict(row)
         return cls(
             id=data.get("id"),
@@ -116,11 +108,6 @@ class Course:
 
 @dataclass
 class Session:
-    """一次"每周固定的课"。
-
-    ``weeks`` 存文本（``1-16`` / ``1-8,10-16`` / ``1-16周(单)``），空文本 = 每周都上。
-    """
-
     id: int | None = None
     course_id: int | None = None
     weekday: int = 1
@@ -132,7 +119,7 @@ class Session:
     note: str = ""
 
     @classmethod
-    def from_row(cls, row) -> "Session":
+    def from_row(cls, row) -> Session:
         data = dict(row)
         return cls(
             id=data.get("id"),
@@ -149,15 +136,12 @@ class Session:
 
 @dataclass
 class Board:
-    """一屏课表需要的全部东西：学期 + 课程 + 课节 + 作息。"""
-
     term: Term = field(default_factory=Term)
     courses: list[Course] = field(default_factory=list)
     sessions: list[Session] = field(default_factory=list)
     periods: list[tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_PERIODS))
     warnings: list[str] = field(default_factory=list)
 
-    # ---------- 基本查询 ----------
     def course_map(self) -> dict[int, Course]:
         return {c.id: c for c in self.courses if c.id is not None}
 
@@ -184,15 +168,12 @@ class Board:
         return self.periods[index - 1][1]
 
     def period_text(self, session: Session) -> str:
-        """``08:00-09:40``（跨节时给首尾）。"""
-        return "{0}-{1}".format(
-            self.period_start(session.start_period), self.period_end(session.end_period)
-        )
+        return f"{self.period_start(session.start_period)}-{self.period_end(session.end_period)}"
 
     def period_label(self, session: Session) -> str:
         if session.start_period == session.end_period:
-            return "第 {0} 节".format(session.start_period)
-        return "第 {0}-{1} 节".format(session.start_period, session.end_period)
+            return f"第 {session.start_period} 节"
+        return f"第 {session.start_period}-{session.end_period} 节"
 
     def week_set(self, session: Session) -> set[int]:
         return wk.parse_weeks(session.weeks, self.term.weeks)
@@ -201,7 +182,6 @@ class Board:
         text = wk.format_weeks(self.week_set(session))
         return text or "全学期"
 
-    # ---------- 周 / 日 ----------
     def total_weeks(self) -> int:
         return max(1, int(self.term.weeks or 20))
 
@@ -217,7 +197,6 @@ class Board:
         return wk.week_label(self.term.start, week)
 
     def sessions_of_week(self, week: int) -> list[Session]:
-        """这一周真正要上的课（已按周次过滤），按星期和节次排序。"""
         result = [
             s for s in self.sessions
             if int(week) in self.week_set(s)
@@ -242,7 +221,6 @@ class Board:
         ]
 
     def next_class(self, now: datetime | None = None) -> tuple[Session, datetime] | None:
-        """从现在起最近的一节课（今天剩下的、或未来 14 天内的）。"""
         now = now or datetime.now()
         today = now.date()
         for offset in range(0, 15):

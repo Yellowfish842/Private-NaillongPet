@@ -24,7 +24,6 @@ from .canvas_client import CanvasClient,CanvasError
 from .api import group_assignments,group_materials
 
 
-
 STYLE="""
 QWidget#root { background: #f5f2ea; }
 QFrame#head { background: #fffdf7; border: 1px solid #e7dfcd; border-radius: 14px; }
@@ -62,12 +61,18 @@ QLineEdit:focus { border-color: #e0ad2b; }
 
 
 STYLE=""
+
+
 def current_canvas_base():
     return (os.environ.get("CANVAS_BASE_URL","").strip()
             or token_store.get_base(token_store.DEFAULT_BASE_URL)).rstrip("/")
+
+
 def current_canvas_token():
     return (os.environ.get("CANVAS_TOKEN","").strip()
             or token_store.get_token())
+
+
 def normalise_canvas_base(base):
     text=(base or "").strip()
     if not text:
@@ -81,22 +86,30 @@ def normalise_canvas_base(base):
     ):
         return ""
     return candidate.rstrip("/")
+
+
 def canvas_base_with_default(base):
     text=(base or "").strip()
     return normalise_canvas_base(text) if text else token_store.DEFAULT_BASE_URL
+
+
 def canvas_settings_url(base):
     base=normalise_canvas_base(base)
     return base + "/profile/settings" if base else ""
+
+
 class Loader(QThread):
     done=pyqtSignal(object)
+
     def __init__(self,offline):
         QThread.__init__(self)
         self.offline=offline
+
     def run(self):
         try:
             data=api.snapshot(offline=self.offline)
         except Exception as e:
-            text="{0}: {1}".format(type(e).__name__,e)
+            text=f"{type(e).__name__}: {e}"
             data={
                 "courses": [],
                 "assignments": [],
@@ -108,7 +121,10 @@ class Loader(QThread):
                 "generated_at": datetime.now().isoformat(timespec="seconds"),
             }
         self.done.emit(data)
+
+
 class SettingsDialog(QDialog):
+
     def __init__(self,parent):
         QDialog.__init__(self,parent)
         self.setWindowTitle("Canvas 设置")
@@ -159,8 +175,10 @@ class SettingsDialog(QDialog):
             row.addWidget(btn)
         box.addLayout(row)
         self._refresh_open_button()
+
     def _refresh_open_button(self):
         self.open_canvas_btn.setEnabled(bool(canvas_settings_url(self.ed_base.text())))
+
     def _open_canvas_settings(self):
         url=canvas_settings_url(self.ed_base.text())
         if not url:
@@ -169,14 +187,19 @@ class SettingsDialog(QDialog):
         if not QDesktopServices.openUrl(QUrl(url)):
             QApplication.clipboard().setText(url)
             self.msg.setText("无法打开浏览器，Canvas 设置链接已复制。")
+
     def _on_test(self):
         self.msg.setText(self.viewer.test_settings(self.ed_base.text(),self.ed_token.text())[1])
+
     def _on_save(self):
         ok,msg=self.viewer.save_settings(self.ed_base.text(),self.ed_token.text())
         self.msg.setText(msg)
         if ok:
             self.accept()
+
+
 class Viewer(QWidget):
+
     def __init__(self,offline=False,focus=None,settings=False):
         QWidget.__init__(self)
         self.setWindowTitle("奶龙学习资料 · Canvas")
@@ -218,6 +241,19 @@ class Viewer(QWidget):
         self.btn_settings.setCursor(Qt.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings)
         head_box.addWidget(self.btn_settings)
+
+        self.btn_close=QPushButton("✕")
+        self.btn_close.setObjectName("closeBtn")
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setFixedSize(32,32)
+        self.btn_close.setToolTip("关闭 Canvas 窗口")
+        self.btn_close.setStyleSheet(
+            "QPushButton#closeBtn{background:transparent;border:none;"
+            "color:#8c8371;font-size:15px;padding:0;}"
+            "QPushButton#closeBtn:hover{background:#efe4c9;"
+            "border-radius:8px;color:#3c321e;}")
+        self.btn_close.clicked.connect(self.close)
+        head_box.addWidget(self.btn_close)
 
         root.addWidget(head)
 
@@ -273,6 +309,7 @@ class Viewer(QWidget):
         if self._settings_pending:
             self._settings_pending=False
             QTimer.singleShot(0,self.open_settings)
+
     def _make_table(self,headers):
         t=QTableWidget(0,len(headers))
         t.setHorizontalHeaderLabels(headers)
@@ -289,6 +326,7 @@ class Viewer(QWidget):
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         h.setStretchLastSection(True)
         return t
+
     def _make_tree(self,headers):
         t=QTreeWidget()
         t.setHeaderLabels(headers)
@@ -304,8 +342,10 @@ class Viewer(QWidget):
         h.setSectionResizeMode(1,QHeaderView.ResizeToContents)
         h.setSectionResizeMode(2,QHeaderView.ResizeToContents)
         return t
+
     def open_settings(self):
         SettingsDialog(self).exec_()
+
     def _make_token_guide(self):
         frame=QFrame()
         frame.setObjectName("guide")
@@ -342,6 +382,7 @@ class Viewer(QWidget):
         box.addLayout(row)
         frame.hide()
         return frame
+
     def _show_token_guide(self,state):
         if state=="invalid":
             title="重新连接 Canvas"
@@ -365,12 +406,14 @@ class Viewer(QWidget):
         self.btn_settings.hide()
         self.footer_widget.hide()
         self.lbl_err.hide()
+
     def _hide_token_guide(self):
         self.connect_page.hide()
         self.tabs.show()
         self.btn.show()
         self.btn_settings.show()
         self.footer_widget.show()
+
     def test_settings(self,base,token):
         try:
             base=canvas_base_with_default(base)
@@ -380,9 +423,10 @@ class Viewer(QWidget):
                                   cache_path=None,timeout=8.0)
             courses,_meta=client.courses()
             client.close()
-            return True,"连接成功，可读取 {0} 门课程".format(len(courses))
+            return True,f"连接成功，可读取 {len(courses)} 门课程"
         except CanvasError as e:
             return False,str(e)[:120]
+
     def save_settings(self,base,token):
         token=(token or "").strip()
         base=canvas_base_with_default(base)
@@ -393,11 +437,13 @@ class Viewer(QWidget):
         token_store.save(base_url=base,token=token)
         self.reload()
         return True,"已保存到 " + str(token_store.config_path())
+
     def _course_names(self,courses):
         names={}
         for c in courses or []:
             names[c.get("code")]=c.get("name","")
         return names
+
     def _style_item(self,item,color=None,bold=False,columns=2):
         for col in range(columns):
             if color:
@@ -407,12 +453,16 @@ class Viewer(QWidget):
                 font.setBold(True)
                 item.setFont(col,font)
         return item
+
     def _on_offline_changed(self,state):
         self.reload()
+
     def _menu_handler(self,view):
+
         def handler(pos):
             self._show_link_menu(view,pos)
         return handler
+
     def _wire_links(self):
         self.tree_assign.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.tree_materials.itemDoubleClicked.connect(self._on_item_double_clicked)
@@ -424,6 +474,7 @@ class Viewer(QWidget):
         for v in views:
             v.setContextMenuPolicy(Qt.CustomContextMenu)
             v.customContextMenuRequested.connect(self._menu_handler(v))
+
     def _url_of(self,item):
         if item is None:
             return ""
@@ -436,6 +487,7 @@ class Viewer(QWidget):
         if not url:
             return ""
         return url
+
     def _open(self,url):
         if not url:
             return
@@ -445,12 +497,14 @@ class Viewer(QWidget):
         else:
             QApplication.clipboard().setText(url)
             self.lbl_status.setText("无法打开浏览器，链接已复制：" + url)
+
     def _on_item_double_clicked(self,item,_column):
         url=self._url_of(item)
         if url:
             self._open(url)
         else:
             item.setExpanded(not item.isExpanded())
+
     def _on_cell_double_clicked(self,row,_column):
         table=self.sender()
         if table is None:
@@ -458,6 +512,7 @@ class Viewer(QWidget):
         url=self._url_of(table.item(row,0))
         if url:
             self._open(url)
+
     def _show_link_menu(self,view,pos):
         item=view.itemAt(pos)
         url=self._url_of(item)
@@ -476,6 +531,7 @@ class Viewer(QWidget):
         elif chosen is act_copy and url:
             QApplication.clipboard().setText(url)
             self.lbl_status.setText("链接已复制：" + url)
+
     def reload(self):
         if self._loader is not None:
             self._pending_reload=True
@@ -497,6 +553,7 @@ class Viewer(QWidget):
         self._loader.done.connect(self._on_data)
         self._loader.finished.connect(self._loader_finished)
         self._loader.start()
+
     def _loader_finished(self):
         loader=self.sender()
         if self._loader is loader:
@@ -507,11 +564,13 @@ class Viewer(QWidget):
             self.reload()
         else:
             self.btn.setEnabled(True)
+
     def closeEvent(self,event):
         self._pending_reload=False
         if self._loader is not None:
             self._loader.wait()
         super().closeEvent(event)
+
     def _on_data(self,data):
         self._data=data
 
@@ -553,7 +612,7 @@ class Viewer(QWidget):
             status += " · {0} 项逾期".format(stats["overdue"])
 
         if errs:
-            status=status + " · {0} 个错误".format(len(errs))
+            status=status + f" · {len(errs)} 个错误"
         self.lbl_status.setText(status)
 
         if errs:
@@ -565,14 +624,15 @@ class Viewer(QWidget):
             self.lbl_err.hide()
             self._hide_token_guide()
 
-        self.tabs.setTabText(0,"课程（{0}）".format(len(courses)))
+        self.tabs.setTabText(0,f"课程（{len(courses)}）")
         self.tabs.setTabText(1,"作业（{0}）".format(stats["total"]))
-        self.tabs.setTabText(2,"近期（{0}）".format(self.t_upcoming.rowCount()))
+        self.tabs.setTabText(2,f"近期（{self.t_upcoming.rowCount()}）")
         self.tabs.setTabText(3,"文件（{0}）".format(mat_stats["total"]))
 
 
         if self._focus:
             self._select_assignment(self._focus)
+
     def _select_assignment(self,needle):
         want=(needle or "").strip().lower()
         if not want:
@@ -595,6 +655,7 @@ class Viewer(QWidget):
                         self.tabs.setCurrentIndex(1)
                         return True
         return False
+
     def _fill_assign_tree(self,items,courses):
         name_of=self._course_names(courses)
 
@@ -613,7 +674,7 @@ class Viewer(QWidget):
                 continue
 
 
-            title="{0}（{1}）".format(section,counts[section])
+            title=f"{section}（{counts[section]}）"
             sec_item=QTreeWidgetItem([title,"",""])
             grey="#888" if section=="无需提交" else None
             tree.addTopLevelItem(self._style_item(sec_item,grey,True,1))
@@ -621,7 +682,7 @@ class Viewer(QWidget):
             for course_code,rows in courses_list:
                 full=name_of.get(course_code,"")
                 label=course_code + "  " + full if full else course_code
-                c_item=QTreeWidgetItem(["{0}（{1}）".format(label,len(rows)),"",""])
+                c_item=QTreeWidgetItem([f"{label}（{len(rows)}）","",""])
                 c_item.setToolTip(0,full or course_code)
                 sec_item.addChild(c_item)
 
@@ -660,6 +721,7 @@ class Viewer(QWidget):
                 sec_item.child(i).setExpanded(open_it)
 
         return stats
+
     def _fill(self,table,rows,urls=None):
         table.setRowCount(0)
 
@@ -677,6 +739,7 @@ class Viewer(QWidget):
                     item.setToolTip("双击在浏览器中打开\n" + urls[r])
 
                 table.setItem(i,c,item)
+
     def _fill_material_tree(self,items,courses):
         name_of=self._course_names(courses)
 
@@ -692,7 +755,7 @@ class Viewer(QWidget):
             for path,rows in folders:
                 total=total + len(rows)
 
-            c_item=QTreeWidgetItem(["{0}（{1}）".format(label,total),"",""])
+            c_item=QTreeWidgetItem([f"{label}（{total}）","",""])
             c_item.setToolTip(0,full or code)
             tree.addTopLevelItem(self._style_item(c_item,None,True,1))
 
@@ -714,7 +777,7 @@ class Viewer(QWidget):
                     key=path[:depth]
                     if key not in nodes:
                         count=counts.get(key,0)
-                        child=QTreeWidgetItem(["{0}/  （{1}）".format(key[-1],count),"",""])
+                        child=QTreeWidgetItem([f"{key[-1]}/  （{count}）","",""])
                         child.setToolTip(0,"/".join(key))
                         self._style_item(child,"#444",False,1)
                         nodes[key[:-1]].addChild(child)
@@ -723,7 +786,7 @@ class Viewer(QWidget):
 
                 for m in rows:
                     size=m.get("size_kb")
-                    size_text="" if size is None else "{0:,.0f}".format(size)
+                    size_text="" if size is None else f"{size:,.0f}"
 
                     updated=m.get("updated","") or "—"
                     leaf=QTreeWidgetItem([m.get("name",""),updated,size_text])
@@ -739,6 +802,8 @@ class Viewer(QWidget):
                 c_item.child(i).setExpanded(True)
 
         return stats
+
+
 def run_shot(outdir,offline,focus=None):
     app=QApplication(sys.argv)
     _cjk="PingFang SC" if sys.platform=="darwin" else (
@@ -763,9 +828,9 @@ def run_shot(outdir,offline,focus=None):
         w.tabs.setCurrentIndex(i)
         app.processEvents()
         pm=w.grab()
-        path=os.path.join(outdir,"viewer_{0}_{1}.png".format(i,names[i]))
+        path=os.path.join(outdir,f"viewer_{i}_{names[i]}.png")
         pm.save(path)
-        print("  screenshot -> {0} ({1}x{2})".format(path,pm.width(),pm.height()))
+        print(f"  screenshot -> {path} ({pm.width()}x{pm.height()})")
 
     print("  status line:",w.lbl_status.text())
     if w.lbl_err.isVisible():
@@ -775,6 +840,8 @@ def run_shot(outdir,offline,focus=None):
     print("  error bar:",shown,"|",w.lbl_err.text()[:60])
     w.close()
     return 0
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--offline",action="store_true",help="start in offline mode (cache only)")

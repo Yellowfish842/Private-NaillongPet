@@ -1,25 +1,3 @@
-"""本地工具集（四个梯队）：定义 + 执行体，注册表合并进 ai_parts/tools.py。
-
-第一梯队（项目现成数据，接上就用）
-    search_materials  资料库检索（NailongPet_Materials 的 SQLite + 关键词打分）
-    get_schedule      课表查询（NailongPet_Timetable 的 Service/Board）
-第二梯队（环境感知）
-    get_current_time  当前日期时间（模型自己不知道今天是几号星期几）
-    get_weather       天气（Open-Meteo，免费无密钥）
-第三梯队（严谨与知识）
-    calculator        AST 白名单求值的精确计算器（杜绝口算错误）
-    run_python        隔离子进程执行 Python 代码（计算/日期推算/文本处理）
-    dict_lookup       英文词典（FreeDictionary API，免费）
-    wiki_summary      百科摘要（Wikipedia REST；大陆网络可能不可达，
-                      失败时自动建议模型改用 web_search）
-第四梯队（长期个性化）
-    remember / recall 长期记忆（config_dir/memory.db，SQLite kv）
-
-服务注入：app.py 启动时 set_services() 注入主界面用的同一批实例
-（同一份数据、同一套备份策略）；未注入（如 python -m nailongpet.dialogue
-独立运行）时懒加载默认实例。拿不到服务一律返回人话降级文案——
-工具永不抛异常，与 tools.py 注册表的约定一致。
-"""
 import ast
 import math
 import re
@@ -30,27 +8,22 @@ from urllib.parse import quote
 
 try:
     import requests
-except ImportError:          # 缺库时推迟到调用时报人话错误
+except ImportError:
     requests = None
 
 WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
-# ---------------------------------------------------------------------------
-# 服务注入与懒加载
-# ---------------------------------------------------------------------------
 
 _UNSET = object()
 _injected = {"materials": _UNSET, "timetable": _UNSET}
 
 
 def set_services(materials, timetable):
-    """app.py 启动时注入运行中的服务实例（可为 None 表示模块没加载）。"""
     _injected["materials"] = materials
     _injected["timetable"] = timetable
 
 
 def get_materials_service():
-    """资料库服务；拿不到返回 None（调用方给降级文案）。"""
     if _injected["materials"] is _UNSET:
         try:
             from ...NailongPet_Materials.materials.api import get_service
@@ -61,7 +34,6 @@ def get_materials_service():
 
 
 def get_timetable_service():
-    """课表服务；拿不到返回 None。"""
     if _injected["timetable"] is _UNSET:
         try:
             from ...NailongPet_Timetable.timetable.service import TimetableService
@@ -71,12 +43,7 @@ def get_timetable_service():
     return _injected["timetable"]
 
 
-# ---------------------------------------------------------------------------
-# 第一梯队：资料库检索 / 课表
-# ---------------------------------------------------------------------------
-
 def _tool_search_materials(args, config):
-    """search_materials 执行体：查用户上传的课件资料。"""
     query = str(args.get("query") or "").strip()
     if not query:
         return None
@@ -107,7 +74,6 @@ def _tool_search_materials(args, config):
 
 
 def _parse_schedule_day(raw):
-    """date 参数：today/今天 / tomorrow/明天 / 后天 / YYYY-MM-DD；无效返回 None。"""
     text = str(raw or "").strip().lower()
     if text in ("", "today", "今天"):
         return date.today()
@@ -122,7 +88,6 @@ def _parse_schedule_day(raw):
 
 
 def _schedule_line(board, session):
-    """一节课压成一行：08:00-09:40（第1-2节）课程名 @地点（教师：X）。"""
     teacher = str(session.teacher or "").strip()
     if not teacher:
         course = board.course_of(session)
@@ -139,7 +104,6 @@ def _schedule_line(board, session):
 
 
 def _week_text(board, week):
-    """周次描述：label 是日期区间时补上「第 X 周」，避免只见区间不见周数。"""
     label = str(board.week_label(week) or "").strip()
     if "第" in label and "周" in label:
         return label
@@ -190,7 +154,6 @@ def _format_schedule_week(board, week):
 
 
 def _tool_get_schedule(args, config):
-    """get_schedule 执行体：按天或按周查课表。"""
     svc = get_timetable_service()
     if svc is None:
         return "课表模块没有加载，无法查询。请告诉用户暂时查不到课表。"
@@ -215,12 +178,7 @@ def _tool_get_schedule(args, config):
         return "课表整理失败（%s）。" % e
 
 
-# ---------------------------------------------------------------------------
-# 第二梯队：时间 / 天气
-# ---------------------------------------------------------------------------
-
 def _tool_get_current_time(args, config):
-    """get_current_time 执行体：报当前日期、星期、时间。"""
     now = datetime.now()
     lines = ["现在是 %s %s %s。" % (
         now.strftime("%Y年%m月%d日"),
@@ -237,12 +195,11 @@ def _tool_get_current_time(args, config):
                 prefix, _week_text(board, week),
                 WEEKDAY_NAMES[now.isoweekday() - 1]))
     except Exception:
-        pass                       # 课表不可用不影响报时间
+        pass
     lines.append("回答「今天/明天/这几天」类问题时以此为准。")
     return "\n".join(lines)
 
 
-# WMO 天气码 → 中文（覆盖常用段）
 _WMO_CODES = {
     0: "晴", 1: "基本晴", 2: "局部多云", 3: "阴",
     45: "有雾", 48: "雾凇",
@@ -262,12 +219,10 @@ def _wmo_text(code):
         return ""
 
 
-# 风向角（气象来向，0°=北）→ 八方位中文风名
 _WIND_DIRS = ("北", "东北", "东", "东南", "南", "西南", "西", "西北")
 
 
 def _wind_text(deg, speed):
-    """风向角 + 风速 → 「北风11km/h」；数值缺失时尽量给能给的。"""
     try:
         spd = float(speed)
     except (TypeError, ValueError):
@@ -280,14 +235,6 @@ def _wind_text(deg, speed):
 
 
 def _hourly_lines(hourly, day):
-    """Open-Meteo hourly 数据 → 目标日期逐小时预报文本（每天 ≤24 行）。
-
-    查今天时从当前小时起（过去时段无意义）；查未来超预报范围返回
-    人话提示，模型据此降级。逐小时明细是「天气具体到小时」类问题
-    的直接答案来源（2026-12-07 质量升级：此前工具只回日级
-    min/max，模型拿不到分时数据，回答质量明显低于能直接抓取
-    Open-Meteo hourly 接口的 Agent）。
-    """
     times = [str(t) for t in (hourly.get("time") or [])]
     prefix = day.isoformat()
     idx = [i for i, t in enumerate(times) if t.startswith(prefix)]
@@ -338,17 +285,11 @@ def _hourly_lines(hourly, day):
 
 
 def _tool_get_weather(args, config):
-    """get_weather 执行体：Open-Meteo 地理编码 + 实况/三日概况/逐小时。
-
-    date（今天/明天/后天/YYYY-MM-DD）圈定目标日；hourly=true 时附带
-    目标日逐小时明细（温度/体感/降水概率/雨量/风向风速）。模型问
-    「明天天气具体到小时」→ date=tomorrow + hourly=true 一次拿全。
-    """
-    if requests is None:
-        return ("缺少 requests 库，天气查询不可用。可改用 web_search 搜"
-                "「%s 天气」，再不行凭已有知识回答并注明。" % name)
     location = (str(args.get("location") or "").strip()
                 or str(config.get("weather_location") or "杭州"))
+    if requests is None:
+        return ("缺少 requests 库，天气查询不可用。可改用 web_search 搜"
+                "「%s 天气」，再不行凭已有知识回答并注明。" % location)
     day = _parse_schedule_day(args.get("date"))
     if day is None:
         return ("date 参数无效：用 today/tomorrow/后天/YYYY-MM-DD，"
@@ -372,8 +313,6 @@ def _tool_get_weather(args, config):
                 "也可以用 web_search 搜索。" % location)
     spot = results[0]
     name = spot.get("name") or location
-    # 预报天数：默认 2（今天+明天）；要逐小时或查后天及更晚时拉长范围
-    # （Open-Meteo 上限 7 天，16 天档只有日级，不取）
     horizon = max(2, min(7, (day - date.today()).days + 2))
     params = {
         "latitude": spot.get("latitude"),
@@ -422,10 +361,6 @@ def _tool_get_weather(args, config):
                 % (e, name))
 
 
-# ---------------------------------------------------------------------------
-# 第三梯队：计算 / Python / 词典 / 百科
-# ---------------------------------------------------------------------------
-
 _CALC_FUNCS = {
     "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "asin": math.asin, "acos": math.acos, "atan": math.atan,
@@ -440,7 +375,6 @@ _CALC_NAMES = {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf}
 
 
 def _calc_node(node):
-    """AST 白名单求值：数字 / 四则与乘方 / 指定函数 / 常量，其余全拒。"""
     if isinstance(node, ast.Expression):
         return _calc_node(node.body)
     if isinstance(node, ast.Constant):
@@ -495,7 +429,6 @@ def _calc_node(node):
 
 
 def _tool_calculator(args, config):
-    """calculator 执行体：精确算术，模型不许心算。"""
     raw = str(args.get("expression") or "").strip()
     if not raw:
         return None
@@ -504,9 +437,6 @@ def _tool_calculator(args, config):
         value = _calc_node(ast.parse(expr, mode="eval"))
     except (ValueError, ZeroDivisionError, OverflowError, SyntaxError,
             TypeError) as e:
-        # TypeError：函数参数个数/类型不对（模型常写 sum(1,2)、pow(2) 等），
-        # 归到「无法计算」给改写提示，而不是落到调用方的通用 invalid_msg
-        # （那会误报成「缺少 expression 参数」，把模型带偏）（2026-12-03）
         return ("表达式「%s」无法计算（%s）。请用 Python 语法改写"
                 "（乘方 **、开方 sqrt()、对数 log()）后重试。" % (raw, e))
     if isinstance(value, complex):
@@ -519,14 +449,9 @@ def _tool_calculator(args, config):
     return "「%s」= %s" % (raw, value)
 
 
-_PY_TIMEOUT_S = 30          # 子进程执行上限（秒，2026-12-10 起允许联网，
-#                            给接口请求留余量）
-_PY_OUTPUT_CHARS = 3000     # 回传给模型的输出上限（字符）
+_PY_TIMEOUT_S = 30
+_PY_OUTPUT_CHARS = 3000
 
-# run_python 真实环境清单（2026-12-10）：此前工具描述只说「png 等可生成」，
-# 模型默认 matplotlib 可用，实测连续 3 轮 ModuleNotFoundError 后降级手写
-# SVG 硬算坐标，画错下标连错 4 轮。经验：harness 必须把沙箱的真实能力
-# 如实喂给模型——这里进程内探测一次已安装的关键库，拼进工具描述。
 _ENV_PROBE_SNIPPET = (
     "import importlib.util as u;"
     "print(','.join(m for m in ('matplotlib','numpy','scipy','pandas',"
@@ -537,7 +462,6 @@ _ENV_HINT_CACHE = {}
 
 
 def python_env_hint():
-    """一句话环境说明（供 run_python 工具描述）：可用库 + 硬约束。"""
     if "hint" in _ENV_HINT_CACHE:
         return _ENV_HINT_CACHE["hint"]
     libs = ""
@@ -564,16 +488,11 @@ def python_env_hint():
     return hint
 
 
-# ---------------- run_python 产物文件收集（2026-11-29） ----------------
-# 子进程 cwd 固定为专用输出目录；执行前后对目录做快照，新出现/变化的
-# 文件即「产物」，作为附件卡片展示给用户（点击用系统程序打开）。
-# 目录由桌宠自己管理：TTL 过期自动清理，重开会话卡片仍可点开。
-_RUN_FILES_CAP = 10            # 一次最多收集几个产物
-_RUN_OUTPUT_TTL_DAYS = 7       # 产物文件保留天数
+_RUN_FILES_CAP = 10
+_RUN_OUTPUT_TTL_DAYS = 7
 
 
 def run_output_dir():
-    """run_python 专用产物目录：config_dir/run_outputs（懒创建+TTL 清理）。"""
     from .. import ai_config
     d = ai_config._config_dir() / "run_outputs"
     try:
@@ -596,7 +515,6 @@ def run_output_dir():
 
 
 def _snapshot_dir(d):
-    """目录快照：name → (mtime_ns, size)；隐藏文件不算。"""
     snap = {}
     try:
         for p in d.iterdir():
@@ -612,27 +530,18 @@ def _snapshot_dir(d):
 
 
 def _diff_products(before, after):
-    """执行后新增或内容变化的文件名（按修改时间新→旧）。纯函数。
-
-    中间文件按命名约定剔除（见 is_scratch_name）：草稿数据、临时图
-    不再混进用户可见的附件（2026-12-11 用户反馈"回答里混与话题无关
-    的中间文件"）。
-    """
     names = [n for n, v in after.items()
              if before.get(n) != v and not is_scratch_name(n)]
     names.sort(key=lambda n: after[n][0], reverse=True)
     return names[:_RUN_FILES_CAP]
 
 
-# 中间文件命名约定：这类文件是代码跑出来的"半成品"（草稿数据、临时
-# 图、断点文件），不配出现在用户面前。工具描述也照此约定引导模型。
 _SCRATCH_PREFIXES = ("_", "tmp_", "temp_", "scratch_")
 _SCRATCH_EXTS = (".tmp", ".temp", ".part", ".pyc", ".swp",
                  ".crdownload", ".download")
 
 
 def is_scratch_name(name):
-    """是否中间/临时文件：_ / tmp_ / temp_ / scratch_ 前缀，或明显临时后缀。"""
     n = str(name or "")
     return n.startswith(_SCRATCH_PREFIXES) or n.lower().endswith(_SCRATCH_EXTS)
 
@@ -646,7 +555,6 @@ def _human_size(n):
 
 
 def parse_generated_files(result_text):
-    """从 run_python 结果文本解析【已生成的文件】段落里的绝对路径。"""
     paths, in_section = [], False
     for line in (result_text or "").splitlines():
         s = line.strip()
@@ -657,11 +565,10 @@ def parse_generated_files(result_text):
             continue
         if not s:
             if paths:
-                break                    # 段落结束（收集过内容后再遇空行）
+                break
             continue
         if s.startswith("- "):
             item = s[2:]
-            # 剥掉末尾「（大小）」说明（全角/半角括号都兼容）
             if item.endswith("）") and "（" in item:
                 item = item.rsplit("（", 1)[0].rstrip()
             elif item.endswith(")") and " (" in item:
@@ -674,12 +581,6 @@ def parse_generated_files(result_text):
 
 
 def _tool_run_python(args, config):
-    """run_python 执行体：隔离子进程跑代码，回传 stdout/stderr。
-
-    子进程 cwd = 专用输出目录：代码里用相对路径写文件即可（如
-    open('result.csv','w')），执行后目录里新出现/变化的文件作为
-    产物附在结果末尾，UI 渲染成可点击打开的附件卡片。
-    """
     code = str(args.get("code") or "").strip()
     if not code:
         return None
@@ -713,7 +614,6 @@ def _tool_run_python(args, config):
     if proc.returncode != 0:
         return "【代码执行出错，exit=%d】\n%s" % (proc.returncode, text)
     result = "【代码执行结果】\n%s" % text
-    # 产物收集：执行成功才认（失败时可能是半成品文件）
     products = _diff_products(before, _snapshot_dir(out_dir))
     if products:
         lines = ["", "", "【已生成的文件（已作为附件展示给用户）】"]
@@ -732,7 +632,6 @@ def _tool_run_python(args, config):
 
 
 def _tool_dict_lookup(args, config):
-    """dict_lookup 执行体：FreeDictionary API 查英文词。"""
     word = str(args.get("word") or "").strip()
     if not word:
         return None
@@ -783,7 +682,6 @@ def _tool_dict_lookup(args, config):
 
 
 def _wiki_fetch(lang, title):
-    """单语言百科摘要；拿不到返回 None（由调用方决定降级）。"""
     url = ("https://%s.wikipedia.org/api/rest_v1/page/summary/%s"
            % (lang, quote(title.strip().replace(" ", "_"))))
     try:
@@ -805,8 +703,6 @@ def _wiki_fetch(lang, title):
     shown = (data.get("titles") or {}).get("normalized") or title
     page = ((data.get("content_urls") or {}).get("desktop") or {}).get("page") or url
     text = "【百科 · %s】\n%s\n（来源：%s）" % (shown, extract, page)
-    # 配图直链（原供图优先，缩略图兜底）：提示文案与 read_webpage 共用
-    # imgfetch.embed_hint（先 fetch_image 校验再嵌入，2026-12-10 收拢重复）
     img = data.get("originalimage") or data.get("thumbnail") or {}
     img_url = str((img or {}).get("source") or "").strip()
     if img_url.startswith(("http://", "https://")):
@@ -816,7 +712,6 @@ def _wiki_fetch(lang, title):
 
 
 def _tool_wiki_summary(args, config):
-    """wiki_summary 执行体：中文优先、英文兜底，都失败建议 web_search。"""
     title = str(args.get("title") or "").strip()
     if not title:
         return None
@@ -834,12 +729,7 @@ def _tool_wiki_summary(args, config):
             "两条路都试过仍没有，才凭已有知识回答并注明。" % title)
 
 
-# ---------------------------------------------------------------------------
-# 第四梯队：长期记忆（SQLite kv）
-# ---------------------------------------------------------------------------
-
 def _memory_db_path():
-    """记忆库路径：config_dir/memory.db（和聊天配置同目录）。"""
     from .. import ai_config
     return ai_config._config_dir() / "memory.db"
 
@@ -855,7 +745,6 @@ def _memory_conn():
 
 
 def _tool_remember(args, config):
-    """remember 执行体：key=value 存进长期记忆（同 key 覆盖更新）。"""
     key = str(args.get("key") or "").strip()
     value = str(args.get("value") or "").strip()
     if not key or not value:
@@ -874,7 +763,6 @@ def _tool_remember(args, config):
 
 
 def _tool_recall(args, config):
-    """recall 执行体：按 key 精确查 → 模糊查 → 列出全部记忆。"""
     key = str(args.get("key") or "").strip()
     try:
         with closing(_memory_conn()) as conn:
@@ -908,15 +796,6 @@ def _tool_recall(args, config):
         len(rows), "\n".join("- %s = %s（%s）" % r for r in rows))
 
 
-# ---------------------------------------------------------------------------
-# 第五梯队（Agent 工作流，2026-12-10，对齐 DeepSeek Harness 的 todo_write）：
-# 多步骤任务的持久进度清单。模型整份提交，存 config_dir/todo.json；
-# ChatClient 每次组装 system prompt 时用 todo_prompt_hint 把未完成清单
-# 注入——上下文被压缩、隔几轮回来接着干都不丢进度（学 harness：计划
-# 是持久状态，不是靠模型记忆）。按会话 id 隔离，send_mixin 经
-# config["_session_id"] 传入。
-# ---------------------------------------------------------------------------
-
 TODO_STATUSES = ("pending", "doing", "done")
 _TODO_MARK = {"done": "✅", "doing": "▶", "pending": "⬜"}
 _TODO_MAX_ITEMS = 20
@@ -924,7 +803,6 @@ _TODO_MAX_SESSIONS = 10
 
 
 def _todo_store_path():
-    """任务清单存储：config_dir/todo.json（{会话id: {items, updated}}）。"""
     from .. import ai_config
     return ai_config._config_dir() / "todo.json"
 
@@ -958,7 +836,6 @@ def _todo_render(items):
 
 
 def _tool_todo_write(args, config):
-    """todo_write 执行体：整份替换本会话的任务清单并持久化。"""
     items = args.get("items")
     if not isinstance(items, list) or not items:
         return None
@@ -979,7 +856,7 @@ def _tool_todo_write(args, config):
     store = _todo_load()
     store[sid] = {"items": cleaned,
                   "updated": datetime.now().isoformat(timespec="seconds")}
-    if len(store) > _TODO_MAX_SESSIONS:      # 裁剪到最近更新的 N 个会话
+    if len(store) > _TODO_MAX_SESSIONS:
         newest = sorted(store.items(),
                         key=lambda kv: str(kv[1].get("updated") or ""),
                         reverse=True)[:_TODO_MAX_SESSIONS]
@@ -998,7 +875,6 @@ def _tool_todo_write(args, config):
 
 
 def todo_prompt_hint(config):
-    """本会话未完成的任务清单 → system prompt 注入文本；无则返回 ''。"""
     try:
         sid = str((config or {}).get("_session_id") or "")
         if not sid:
@@ -1013,11 +889,6 @@ def todo_prompt_hint(config):
     except Exception:
         return ""
 
-
-# ---------------------------------------------------------------------------
-# 注册表：name → definition/handler/timeout/status/invalid_msg
-# 合并进 ai_parts/tools.py 的 TOOLS，payload 组装与分发自动跟随。
-# ---------------------------------------------------------------------------
 
 def _local_defs():
     return {
@@ -1254,7 +1125,6 @@ def _local_defs():
                 },
             },
         },
-        # ---- 第五梯队（Agent 工作流）----
         "todo_write": {
             "type": "function",
             "function": {
@@ -1300,7 +1170,6 @@ def _local_defs():
 _DEFS = _local_defs()
 
 LOCAL_TOOLS = {
-    # ---- 第一梯队 ----
     "search_materials": {
         "definition": _DEFS["search_materials"],
         "handler": _tool_search_materials,
@@ -1317,7 +1186,6 @@ LOCAL_TOOLS = {
         "invalid_msg": "参数无效：date 用 today/tomorrow/YYYY-MM-DD，week 用整数。",
         "collect_sources": False,
     },
-    # ---- 第二梯队 ----
     "get_current_time": {
         "definition": _DEFS["get_current_time"],
         "handler": _tool_get_current_time,
@@ -1334,7 +1202,6 @@ LOCAL_TOOLS = {
         "invalid_msg": "参数无效：location 给城市名。",
         "collect_sources": False,
     },
-    # ---- 第三梯队 ----
     "calculator": {
         "definition": _DEFS["calculator"],
         "handler": _tool_calculator,
@@ -1346,11 +1213,11 @@ LOCAL_TOOLS = {
     "run_python": {
         "definition": _DEFS["run_python"],
         "handler": _tool_run_python,
-        "timeout_s": 45,    # 子进程 30s 上限 + 联网请求余量
+        "timeout_s": 45,
         "status": "正在运行 Python 代码…",
         "invalid_msg": "参数无效：run_python 需要 code 代码。",
         "collect_sources": False,
-        "collect_files": True,    # 结果里的【已生成的文件】段收进 output_files
+        "collect_files": True,
     },
     "dict_lookup": {
         "definition": _DEFS["dict_lookup"],
@@ -1368,7 +1235,6 @@ LOCAL_TOOLS = {
         "invalid_msg": "参数无效：wiki_summary 需要 title 条目名。",
         "collect_sources": False,
     },
-    # ---- 第四梯队 ----
     "remember": {
         "definition": _DEFS["remember"],
         "handler": _tool_remember,
@@ -1385,7 +1251,6 @@ LOCAL_TOOLS = {
         "invalid_msg": "参数无效。",
         "collect_sources": False,
     },
-    # ---- 第五梯队（Agent 工作流）----
     "todo_write": {
         "definition": _DEFS["todo_write"],
         "handler": _tool_todo_write,

@@ -1,11 +1,3 @@
-"""课表面板（PyQt5），由统一桌宠入口创建。
-
-面板只依赖 ``TimetableService`` 和一个可选的 ``notify`` 回调（通常是
-``pet.show_bubble``），**从不 import 桌宠**，这样它既能单独跑，也能被别的宿主塞进去。
-
-课表是**纯手动**的：没有导入、没有 AI 识别、不连 Canvas、不抓教务系统，
-所有内容都靠「＋课程 / ＋课节」和双击空白格加出来。
-"""
 from __future__ import annotations
 
 from datetime import datetime, time
@@ -41,6 +33,7 @@ from .qtcompat import (
     exec_menu,
 )
 from .service import TimetableService
+
 
 class TimetablePanel(QWidget):
     closed = Signal()
@@ -79,15 +72,11 @@ class TimetablePanel(QWidget):
         QShortcut(QKeySequence("Ctrl+T"), self, activated=self._go_today)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=lambda: self._new_session())
 
-    # ==================================================================
-    # UI
-    # ==================================================================
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 12)
         root.setSpacing(10)
 
-        # ---------- 标题 ----------
         header = QHBoxLayout()
         header.setSpacing(10)
         title = QLabel("课表")
@@ -105,7 +94,6 @@ class TimetablePanel(QWidget):
         header.addWidget(self.source_badge)
         root.addLayout(header)
 
-        # ---------- 工具栏 ----------
         toolbar = QFrame()
         toolbar.setObjectName("Toolbar")
         tools = QVBoxLayout(toolbar)
@@ -180,7 +168,6 @@ class TimetablePanel(QWidget):
         tools.addLayout(actions)
         root.addWidget(toolbar)
 
-        # ---------- 主体：左边周视图，右边信息栏 ----------
         content = QHBoxLayout()
         content.setSpacing(10)
 
@@ -197,7 +184,6 @@ class TimetablePanel(QWidget):
         self.grid_area.setWidget(self.grid)
         content.addWidget(self.grid_area, 1)
 
-        # 侧栏放进滚动区：窗口拉矮时是滚动，而不是把"编辑/删除"按钮切掉
         self.sidebar_scroll = QScrollArea()
         self.sidebar_scroll.setObjectName("SidebarArea")
         self.sidebar_scroll.setWidgetResizable(True)
@@ -208,7 +194,6 @@ class TimetablePanel(QWidget):
         content.addWidget(self.sidebar_scroll)
         root.addLayout(content, 1)
 
-        # ---------- 底栏 ----------
         footer = QHBoxLayout()
         footer.setSpacing(8)
         self.status_label = QLabel("准备就绪")
@@ -232,18 +217,17 @@ class TimetablePanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
-        # 本周概况
         card, body = self._card("本周")
         self.week_stat_label = QLabel("—")
         self.week_stat_label.setObjectName("Stat")
         self.week_stat_label.setWordWrap(True)
         self.week_range_label = QLabel("")
         self.week_range_label.setObjectName("Subtitle")
+        self.week_range_label.setWordWrap(True)
         body.addWidget(self.week_range_label)
         body.addWidget(self.week_stat_label)
         outer.addWidget(card)
 
-        # 今天
         card, body = self._card("今天")
         self.today_label = QLabel("")
         self.today_label.setObjectName("Subtitle")
@@ -257,7 +241,6 @@ class TimetablePanel(QWidget):
         body.addWidget(self.today_list)
         outer.addWidget(card)
 
-        # 下一节
         card, body = self._card("下一节课")
         self.next_name_label = QLabel("—")
         self.next_name_label.setObjectName("NextName")
@@ -272,11 +255,9 @@ class TimetablePanel(QWidget):
         body.addWidget(self.next_count_label)
         outer.addWidget(card)
 
-        # 数据源
         card, body = self._card("数据源")
         outer.addWidget(card)
 
-        # 选中的课
         card, body = self._card("选中的课")
         self.detail_label = QLabel("点一节课看详情，双击可以直接改。")
         self.detail_label.setObjectName("Detail")
@@ -316,8 +297,6 @@ class TimetablePanel(QWidget):
         return card, layout
 
     def _apply_style(self) -> None:
-        # 经典「奶龙黄」皮（2026-12-07 用户要求恢复配套黄色款；
-        # 样式表取自 fc235c5 剥离前的原版，控件 objectName 全匹配）
         self.setStyleSheet(
             """
             QWidget#TimetablePanel {
@@ -441,9 +420,6 @@ class TimetablePanel(QWidget):
         super().resizeEvent(event)
         self._apply_responsive_widths()
 
-    # ==================================================================
-    # 数据装载
-    # ==================================================================
     def _load(self, refresh: bool = True, reset_week: bool = False,
               select: int | None = None) -> None:
         if self._closing:
@@ -451,7 +427,7 @@ class TimetablePanel(QWidget):
         try:
             board = self.service.board(refresh=refresh)
         except Exception as exc:  # noqa: BLE001 - 读路径不该炸，但万一呢
-            self._set_status("读取课表失败：{0}".format(exc))
+            self._set_status(f"读取课表失败：{exc}")
             return
         self._board = board
         self._revision = self.service.revision()
@@ -469,10 +445,10 @@ class TimetablePanel(QWidget):
 
         self.grid.set_board(board, week=self._week)
         self.grid.set_show_weekend(self.weekend_check.isChecked())
-        self.week_label.setText("第 {0} 周".format(self._week))
-        range_text = "第 {0} 周 · {1}".format(self._week, board.week_label(self._week))
+        self.week_label.setText(f"第 {self._week} 周")
+        range_text = f"第 {self._week} 周 · {board.week_label(self._week)}"
         if board.term.start is None:
-            range_text += "（日期按本周推算）"
+            range_text += "\n（日期按本周推算）"
         self.week_range_label.setText(range_text)
         self.subtitle_label.setText(
             "{0} · 双击格子加课，双击色块改课".format(board.term.name or "我的课表")
@@ -481,7 +457,7 @@ class TimetablePanel(QWidget):
         self.week_combo.blockSignals(True)
         self.week_combo.clear()
         for week in range(1, total + 1):
-            self.week_combo.addItem("第 {0} 周".format(week), week)
+            self.week_combo.addItem(f"第 {week} 周", week)
         index = self.week_combo.findData(self._week)
         self.week_combo.setCurrentIndex(index if index >= 0 else 0)
         self.week_combo.blockSignals(False)
@@ -511,15 +487,14 @@ class TimetablePanel(QWidget):
             if found is None:
                 self.grid.set_selected(None)
 
-        self.count_label.setText("共 {0} 门课 / {1} 节课".format(
-            len(board.courses), len(board.sessions)))
+        self.count_label.setText(f"共 {len(board.courses)} 门课 / {len(board.sessions)} 节课")
 
     def _update_today(self) -> None:
         board = self._board
         today = datetime.now().date()
         items = board.sessions_of_day(today)
         self.today_label.setText(
-            "{0} · 第 {1} 周".format(wk.day_label(today), board.current_week(today))
+            f"{wk.day_label(today)} · 第 {board.current_week(today)} 周"
         )
         self.today_list.clear()
         if not items:
@@ -530,12 +505,12 @@ class TimetablePanel(QWidget):
         now = datetime.now().time()
         for session in items:
             start = board.period_start(session.start_period)
-            text = "{0}  {1}".format(start, board.course_name(session))
+            text = f"{start}  {board.course_name(session)}"
             row = QListWidgetItem(text)
             row.setData(Qt.UserRole, session.id)
             row.setToolTip("{0}{1}\n{2}".format(
                 session.location or "未填地点", "",
-                "{0} {1}".format(board.period_label(session), board.period_text(session))))
+                f"{board.period_label(session)} {board.period_text(session)}"))
             if parse_hhmm(board.period_end(session.end_period), time(9, 40)) < now:
                 row.setForeground(QColor("#b9ad95"))
             self.today_list.addItem(row)
@@ -551,19 +526,18 @@ class TimetablePanel(QWidget):
         session, moment = upcoming
         self.next_name_label.setText(board.course_name(session))
         room = " · " + session.location if session.location else ""
-        self.next_meta_label.setText("{0} 第 {1}-{2} 节{3}".format(
-            wk.day_label(moment.date()), session.start_period, session.end_period, room))
+        self.next_meta_label.setText(f"{wk.day_label(moment.date())} 第 {session.start_period}-{session.end_period} 节{room}")
         remaining = moment - datetime.now()
         minutes = max(0, int(remaining.total_seconds() // 60))
         if minutes >= 60:
             self.next_count_label.setText(
-                "还有 {0} 小时 {1} 分".format(minutes // 60, minutes % 60))
+                f"还有 {minutes // 60} 小时 {minutes % 60} 分")
         else:
-            self.next_count_label.setText("还有 {0} 分钟".format(minutes))
+            self.next_count_label.setText(f"还有 {minutes} 分钟")
 
     def _update_warnings(self) -> None:
         if self._warnings:
-            self.warn_btn.setText("{0} 条提示".format(len(self._warnings)))
+            self.warn_btn.setText(f"{len(self._warnings)} 条提示")
             self.warn_btn.setVisible(True)
         else:
             self.warn_btn.setText("")
@@ -577,9 +551,6 @@ class TimetablePanel(QWidget):
             "这些数据源在读取时有点问题，课表仍然可用：\n\n· " + "\n· ".join(self._warnings),
         )
 
-    # ==================================================================
-    # 周切换
-    # ==================================================================
     def set_week(self, week: int) -> None:
         total = self._board.total_weeks()
         week = max(1, min(total, int(week)))
@@ -622,12 +593,8 @@ class TimetablePanel(QWidget):
         board = self._board
         course = board.course_of(session)
         lines = [
-            "<b>{0}</b>".format(board.course_name(session)),
-            "{0} · {1} · {2}".format(
-                wk.weekday_name(session.weekday),
-                board.period_label(session),
-                board.period_text(session),
-            ),
+            f"<b>{board.course_name(session)}</b>",
+            f"{wk.weekday_name(session.weekday)} · {board.period_label(session)} · {board.period_text(session)}",
         ]
         if session.location:
             lines.append("地点：" + session.location)
@@ -640,14 +607,10 @@ class TimetablePanel(QWidget):
         if session.note:
             lines.append("备注：" + session.note)
         self.detail_label.setText("<br>".join(lines))
-        # 窗口矮的时候侧栏要滚动，选中后把详情和「编辑/删除」滚进视野。
-        # 详情文字变长会让侧栏变高，所以等布局算两轮再滚。
         QTimer.singleShot(0, self._reveal_detail)
         QTimer.singleShot(60, self._reveal_detail)
 
     def _reveal_detail(self) -> None:
-        # 「选中的课」是侧栏最后一张卡，滚到底就等于把它露出来；
-        # 侧栏本来就放得下（max == 0）时什么都不做。
         try:
             bar = self.sidebar_scroll.verticalScrollBar()
             if bar.maximum() > 0:
@@ -699,9 +662,7 @@ class TimetablePanel(QWidget):
         answer = QMessageBox.question(
             self,
             "删除课节",
-            "确定删除「{0} · {1} · {2}」吗？\n\n只删这一条课节，课程本身还在。".format(
-                board.course_name(session), wk.weekday_name(session.weekday),
-                board.period_label(session)),
+            f"确定删除「{board.course_name(session)} · {wk.weekday_name(session.weekday)} · {board.period_label(session)}」吗？\n\n只删这一条课节，课程本身还在。",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -714,9 +675,6 @@ class TimetablePanel(QWidget):
         self._bubble("课节已删除")
         self._set_status("已删除一条课节")
 
-    # ==================================================================
-    # 新增 / 编辑
-    # ==================================================================
     def _on_slot_activated(self, weekday: int, period: int) -> None:
         self._new_session(weekday=weekday, period=period)
 
@@ -808,9 +766,6 @@ class TimetablePanel(QWidget):
             data["name"] or "我的课表", data["weeks"]))
         self._bubble("学期已更新")
 
-    # ==================================================================
-    # 右键菜单
-    # ==================================================================
     def _on_grid_menu(self, session: object, global_pos: object) -> None:
         menu = QMenu(self)
         menu.setStyleSheet(self.styleSheet())
@@ -826,9 +781,6 @@ class TimetablePanel(QWidget):
         menu.addAction("刷新", lambda: self._load(refresh=True))
         exec_menu(menu, global_pos)
 
-    # ==================================================================
-    # 计时器 / 生命周期
-    # ==================================================================
     def _tick(self) -> None:
         if self._closing or not self.isVisible():
             return
@@ -854,12 +806,8 @@ class TimetablePanel(QWidget):
         super().closeEvent(event)
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
-        """同上：没有后台任务，等不到东西，直接返回。"""
         return
 
-    # ==================================================================
-    # 小工具
-    # ==================================================================
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
 

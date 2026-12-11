@@ -1,4 +1,3 @@
-"""Timetable panel lifecycle adapter for the unified desktop app."""
 from __future__ import annotations
 
 from .qtcompat import QObject, is_deleted
@@ -16,7 +15,6 @@ def _say(pet, text: str, msec: int = 3000) -> None:
 
 
 def _present(panel) -> None:
-    """把面板带到前台（含 macOS 最小化恢复；独立运行时退回三件套）。"""
     try:
         from ...windowops import present
     except Exception:
@@ -28,7 +26,6 @@ def _present(panel) -> None:
 
 
 class TimetableIntegration(QObject):
-    """Own the current timetable panel and close it during app shutdown."""
 
     def __init__(self, pet, service: TimetableService, parent=None):
         super().__init__(parent if isinstance(parent, QObject) else None)

@@ -6,17 +6,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
+
+
 class CanvasError(Exception):
     pass
+
+
 class CanvasAuthError(CanvasError):
     pass
+
+
 class CanvasForbiddenError(CanvasError):
     pass
+
+
 class CanvasHTTPError(CanvasError):
+
     def __init__(self,status,message):
         self.status=status
         self.message=message
-        CanvasError.__init__(self,"HTTP {0}: {1}".format(status,message))
+        CanvasError.__init__(self,f"HTTP {status}: {message}")
+
+
 def parse_next_link(link_header):
     if not link_header:
         return None
@@ -32,6 +43,8 @@ def parse_next_link(link_header):
         if 'rel="next"' in part:
             return url
     return None
+
+
 def resolve_token(explicit=None):
     if explicit:
         text=explicit.strip().strip("\ufeff")
@@ -53,7 +66,10 @@ def resolve_token(explicit=None):
         "  1. 在桌宠「作业/查看详情」窗口的设置里填写地址和 token\n"
         "  2. 设置环境变量 CANVAS_TOKEN\n"
         "  3. 初始化时传入：CanvasClient(base_url, token='...')")
+
+
 class CanvasClient:
+
     def __init__(self,base_url=None,token=None,
                  cache_path="canvas_cache.db",timeout=10.0):
         if not base_url:
@@ -83,6 +99,7 @@ class CanvasClient:
                 "  key TEXT PRIMARY KEY,"
                 "  body TEXT NOT NULL,"
                 "  fetched_at REAL NOT NULL)")
+
     def _cache_get(self,key):
         if not self._db:
             return None
@@ -91,6 +108,7 @@ class CanvasClient:
         if not row:
             return None
         return json.loads(row[0]),row[1]
+
     def _cache_put(self,key,body):
         if not self._db:
             return
@@ -98,6 +116,7 @@ class CanvasClient:
             "INSERT OR REPLACE INTO cache (key, body, fetched_at) VALUES (?, ?, ?)",
             (key,json.dumps(body),time.time()))
         self._db.commit()
+
     def _request(self,url):
         headers={
             "Authorization": "Bearer " + self.token,
@@ -122,7 +141,8 @@ class CanvasClient:
             message=body[:200] or str(e.reason)
             raise CanvasHTTPError(e.code,message)
         except urllib.error.URLError as e:
-            raise CanvasError("网络错误：{0}".format(e.reason))
+            raise CanvasError(f"网络错误：{e.reason}")
+
     def get(self,path,params=None,use_cache=True):
         if params is None:
             params={}
@@ -166,25 +186,33 @@ class CanvasClient:
 
         return collected,{"pages":pages,"from_cache":False,
                            "fetched_at":time.time()}
+
     def courses(self):
         return self.get("/api/v1/courses",
                         {"enrollment_state": "active","state": "available"})
+
     def assignments(self,course_id,include_submission=True):
         params={}
         if include_submission:
             params["include[]"]="submission"
-        return self.get("/api/v1/courses/{0}/assignments".format(course_id),params)
+        return self.get(f"/api/v1/courses/{course_id}/assignments",params)
+
     def planner_items(self,start_date,end_date):
         return self.get("/api/v1/planner/items",
                         {"start_date":start_date,"end_date": end_date})
+
     def files(self,course_id):
-        return self.get("/api/v1/courses/{0}/files".format(course_id))
+        return self.get(f"/api/v1/courses/{course_id}/files")
+
     def folders(self,course_id):
-        return self.get("/api/v1/courses/{0}/folders".format(course_id))
+        return self.get(f"/api/v1/courses/{course_id}/folders")
+
     def close(self):
         if self._db:
             self._db.close()
             self._db=None
+
+
 def parse_due(iso):
     if not iso:
         return None
@@ -193,6 +221,8 @@ def parse_due(iso):
         return datetime.fromisoformat(text).astimezone()
     except ValueError:
         return None
+
+
 def human_due(iso):
     dt=parse_due(iso)
     if dt is None:

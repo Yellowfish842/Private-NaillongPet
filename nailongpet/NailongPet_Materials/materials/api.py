@@ -1,12 +1,3 @@
-"""Convenience module-level API.
-
-Host code should normally create one ``MaterialsService`` and inject it into
-the panel / chat module.  These helpers exist for quick scripts and for the
-literal ``search_docs(q)`` contract:
-
-    from materials import search_docs
-    search_docs("极限")
-"""
 from __future__ import annotations
 
 import threading
@@ -27,7 +18,7 @@ def get_service(db_path: str | Path | None = None) -> MaterialsService:
     global _SERVICE, _DB_PATH
     path = Path(db_path) if db_path else default_db_path()
     with _LOCK:
-        if _SERVICE is None or _DB_PATH != path:
+        if _SERVICE is None or path != _DB_PATH:
             _SERVICE = MaterialsService(path)
             _DB_PATH = path
         return _SERVICE

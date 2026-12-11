@@ -1,13 +1,3 @@
-"""Small, explainable keyword search for Chinese and English course material.
-
-No tokenizer package and no embeddings are required:
-
-* English is split on word characters.
-* Chinese is matched with the whole run, two-character bigrams and single
-  characters (low weight, so "高数" can still find "高等数学").
-* Title / course matches weigh more than body matches.
-* Long paragraphs are split so one huge PDF page does not win by length alone.
-"""
 from __future__ import annotations
 
 import re
@@ -57,9 +47,6 @@ def parse_query(q: str) -> Query:
                 phrases.append(run[index:index + 2])
         chars.extend(run)
 
-    # Single characters are only a fallback for short queries such as "高数".
-    # Using them for a long sentence would make almost every Chinese document
-    # match because characters like "的" are everywhere.
     use_chars = len(chars) <= 3 and len(full) <= 6
     return Query(full=full, phrases=_unique(phrases), chars=_unique(chars), use_chars=use_chars)
 
@@ -84,8 +71,6 @@ def _meta_score(query: Query, title: str, course: str) -> float:
         score += 3.0 * _count(title, phrase, 2)
         score += 2.0 * _count(course, phrase, 1)
 
-    # Low-weight single characters make abbreviations such as "高数" find
-    # "高等数学" even when the two-character bigram is not present.
     if query.use_chars:
         for char in query.chars[:20]:
             if char in title:
@@ -157,11 +142,6 @@ def make_snippet(text: str, query: Query, width: int = 60) -> str:
 
 
 def score_document(query: Query, title: str, course: str, text: str) -> tuple[float, str]:
-    """Return ``(score, snippet)`` for one document.
-
-    A title/course match still returns the document even when the body has not
-    been extracted yet; that makes failed PDFs discoverable by filename.
-    """
     title_n = normalize(title)
     course_n = normalize(course)
     meta = _meta_score(query, title_n, course_n)
@@ -177,8 +157,6 @@ def score_document(query: Query, title: str, course: str, text: str) -> tuple[fl
         if body <= 0:
             continue
         length_penalty = 1.0 + max(0, len(chunk) - 300) / 1200.0
-        # Tiny preference for a content-bearing paragraph over a one-line
-        # heading, so the result snippet is useful rather than just the title.
         score = meta + body / length_penalty + min(len(chunk), 300) / 2000.0
         if score > best_score:
             best_score, best_chunk = score, chunk

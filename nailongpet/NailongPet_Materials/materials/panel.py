@@ -1,4 +1,3 @@
-"""Materials library panel used by the unified desktop app."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,13 +24,6 @@ STATUS_TEXT = {
 
 
 class AddWorker(QThread):
-    """Copy + extract + insert in a worker thread.
-
-    The contract says the main thread only reads; this is where the write
-    happens.  The worker uses the service, which opens its own SQLite
-    connection per call, so no connection is shared across threads.
-    """
-
     done = pyqtSignal(object)
     failed = pyqtSignal(str)
 
@@ -51,8 +43,6 @@ class AddWorker(QThread):
 
 
 class DeleteWorker(QThread):
-    """Delete one material off the UI thread."""
-
     done = pyqtSignal(bool)
     failed = pyqtSignal(str)
 
@@ -71,13 +61,6 @@ class DeleteWorker(QThread):
 
 
 class CourseDialog(QDialog):
-    """One dialog: choose an existing course or create a new one.
-
-    The combo contains existing courses plus two special entries:
-    ``未分类`` and ``＋ 新建类别…``.  Selecting the latter reveals the name
-    editor, so importing never needs a second dialog.
-    """
-
     NEW_COURSE = "__new_course__"
 
     def __init__(self, courses: list[str], current: str | None = None, parent=None):
@@ -172,23 +155,10 @@ class CourseDialog(QDialog):
         return str(data or "").strip()
 
     def course(self) -> str:
-        """The accepted course name; empty until the dialog is accepted."""
         return self._course
 
 
 class MaterialsPanel(QWidget):
-    """A standalone-or-embedded materials browser.
-
-    Parameters
-    ----------
-    service:
-        A ``MaterialsService`` created by the host.  Reusing one service means
-        the search cache is shared and the panel itself stays stateless.
-    notify:
-        Optional ``callable(str)``, normally ``pet.show_bubble``.  Keeping it
-        as a callback avoids importing the desktop base.
-    """
-
     closed = pyqtSignal()
 
     def __init__(self, service: MaterialsService, notify=None, parent=None):
@@ -219,9 +189,6 @@ class MaterialsPanel(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
-    # ------------------------------------------------------------------
-    # UI
-    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 10)
@@ -318,8 +285,6 @@ class MaterialsPanel(QWidget):
         root.addLayout(footer)
 
     def _apply_style(self) -> None:
-        # 经典「奶龙黄」皮（2026-12-07 用户要求恢复配套黄色款；
-        # 样式表取自 fc235c5 剥离前的原版，控件 objectName 全匹配）
         self.setStyleSheet(
             """
             QWidget#MaterialsPanel {
@@ -455,9 +420,6 @@ class MaterialsPanel(QWidget):
             """
         )
 
-    # ------------------------------------------------------------------
-    # data display
-    # ------------------------------------------------------------------
     def _current_course(self) -> str | None:
         text = self.course_combo.currentText().strip()
         return None if text in {"", "全部科目"} else text
@@ -587,9 +549,6 @@ class MaterialsPanel(QWidget):
         except Exception:  # noqa: BLE001 - a bubble must never break the panel
             pass
 
-    # ------------------------------------------------------------------
-    # actions
-    # ------------------------------------------------------------------
     def _on_course_changed(self, _index: int) -> None:
         self._refresh()
 
@@ -765,9 +724,6 @@ class MaterialsPanel(QWidget):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "打不开文件夹", str(exc))
 
-    # ------------------------------------------------------------------
-    # lifecycle
-    # ------------------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         self._last_revision = self.service.revision()
@@ -808,6 +764,5 @@ class MaterialsPanel(QWidget):
         )
 
     def wait_for_worker(self, timeout_ms: int = 5000) -> None:
-        """Give a running operation worker a chance to finish during app quit."""
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(timeout_ms)

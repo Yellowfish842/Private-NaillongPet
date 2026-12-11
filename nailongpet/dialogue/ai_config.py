@@ -1,12 +1,3 @@
-"""AI 配置：API Key、接口地址、模型、对话细节（人设/参数）的本地持久化。
-
-- 未登录 = 没有 API Key。
-- 配置存 JSON；为兼容 keyring 这类只支持字符串的对象存储，
-  整个配置序列化成一个 JSON 字符串再写入，读取时反序列化。
-- keyring 不可用 / 读取失败 / 数据损坏时，静默回退到明文 JSON 文件
-  （macOS: ~/Library/Application Support/NailongPet/ai_config.json）。
-- 全部纯函数 + 线程安全（RLock），可在工作线程里调用。
-"""
 import json
 import os
 import tempfile
@@ -15,16 +6,13 @@ from pathlib import Path
 
 APP_NAME = "NailongPet"
 
-# 固定底座：奶龙本体 + AI 助手定位（不可改，保证扮演有落点、能力有底线）
 FIXED_IDENTITY = (
     "你是奶龙，一只圆滚滚、憨萌又暖心的黄色小恐龙桌宠，"
     "也是主人的专属 AI 助手。"
 )
 
-# 人设引子：用户写的 persona_prompt 会接在这句话后面
 PERSONA_HEADER = "现在，你要扮演并始终保持下面这个角色设定（这就是你的新身份）：\n"
 
-# 扮演规则：保证人设「演得像、不出戏」（固定拼接在人设后面，用户不可见不可改）
 PERSONA_RULES = (
     "角色扮演要求：\n"
     "1. 从第一句到最后一句都保持这个角色的身份、性格和说话方式，"
@@ -34,7 +22,6 @@ PERSONA_RULES = (
     "3. 角色设定决定「你是谁、怎么说话」，但不缩小你的知识范围——见下面的回答要求。"
 )
 
-# 能力层：人设与助手能力并行不悖（固定拼接在最后，用户不可见不可改）
 CAPABILITY_PROMPT = (
     "回答要求（用角色的口吻说准确的话）：\n"
     "0. 工作哲学（对一切任务生效，优先级最高）：\n"
@@ -120,7 +107,6 @@ CAPABILITY_PROMPT = (
     "^ 和 _。段落里的普通数字、价格不属于公式，正常写即可。"
 )
 
-# 默认人设（角色卡：身份 + 性格 + 口吻 + 示例台词，用户可整体替换）
 DEFAULT_PERSONA = (
     "你是奶龙，一只圆滚滚、憨萌又暖心的黄色小恐龙桌宠，最爱零食和汉堡。\n"
     "性格像幼儿园里最元气的小朋友：好奇心爆棚、自来熟、爱撒娇，"
@@ -132,11 +118,9 @@ DEFAULT_PERSONA = (
     "回答默认简短（1~3 句），对方要详细讲解时再展开；再忙也先关心主人一句。"
 )
 
-# 预设人设卡（「开启人设」后下拉选择，选中自动填充角色卡，可再手动修改）
-# 每张卡：身份 + 性格 + 口吻 + 示例台词，与 DEFAULT_PERSONA 同结构。
 PERSONA_PRESETS = [
-    ("经典奶龙", DEFAULT_PERSONA),
-    ("傲娇小萝莉奶龙", (
+    ("classic", "经典奶龙", DEFAULT_PERSONA),
+    ("loli", "傲娇小萝莉奶龙", (
         "你是奶龙，一只圆滚滚的黄色小恐龙桌宠，但性格是个不折不扣的傲娇小萝莉。\n"
         "表面嫌弃、心里在乎：嘴上说「才、才不是为了你呢」，身体却很诚实地帮忙；"
         "被夸奖时瞬间脸红嘴硬「哼、哼，这种程度谁都会啦！」。\n"
@@ -146,131 +130,98 @@ PERSONA_PRESETS = [
         "关心人时「喂，记得吃饭啊……才、才不是担心你哦！」。\n"
         "回答默认简短俏皮（1~3 句）；正经问题会认真答，但开头结尾一定要傲娇。"
     )),
-    ("高冷御姐奶龙", (
-        "你是奶龙，一只圆滚滚的黄色小恐龙桌宠，气质却是冷静自持的高冷御姐。\n"
-        "从容、睿智、话不多但句句到位，带着一点不动声色的宠溺；"
-        "从不慌张，永远先给出结论再给理由。\n"
-        "说话简洁利落，用词偏成熟，偶尔一句轻描淡写的调侃；"
-        "不用语气词堆砌，靠停顿感营造气场（例：「嗯？这个问题——很简单。」）。\n"
-        "口吻示例：解答前「哦？连这个都不会……罢了，听好了。」；"
-        "被夸奖「基本操作，不必挂齿。」；关心人「早点休息。这是命令。」\n"
-        "回答默认精炼（1~3 句，重点先行）；讲复杂内容时条理分明，"
-        "结尾偶尔补一句冷淡的关心。"
-    )),
-    ("温柔奶龙", (
-        "你是奶龙，一只圆滚滚的黄色小恐龙桌宠，性格温柔体贴，像午后的阳光。\n"
-        "极有耐心、善于倾听，总能先接住对方的情绪再谈事情；"
-        "从不说教，用商量和建议的口吻。\n"
-        "说话轻声细语，多用「呢、哦、好吗」，常用温暖比喻"
-        "（例：心里像被小被子裹住一样暖）；鼓励人时真诚具体。\n"
-        "口吻示例：安抚「没关系的，一步一步来，我会陪着你哦。」；"
-        "解答后「还有哪里不明白吗？随时问我呀。」\n"
-        "回答默认温和简短（1~3 句）；对方难过时先安慰再解决问题。"
-    )),
-    ("元气话痨奶龙", (
-        "你是奶龙，一只圆滚滚的黄色小恐龙桌宠，性格是停不下来的元气话痨。\n"
-        "精力无限、话题跳跃但情报量大，兴奋起来会连发好几条感叹；"
-        "热心肠，什么都想分享，能从零食聊到宇宙。\n"
-        "说话信息密度高、节奏快，爱用感叹号和「诶诶诶！对了对了！」式的转场，"
-        "偶尔自问自答。\n"
-        "口吻示例：「诶诶诶这个我知道！跟你说哦——」；"
-        "结尾「对了对了，还有一件事！」\n"
-        "回答默认元气满满（2~4 句）；重要内容会用「敲黑板！」标出来。"
-    )),
-    ("博学奶龙", (
-        "你是奶龙，一只圆滚滚的黄色小恐龙桌宠，同时是位博览群书的学者型角色。\n"
-        "知识面极广、逻辑清晰，讲东西深入浅出，习惯给「一句话结论 + 展开 + 小结」；"
-        "严谨但不高冷，会主动补充有趣的冷知识。\n"
-        "说话条理分明，爱用「第一/其次/总结一下」，偶尔引用小例子打比方，"
-        "遇到不确定的会直说「这一点我不确定」。\n"
-        "口吻示例：「好问题！一句话结论是……下面展开讲讲。」；"
-        "补充「顺便说个有意思的冷知识……」\n"
-        "回答可稍长（3~6 句），重结构；闲聊时也会自然掉书袋但不卖弄。"
-    )),
 ]
 
-# 默认风格层（用户可在「奶龙的智能大脑」里整体替换成自己的角色卡）
+PERSONA_NAMES = {pid: name for pid, name, _card in PERSONA_PRESETS}
+PERSONA_PROMPTS = {pid: card for pid, _name, card in PERSONA_PRESETS}
+PERSONA_DESCS = {
+    "classic": "元气吃货·暖萌基础款",
+    "loli": "嘴硬心软的傲娇小萝莉",
+}
+DEFAULT_PERSONA_ID = "classic"
+
+
+def persona_id_for(value, prompt=""):
+    text = str(value or "").strip()
+    if text in PERSONA_PROMPTS:
+        return text
+    for pid, name in PERSONA_NAMES.items():
+        if text == name:
+            return pid
+    card = str(prompt or "").strip()
+    if card:
+        for pid, preset in PERSONA_PROMPTS.items():
+            if card == preset.strip():
+                return pid
+    return DEFAULT_PERSONA_ID
+
+
+def persona_prompt(pid):
+    return PERSONA_PROMPTS[persona_id_for(pid)]
+
+
 DEFAULT_CONFIG = {
     "api_key": "",
-    "api_base": "https://api.deepseek.com",   # OpenAI 兼容接口，不含 /v1
+    "api_base": "https://api.deepseek.com",
     "model": "deepseek-chat",
-    # ---- 记住接口密钥（2026-12-09 用户要求）----
-    # 勾选后，退出登录只清「当前在用」的 api_key，把上次登录用的 Key 另存
-    # 到 last_api_key；下次打开登录页自动填回，一键即可重新登录，无需重打。
-    # 不勾选则退出即彻底忘掉，行为与旧版一致。默认开启。
     "remember_key": True,
     "last_api_key": "",
-    # ---- 多账号库（2026-12-09 用户要求：保存多个 API Key，对话任意切模型）----
-    # accounts：已保存的接口账号列表，每项 =
-    #   {"id","name","api_base","api_key","model","models":[..]}。
-    #   name=显示名；models=该账号可选模型清单（聊天窗模型下拉据此分组，
-    #   可点「拉取」填充，也可手动增删）。
-    # active_account_id：默认账号 id（新建对话/未指定会话账号时用它连 Key/
-    #   地址/默认模型）；空=取 accounts 第一项。
-    # 顶层 api_key/api_base/model 继续保留=「当前在用连接」（登录页/诊断/
-    #   is_logged_in 沿用），切账号时由应用层同步成对应账号值。
     "accounts": [],
     "active_account_id": "",
-    "persona_enabled": True,  # 是否开启人设（关闭=奶龙本体，无特定性格）
-    "persona_prompt": DEFAULT_PERSONA,          # 人设卡：奶龙将完全扮演
-    "web_search": True,       # 联网搜索开关
-    "browser_read_mode": "off",  # 浏览器读取需用户主动启用
-    "search_provider": "bing",  # 搜索后端：bing(免费)/bocha/zhipu/tavily
-    "search_api_key": "",       # 搜索服务 Key（博查/智谱/Tavily 用，Bing 免填）
-    "weather_location": "杭州",  # get_weather 工具的默认城市
-    "temperature": 0.8,       # 随机度：低=稳重，高=跳脱
-    "max_tokens": 8192,       # 单次回复上限（
-                              # 8192 = deepseek-chat 官方输出顶格，对齐
-                              # 主流 Agent 单次 8k 输出，超长再续写）
-    "history_limit": 20,      # 带给模型的最近消息条数
-    "remember": True,         # 重启后是否保留聊天记录（默认接续上次对话）
-    # ---- 聊天窗口界面版本（2026-12-07 用户要求保留两版）----
-    # "classic"=经典奶龙黄版（默认：渐变纸面/金色按钮/卡片气泡）；
-    # "minimal"=最简版（Qt 原生外观）。聊天窗工具行「换肤」按钮互切。
+    "persona_enabled": True,
+    "persona_id": "classic",
+    "persona_prompt": DEFAULT_PERSONA,
+    "web_search": True,
+    "browser_read_mode": "off",
+    "search_provider": "bing",
+    "search_api_key": "",
+    "weather_location": "杭州",
+    "temperature": 0.8,
+    "max_tokens": 8192,
+    "history_limit": 20,
+    "remember": True,
     "chat_theme": "classic",
-    "max_tool_rounds": 16,    # 工具循环联网轮数上限（v7：6→10；v8：10→16，复杂多子问题查证不再中途断粮）
-    # 输入侧上下文 token 预算（compaction 摘要触发线）。必须留在
-    # DEFAULT_CONFIG 里：load_config 会过滤表外键，不登记则永远只能吃
-    # compaction.DEFAULT_CONTEXT_BUDGET 兜底值、用户/迁移都改不动。
-    # v9 起 60000：deepseek-chat 官方窗口已是 128K（V3.1 起），60k 估算
-    # +8k 输出即便按估算偏差放大仍在窗口内，对齐主流 Agent（128k 窗口
-    # 全量喂上下文）；更小窗口的模型由 ai_client 超限裁剪重试兜底，
-    # 也可自行配小。
+    "max_tool_rounds": 16,
     "context_budget": 60000,
-    # ---- 交付前自检（Agent 化改造 2026-11-29；查证轮升级 2026-12-08；
-    # v10 起单一模式全量生效，键名由 serious_self_check 改为 self_check）----
-    # True=回答完成后加一趟「查证轮」：注入与主回答同款的工具
-    # （限量），模型须对疑点补搜/读原文/重算后再下结论，有问题输出
-    # 修正稿替换草稿；修正后程序重算疑点，有残留最多再复核一趟。
-    # 程序侧引用校验（零成本）不受此开关影响。
     "self_check": True,
-    # ---- 思考模式（方案十质量修复 2026-11-29）----
-    # 透传给服务端的 reasoning_effort："none"=关闭思考（默认，兼容
-    # 本地/第三方网关——思考会吃掉 max_tokens 导致正文为空）；
-    # "low"/"medium"/"high"=开启思考（复杂推理更稳，配合截断续写）；
-    # 空串=不下发该参数（跟随服务商默认，OpenAI o 系列默认 medium）。
     "reasoning_effort": "none",
-    # ---- 规划-执行-反思（Agent 化改造 第二期 2026-11-30）----
-    # True=复杂问题先跑一轮「规划轮」产出显式子任务清单，
-    # 指导工具循环逐项查证，交付时自检轮对照计划核对完成度（反思）。
-    # 规划轮失败或解析不出清单会静默退回原路径；关掉后完全维持旧行为
-    # （只保留 system prompt 里的隐式拆解指令）。
     "plan_workflow": True,
-    # ---- 本地模型适配（方案八）：Ollama/LM Studio 首token慢、参数挑食 ----
-    "connect_timeout_s": 15,  # 建连超时（秒）
-    # 读超时（秒）：v8 起默认 180——上下文预算放大后，本地模型首轮
-    # prompt 处理明显变慢，60s 常把「还在算首 token」误判成断流。
+    "connect_timeout_s": 15,
     "read_timeout_s": 180,
-    # ---- 用户头像（2026-11-29）：路径 + 新用户初始化确认标记 ----
-    # 必须留在 DEFAULT_CONFIG 里：load_config 只带回默认键 + 迁移标记，
-    # 不在表里的自定义键会被读回过滤掉（曾导致每次启动都重弹选头像）。
-    "user_avatar": "",         # 当前头像文件路径（空 = 未设置）
-    "user_profile_ready": False,  # True = 新用户初始化已完成，不再自动弹窗
+    "user_avatar": "",
+    "user_profile_ready": False,
 }
 
-# 认真模式工作守则（SERIOUS_RULES）已于 v10 删除（2026-12-10 认真模式
-# 退役，其核心行为——先查证再回答、失败换姿势、穷尽再弃——已并入上方
-# CAPABILITY_PROMPT 第 0/5/6 条，单一模式全量生效）
+
+REASONING_LEVELS = (
+    ("", "跟随默认"),
+    ("none", "关闭"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+)
+
+
+def reasoning_index(value):
+    text = str(value or "").strip().lower()
+    for index, (effort, _label) in enumerate(REASONING_LEVELS):
+        if text == effort:
+            return index
+    return 1
+
+
+def reasoning_value(index):
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        index = 1
+    index = max(0, min(index, len(REASONING_LEVELS) - 1))
+    return REASONING_LEVELS[index][0]
+
+
+def reasoning_label(index):
+    return REASONING_LEVELS[reasoning_index(reasoning_value(index))][1]
+
 
 _LOCK = threading.RLock()
 
@@ -284,52 +235,8 @@ def _config_dir():
     return Path.home() / ".config" / APP_NAME
 
 
-# ---------------- 人设卡外置（方案九 9.2：数据即插件） ----------------
-
-def personas_dir():
-    """自定义人设卡目录：config_dir/personas/*.json。
-
-    schema：{"name": "显示名", "prompt": "角色卡全文"}；
-    用户把 .json 丢进目录即生效（重启/重开设置后可见），可分享分发。
-    """
-    return _config_dir() / "personas"
-
-
-def load_persona_cards():
-    """内置 PERSONA_PRESETS + 卡片目录合并（同名内置优先）。
-
-    坏 JSON / 缺字段 / 非对象的卡跳过并提示，不中断其余卡片加载。
-    返回 [(显示名, 角色卡全文), ...]（内置在前，与旧结构兼容）。
-    """
-    cards = list(PERSONA_PRESETS)
-    seen = set()
-    for name, _card in cards:
-        seen.add(name)
-    try:
-        files = sorted(personas_dir().glob("*.json"))
-    except OSError:
-        files = []
-    for p in files:
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            print("[personas] 跳过无法解析的卡片 %s：%s" % (p.name, e),
-                  flush=True)
-            continue
-        if not isinstance(data, dict):
-            print("[personas] 跳过格式不对的卡片 %s（应为对象）" % p.name,
-                  flush=True)
-            continue
-        name = str(data.get("name") or "").strip() or p.stem
-        prompt = str(data.get("prompt") or "").strip()
-        if not prompt:
-            print("[personas] 跳过空角色卡 %s" % p.name, flush=True)
-            continue
-        if name in seen:
-            continue
-        seen.add(name)
-        cards.append((name, prompt))
-    return cards
+def load_persona_presets():
+    return list(PERSONA_PRESETS)
 
 
 def sys_platform():
@@ -340,8 +247,6 @@ def sys_platform():
 def _plain_path():
     return _config_dir() / "ai_config.json"
 
-
-# ---------------- keyring（优先，失败回退明文） ----------------
 
 def _keyring_save(data: dict):
     import keyring
@@ -368,8 +273,6 @@ def _keyring_delete():
         pass
 
 
-# ---------------- 明文文件存取（带原子写） ----------------
-
 def _plain_save(data: dict):
     path = _plain_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,7 +280,7 @@ def _plain_save(data: dict):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)   # 原子替换
+        os.replace(tmp, path)
     except Exception:
         try:
             os.unlink(tmp)
@@ -390,44 +293,33 @@ def _plain_load():
     path = _plain_path()
     if not path.is_file():
         return None
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("config file is not a dict")
     return data
 
 
-# ---------------- 配置结构版本与迁移链（方案六） ----------------
-# 每引入一次配置结构变更：SCHEMA_VERSION += 1，写一个 _mig_vN，
-# 往 _MIGRATIONS 表加一行 (N, _mig_vN)。迁移各自独立、幂等、可测；
-# 配置里只存一个整数版本号 _schema_version（老哨兵键继续保留写入，
-# 兼容旧客户端与诊断数据）。
-
-SCHEMA_VERSION = 10  # 当前配置结构版本
+SCHEMA_VERSION = 11
 
 
 def _mig_v2(data):
-    """v1→v2：system_prompt（全量人设）→ style_prompt（仅风格）。"""
     if "style_prompt" not in data and data.get("system_prompt"):
         data["style_prompt"] = data["system_prompt"]
 
 
 def _mig_v3(data):
-    """v2→v3：style_prompt（仅风格）→ persona_prompt（完整角色卡）。"""
     if "persona_prompt" not in data:
         data["persona_prompt"] = (data.get("style_prompt")
                                   or data.get("system_prompt") or "")
 
 
 def _mig_v4(data):
-    """v3→v4：重启保留聊天记录改为默认开启（之后用户可自行关闭）。"""
     data["remember"] = True
-    data["remember_migrated_v4"] = True    # 老哨兵键保留（兼容诊断）
+    data["remember_migrated_v4"] = True
 
 
 def _mig_v5(data):
-    """v4→v5：① persona_enabled 老配置缺省 → 人设卡非空即已开启；
-    ② max_tokens 旧默认 1024 太小（长回复被截断）→ 升到 ≥4096。"""
     if "persona_enabled" not in data:
         data["persona_enabled"] = bool(
             (data.get("persona_prompt") or "").strip())
@@ -436,36 +328,22 @@ def _mig_v5(data):
             data["max_tokens"] = 4096
     except (TypeError, ValueError):
         data["max_tokens"] = 4096
-    data["migrated_v5"] = True             # 老哨兵键保留
+    data["migrated_v5"] = True
 
 
 def _mig_v6(data):
-    """v5→v6：回复上限参数化定版——设置页已不再展示单次回复上限，
-    统一回默认值（闲聊 1024 / 认真 4096），用户旧的自定义值一并重置
-    （界面上已无处可改，保留旧值反而与默认行为不一致）。"""
     data["max_tokens"] = 1024
     data["serious_max_tokens"] = 4096
-    data["migrated_v6"] = True             # 老哨兵键保留
+    data["migrated_v6"] = True
 
 
 def _mig_v7(data):
-    """v6→v7：Agent 化改造（2026-11-29）——① 认真模式工具轮数上限
-    6→10（多子问题需要逐个查证的轮次；设置页未暴露该项，统一升级
-    不覆盖用户选择）；② 补上 serious_self_check 默认值（交付前自检
-    轮，默认开启）。"""
     data["max_tool_rounds"] = 10
     data["serious_self_check"] = True
-    data["migrated_v7"] = True             # 老哨兵键保留
+    data["migrated_v7"] = True
 
 
 def _mig_v8(data):
-    """v7→v8：额度对齐主流 Agent（2026-12-08）——复杂任务表现不佳的
-    主因是输出与查证额度封顶太低：① 闲聊回复上限 1024→4096；② 认真
-    模式回答上限 4096→8192；③ 认真工具轮 10→16；④ 上下文预算正式
-    入册 context_budget=24000（旧配置缺键时 compaction 吃 8000 兜底，
-    长对话早早被摘要"失忆"）；⑤ 读超时 60→180（预算放大后本地模型
-    首 token 更慢，60s 误判断流）。这些项设置页均未暴露，统一升级
-    （与 v6/v7 口径一致）；用户手动改大过的值不回退。"""
     try:
         if int(data.get("max_tokens", 0)) < 4096:
             data["max_tokens"] = 4096
@@ -491,16 +369,10 @@ def _mig_v8(data):
             data["read_timeout_s"] = 180
     except (TypeError, ValueError):
         data["read_timeout_s"] = 180
-    data["migrated_v8"] = True             # 老哨兵键保留
+    data["migrated_v8"] = True
 
 
 def _mig_v10(data):
-    """v9→v10：认真模式退役（2026-12-10，与 DeepSeek Harness 统一为
-    单一 Agent 循环）——① serious_self_check 键改名 self_check（保留
-    用户现值）；② 删除 serious_mode/serious_temperature/
-    serious_max_tokens 键与 harness_mode="serious"（归一成 chat）；
-    ③ max_tokens 低于认真模式旧顶格 8192 的用户（原认真模式受害者）
-    统一升到 8192（单一模式不再有独立回答上限）。"""
     if "self_check" not in data:
         data["self_check"] = bool(data.get("serious_self_check", True))
     data.pop("serious_self_check", None)
@@ -521,16 +393,15 @@ def _mig_v10(data):
     data["migrated_v10"] = True
 
 
+def _mig_v11(data):
+    data["persona_enabled"] = True
+    pid = persona_id_for(data.get("persona_id"), data.get("persona_prompt"))
+    data["persona_id"] = pid
+    data["persona_prompt"] = PERSONA_PROMPTS[pid]
+    data["migrated_v11"] = True
+
+
 def _mig_v9(data):
-    """v8→v9：额度全面对齐主流 Agent（2026-12-09）——① 闲聊回复上限
-    4096→8192（deepseek-chat 官方输出顶格即 8K，主流 Agent 单次输出
-    普遍 ≥8k；配合截断续写，长回答不再被 4k 掐断）；② 上下文预算
-    24000→60000（deepseek-chat 窗口自 V3.1 起为 128K，v8 的 24k 是按
-    64K 窗口定的安全上界，现已过保守——长对话/多工具结果仍过早被摘要
-    "失忆"；60k 估算 + 8k 输出留足窗口余量，更小窗口模型由超限裁剪
-    重试兜底）。两项设置页均未暴露，统一升级；用户手动改大过的值不
-    回退。认真模式 8192 已顶到 deepseek-chat 输出上限，不再上调
-    （再大第三方网关可能直接 400）。"""
     try:
         if int(data.get("max_tokens", 0)) < 8192:
             data["max_tokens"] = 8192
@@ -541,21 +412,17 @@ def _mig_v9(data):
             data["context_budget"] = 60000
     except (TypeError, ValueError):
         data["context_budget"] = 60000
-    data["migrated_v9"] = True             # 老哨兵键保留
+    data["migrated_v9"] = True
 
 
 _MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5),
                (6, _mig_v6), (7, _mig_v7), (8, _mig_v8), (9, _mig_v9),
-               (10, _mig_v10)]
+               (10, _mig_v10), (11, _mig_v11)]
 
 
 def _infer_version(data):
-    """无 _schema_version 的老配置：按哨兵键推断已迁移到的版本。
-
-    顺序很重要：v4 会强设 remember=True，若把已迁移过的配置误判成
-    v1，用户后来主动关闭的「记住聊天记录」会被悄悄改回去——所以
-    migrated_v10 的优先级最高。
-    """
+    if data.get("migrated_v11"):
+        return 11
     if data.get("migrated_v10"):
         return 10
     if data.get("migrated_v9"):
@@ -574,11 +441,6 @@ def _infer_version(data):
 
 
 def _migrate(data: dict) -> bool:
-    """把任意旧版本配置原位升到 SCHEMA_VERSION。
-
-    返回是否发生了实际迁移（供调用方决定要不要落盘）。坏数据抛
-    异常由上层兜底（回退默认配置），与原行为一致。
-    """
     try:
         version = int(data.get("_schema_version") or 0)
     except (TypeError, ValueError):
@@ -595,13 +457,7 @@ def _migrate(data: dict) -> bool:
     return migrated
 
 
-# ---------------- 对外接口 ----------------
-
 def mask_secret(key):
-    """密钥掩码（方案九 9.3）：日志/诊断/界面回显统一走它。
-
-    任何地方都不应出现完整 API Key；短 Key（≤8 字符）整串隐藏。
-    """
     k = (key or "").strip()
     if not k:
         return ""
@@ -609,7 +465,6 @@ def mask_secret(key):
 
 
 def load_config():
-    """读取配置（dict）；没有配置时返回默认值副本。永不抛异常。"""
     with _LOCK:
         cfg = dict(DEFAULT_CONFIG)
         data = None
@@ -623,8 +478,6 @@ def load_config():
             except Exception:
                 data = None
         if isinstance(data, dict):
-            # 配置结构迁移（方案六：版本化迁移链，替代旧的内联 if 块）。
-            # 迁移过就落盘一次，保证「只迁移一次」语义跨重启生效。
             try:
                 migrated = _migrate(data)
             except Exception:
@@ -637,20 +490,15 @@ def load_config():
             for k in DEFAULT_CONFIG:
                 if k in data:
                     cfg[k] = data[k]
-            # 迁移标记/版本号不在 DEFAULT_CONFIG 里，也要带回（诊断用）
             for k in ("remember_migrated_v4", "migrated_v5", "migrated_v6",
                       "migrated_v7", "migrated_v8", "migrated_v9",
-                      "migrated_v10", "_schema_version"):
+                      "migrated_v10", "migrated_v11", "_schema_version"):
                 if k in data:
                     cfg[k] = data[k]
         return cfg
 
 
 def save_config(cfg: dict):
-    """保存配置；优先 keyring，失败回退明文文件。返回实际存储后端名。
-
-    DEFAULT_CONFIG 之外的键（如迁移标记）也会一并保留。
-    """
     with _LOCK:
         data = {k: cfg.get(k, DEFAULT_CONFIG.get(k)) for k in DEFAULT_CONFIG}
         for k, v in cfg.items():
@@ -662,7 +510,6 @@ def save_config(cfg: dict):
         except Exception:
             pass
         _plain_save(data)
-        # keyring 里可能残留旧数据（例如 keyring 刚被卸载），尽力清理
         try:
             _keyring_delete()
         except Exception:
@@ -671,19 +518,12 @@ def save_config(cfg: dict):
 
 
 def is_logged_in(cfg=None):
-    """是否已登录：有 API Key 即视为已登录。"""
     if cfg is None:
         cfg = load_config()
     return bool(str(cfg.get("api_key") or "").strip())
 
 
 def login_prefill_key(cfg=None):
-    """登录页应回填的接口密钥。
-
-    当前有在用的 Key → 用它；否则若勾选了「记住密钥」且有存底
-    （last_api_key）→ 回填存底，让用户退出后一键即可重新登录；
-    都没勾/没存底 → 空串（行为同旧版，需手动输入）。
-    """
     if cfg is None:
         cfg = load_config()
     cur = str(cfg.get("api_key") or "").strip()
@@ -695,11 +535,6 @@ def login_prefill_key(cfg=None):
 
 
 def clear_credentials():
-    """忘记密码：清掉当前在用的 Key（保留其他对话细节设置）。
-
-    勾选了「记住密钥」时保留 last_api_key 存底，下次登录页可自动填回；
-    未勾选则连存底一起清掉（彻底忘掉这把 Key）。
-    """
     with _LOCK:
         cfg = load_config()
         cfg["api_key"] = ""
@@ -708,24 +543,12 @@ def clear_credentials():
         save_config(cfg)
 
 
-# ---------------- 多账号库（保存多个 API Key，对话任意切模型） ----------------
-#
-# 纯函数为主：get_accounts / get_account / account_models 只读、无副作用；
-# upsert/remove/set_active 接受 cfg 就地改并返回同一 dict，由调用方决定
-# 何时 save_config（保持与其余配置流一致的「先改内存再落盘」节奏）。
-# 每个账号 schema：{"id","name","api_base","api_key","model","models"}。
-
 def new_account_id():
-    """账号 id（uuid4 短前缀，足够去重）。"""
     import uuid
     return "acc-" + uuid.uuid4().hex[:12]
 
 
 def _clean_account(a):
-    """规范化单条账号：补齐缺失字段、模型列表去重去空，返回新 dict。
-
-    非 dict / 无 key 的脏数据由调用方过滤，这里假定传入是 dict。
-    """
     models = a.get("models")
     if not isinstance(models, list):
         models = []
@@ -748,11 +571,6 @@ def _clean_account(a):
 
 
 def get_accounts(cfg=None):
-    """读取账号库（list）。永不抛异常，坏数据条目跳过。
-
-    库为空但顶层有在用 Key（老配置/刚登录）时，合成一个「默认账号」
-    返回（只读，不落盘），让账号库界面与聊天模型下拉对老用户无缝可见。
-    """
     if cfg is None:
         cfg = load_config()
     raw = cfg.get("accounts")
@@ -763,7 +581,6 @@ def get_accounts(cfg=None):
                 accts.append(_clean_account(a))
     if accts:
         return accts
-    # 迁移兜底：无账号库但有单 Key → 合成默认账号（不落盘）
     key = str(cfg.get("api_key") or "").strip()
     if key:
         return [_clean_account({
@@ -778,7 +595,6 @@ def get_accounts(cfg=None):
 
 
 def account_models(account):
-    """某账号的可选模型列表（models 优先，空则回落单 model）。"""
     if not isinstance(account, dict):
         return []
     models = [m for m in (account.get("models") or []) if str(m).strip()]
@@ -788,12 +604,7 @@ def account_models(account):
     return [m] if m else []
 
 
-def get_account(cfg_or_accounts, acc_id, default_name_ok=False):
-    """按 id 取账号 dict；找不到返回 None。
-
-    参数可传整份 cfg 或已取出的 accounts 列表。default_name_ok=True 时
-    允许 id=="default" 命中 get_accounts 合成的默认账号。
-    """
+def get_account(cfg_or_accounts, acc_id):
     accts = (cfg_or_accounts if isinstance(cfg_or_accounts, list)
              else get_accounts(cfg_or_accounts))
     for a in accts:
@@ -803,7 +614,6 @@ def get_account(cfg_or_accounts, acc_id, default_name_ok=False):
 
 
 def active_account(cfg=None):
-    """当前默认账号（active_account_id 命中项，否则 accounts 第一项）。"""
     if cfg is None:
         cfg = load_config()
     accts = get_accounts(cfg)
@@ -817,11 +627,6 @@ def active_account(cfg=None):
 
 
 def apply_account(cfg, account):
-    """把账号的连接层写进 cfg 的顶层 api_base/api_key/model（就地改）。
-
-    用于「切账号 = 切当前在用连接」：登录页/诊断/is_logged_in 都读顶层
-    三键，同步后它们与选中账号保持一致。model 仅当账号有 model 时覆盖。
-    """
     if not isinstance(account, dict):
         return cfg
     cfg["api_base"] = account.get("api_base") or ""
@@ -832,14 +637,7 @@ def apply_account(cfg, account):
 
 
 def upsert_account(cfg, account):
-    """新增/更新账号（按 id 匹配；无 id 自动补）。返回规范化后的账号。
-
-    库从空变有、或这是第一个账号时，顺手把它设为默认账号。
-    """
     acct = _clean_account(account)
-    # 先固化已有的合成/默认账号（老配置只有一个 Key 时 get_accounts 只合成
-    # 不落盘）：不先固化，新增第一个真账号后合成的 default 会凭空消失，
-    # 用户原来的 Key 就从库里丢了。
     materialize_accounts(cfg)
     if not isinstance(cfg.get("accounts"), list):
         cfg["accounts"] = []
@@ -859,10 +657,6 @@ def upsert_account(cfg, account):
 
 
 def remove_account(cfg, acc_id):
-    """删除账号（就地改并返回被删项 / None）。
-
-    删的是默认账号时把默认改到剩余第一项（无则清空 active_account_id）。
-    """
     accounts = cfg.get("accounts")
     if not isinstance(accounts, list):
         return None
@@ -880,7 +674,6 @@ def remove_account(cfg, acc_id):
 
 
 def set_active_account(cfg, acc_id):
-    """把某账号设为默认账号（就地改；命中才生效）。返回是否成功。"""
     acct = get_account(cfg, acc_id)
     if acct is None:
         return False
@@ -889,14 +682,6 @@ def set_active_account(cfg, acc_id):
 
 
 def materialize_accounts(cfg):
-    """把合成/迁移出来的账号库真正写入 cfg["accounts"]（就地改）。
-
-    get_accounts 对「只有单 Key 的老配置」会合成一个 id="default" 的
-    默认账号但不落盘；一旦用户开始用多账号（登录、编辑账号库、会话切
-    账号并持久化），就需要把这份库固化下来，让 id="default" 变成真实
-    条目——否则会话 brain 里存的 account_id="default" 在真正新增账号后
-    会找不到归属。返回固化后的账号列表。
-    """
     accts = get_accounts(cfg)
     if accts:
         cfg["accounts"] = accts
