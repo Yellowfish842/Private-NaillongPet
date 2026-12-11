@@ -15,7 +15,6 @@ __all__ = [
     "clear", "get_logger",
 ]
 
-_ROOT = Path(__file__).resolve().parent.parent
 _LOGGER_NAME = "nailongpet"
 _STDERR_LOGGER_NAME = "nailongpet.stderr"
 
@@ -34,7 +33,8 @@ def log_dir() -> Path:
     override = os.environ.get("NAILONGPET_LOG_DIR", "").strip()
     if override:
         return Path(override).expanduser()
-    return _ROOT / "logs"
+    from . import appdirs
+    return appdirs.app_dir() / "logs"
 
 
 def log_path() -> Path:

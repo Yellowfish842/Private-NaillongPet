@@ -7,6 +7,10 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
+# 缓存默认落 ~/.nailongpet/，不落 cwd：调用方传 None 表示显式关闭缓存
+# （canvas/viewer.py 的连接测试就这样用）。
+_DEFAULT_CACHE = object()
+
 
 class CanvasError(Exception):
     pass
@@ -71,7 +75,7 @@ def resolve_token(explicit=None):
 class CanvasClient:
 
     def __init__(self,base_url=None,token=None,
-                 cache_path="canvas_cache.db",timeout=10.0):
+                 cache_path=_DEFAULT_CACHE,timeout=10.0):
         if not base_url:
             base_url=os.environ.get("CANVAS_BASE_URL","").strip()
         if not base_url:
@@ -92,6 +96,9 @@ class CanvasClient:
         self.offline=False
         self._db=None
 
+        if cache_path is _DEFAULT_CACHE:
+            from .. import appdirs
+            cache_path = str(appdirs.app_path("canvas_cache.db"))
         if cache_path:
             self._db=sqlite3.connect(cache_path)
             self._db.execute(

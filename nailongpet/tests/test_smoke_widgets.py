@@ -98,7 +98,7 @@ def test_timetable_panel_builds():
 
 
 def test_chat_shell_builds():
-    """对话主窗口 + 两个设置对话框：原先只有 tools/ui_check.py 这个手工入口会构造。"""
+    """对话主窗口 + 两个设置对话框：原先只有手工入口会构造，没有回归保护。"""
     from nailongpet.dialogue.chat_window import ChatWindow
     from nailongpet.dialogue.login_dialog import BrainDialog
     from nailongpet.dialogue.settings_dialog import SettingsDialog

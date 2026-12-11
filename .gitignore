@@ -6,19 +6,9 @@ __pycache__/
 .venv/
 .previews/
 
-# ---- 运行产物（随时可重建，不进版本库）----
-canvas_cache.db
-*.log
-/logs/
+# ---- 用户数据（本地生成，删了是真丢，不进版本库）----
 /nailongpet/NailongPet_Materials/data/
 /nailongpet/NailongPet_Timetable/data/
-
-# ---- 桌宠首次运行自动生成的本地配置 ----
-/pet_config.json
-/nailongpet/pet_config.json
-
-# ---- 根目录的精灵图素材，体积大，按需放 ----
-/assets/
 
 # ---- 编辑器与系统垃圾 ----
 .idea/
