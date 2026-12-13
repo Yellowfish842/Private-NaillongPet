@@ -106,6 +106,7 @@ class _SessionItem(QWidget):
 
     def _restore_delete_button(self):
         self._btn_delete.setText("删除")
+        self._btn_delete.setStyleSheet("")
 
     def enterEvent(self, event):
         self._set_hover(True)
@@ -135,6 +136,10 @@ class _SessionItem(QWidget):
             self._delete_armed = True
             self._btn_delete.setText("确认?")
             self._btn_delete.setFixedWidth(38)
+            self._btn_delete.setStyleSheet(
+                "QToolButton{color:#a2402c; font-size:11px;"
+                "background:#f6e2dc; border:1px solid #e0b9ae;"
+                "border-radius:6px; padding:0 2px;}")
             QTimer.singleShot(3000, self._reset_delete_arm)
             return
         self._delete_armed = False

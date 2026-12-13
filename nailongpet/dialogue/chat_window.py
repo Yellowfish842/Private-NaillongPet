@@ -1,13 +1,15 @@
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QTextCharFormat
+from PyQt5.QtCore import Qt, QTimer, QSize, pyqtSignal
+from PyQt5.QtGui import QBrush, QColor, QPalette, QTextCharFormat
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit,
     QSizePolicy, QApplication, QSlider,
 )
 
-from ..colors import MUTED
+from ..colors import HINT, MUTED, PALETTE
 from . import ai_config
+from . import icons as _icons
 from .sessions_panel import SessionsSidebar
+from .ui_kit import TitleBar, apply_chat_style
 
 from .chat_parts.window_mixin import WindowChromeMixin
 from .chat_parts.attachments_mixin import AttachmentsMixin
@@ -17,48 +19,20 @@ from .chat_parts.brain_mixin import BrainSettingsMixin
 from .chat_parts.sessions_mixin import SessionsMixin
 from .chat_parts.autotitle_mixin import AutoTitleMixin
 
-CHAT_QSS = """
-QWidget#chatSurface { background:#f6f1e7; color:#2c2924; }
-QWidget#chatSurface QLabel { color:#2c2924; background:transparent; }
-QWidget#chatSurface QStackedWidget {
-    background:#eee7d9; border-right:1px solid #ded4c2;
+# 奶龙黄版式常量：对话 UI 只有这一套主题（简约版已删除）。
+_UI = {
+    "body_margins": (14, 6, 14, 4),
+    "body_spacing": 8,
+    "attach_size": (48, 48),
+    "input_height": 48,
+    "send_size": (72, 48),
+    "tools_spacing": 6,
+    "window": (1280, 820),
+    "ratio": (0.90, 0.92),
+    "placeholder": (
+        "跟奶龙说点什么…（Enter 发送，Shift+Enter 换行；"
+        "拖入的文件会以胶囊嵌在这里）"),
 }
-QWidget#chatSurface QTextBrowser, QWidget#chatSurface QListWidget {
-    background:#fffdf9; color:#2c2924; border:1px solid #ddd3c2;
-    border-radius:8px; padding:10px;
-}
-QWidget#chatSurface QTextEdit, QWidget#chatSurface QLineEdit,
-QWidget#chatSurface QComboBox, QWidget#chatSurface QSpinBox {
-    background:#fffdf9; color:#2c2924; border:1px solid #d8cdbb;
-    border-radius:7px; padding:5px 8px;
-    selection-background-color:#e8cf8f; selection-color:#2c2924;
-}
-QWidget#chatSurface QTextBrowser { border:none; }
-QWidget#chatComposer {
-    background:#fffdf9; border:1px solid #d8cdbb; border-radius:10px;
-}
-QWidget#chatComposer QTextEdit { border:none; background:transparent; }
-QWidget#chatSurface QPushButton, QWidget#chatSurface QToolButton {
-    background:#fffaf0; color:#3d3528; border:1px solid #d6c5a4;
-    border-radius:7px; padding:5px 10px;
-}
-QWidget#chatSurface QPushButton:hover, QWidget#chatSurface QToolButton:hover {
-    background:#f2e3c3;
-}
-QWidget#chatSurface QPushButton:pressed, QWidget#chatSurface QToolButton:pressed {
-    background:#e7d1a2;
-}
-QWidget#chatSurface QSlider::groove:horizontal {
-    height:4px; background:#ddd3c2; border-radius:2px;
-}
-QWidget#chatSurface QSlider::sub-page:horizontal {
-    background:#d7ac43; border-radius:2px;
-}
-QWidget#chatSurface QSlider::handle:horizontal {
-    width:14px; margin:-5px 0; border-radius:7px;
-    background:#fffaf0; border:1px solid #b99845;
-}
-"""
 
 
 class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
@@ -70,6 +44,7 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         super().__init__(parent)
         self._cfg = ai_config.load_config()
         self.setWindowTitle("和奶龙聊天")
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.setMinimumSize(720, 560)
         self._apply_initial_geometry()
         self.setAcceptDrops(True)
@@ -127,14 +102,36 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._fmt_muted = QTextCharFormat()
         self._fmt_muted.setForeground(QBrush(QColor(MUTED)))
 
-        shell = QVBoxLayout(self)
-        shell.setContentsMargins(0, 0, 0, 0)
-        self._surface = QWidget()
-        self._surface.setObjectName("chatSurface")
-        self._surface.setStyleSheet(CHAT_QSS)
-        shell.addWidget(self._surface)
-
-        outer = QHBoxLayout(self._surface)
+        win_lay = QVBoxLayout(self)
+        win_lay.setContentsMargins(0, 0, 0, 0)
+        win_lay.setSpacing(0)
+        bar = TitleBar("和奶龙聊天")
+        tag = QLabel("AI 对话")
+        tag.setStyleSheet(
+            ("QLabel{color:%s; background:#fdf1e2;"
+             "border:1px solid #f3d9b6; border-radius:8px;"
+             "font-size:10px; font-weight:600; padding:1px 8px;}")
+            % PALETTE["accent"])
+        tag.setToolTip("奶龙 AI 对话 · 奶黄新装")
+        bar.layout().insertWidget(2, tag)
+        self._btn_close = QPushButton("✕")
+        self._btn_close.setProperty("role", "ghost")
+        self._btn_close.setFixedSize(30, 30)
+        self._btn_close.setCursor(Qt.PointingHandCursor)
+        self._btn_close.setToolTip("关闭对话窗口")
+        self._btn_close.setStyleSheet(
+            "QPushButton{border:1px solid #e8d7b5;background:#fff8e8;"
+            "color:#6b5426;font-size:16px;font-weight:600;"
+            "border-radius:8px;padding:0;}"
+            "QPushButton:hover{background:%s;border-color:#e0c276;}"
+            % PALETTE["gold_fill"])
+        self._btn_close.clicked.connect(self.close)
+        bar.add_button(self._btn_close)
+        win_lay.addWidget(bar)
+        self._title_bar = bar
+        mid = QWidget()
+        outer = QHBoxLayout(mid)
+        win_lay.addWidget(mid, 1)
         outer.setContentsMargins(2, 2, 2, 10)
         outer.setSpacing(0)
         self._sidebar = SessionsSidebar(None, self)
@@ -149,8 +146,8 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
 
         body = QWidget()
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(12, 10, 12, 8)
-        body_lay.setSpacing(8)
+        body_lay.setContentsMargins(*_UI["body_margins"])
+        body_lay.setSpacing(_UI["body_spacing"])
         root.addWidget(body, 1)
 
         self._history_view_messages = []
@@ -158,38 +155,48 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         self._build_view()
 
         input_card = QWidget()
-        input_card.setObjectName("chatComposer")
+        input_card.setObjectName("inputCard")
         input_row = QHBoxLayout(input_card)
         input_row.setContentsMargins(8, 8, 8, 8)
         input_row.setSpacing(8)
-        self._btn_image = QPushButton("附件")
+        self._btn_image = QPushButton()
+        self._btn_image.setIcon(_icons.icon("plus", PALETTE["icon"], 18))
+        self._btn_image.setIconSize(QSize(18, 18))
+        self._btn_image.setCursor(Qt.PointingHandCursor)
+        self._btn_image.setFixedSize(*_UI["attach_size"])
+        self._btn_image.setProperty("role", "soft")
         self._btn_image.setToolTip("添加图片或文件（也可直接拖进窗口，"
                                    "会以胶囊嵌入文本）")
         self._btn_image.clicked.connect(self._pick_files)
         input_row.addWidget(self._btn_image)
         self._input = QTextEdit()
         self._input.setAcceptRichText(False)
-        self._input.setPlaceholderText(self._input_placeholder())
-        self._input.setFixedHeight(68)
+        self._input.setPlaceholderText(_UI["placeholder"])
+        self._input.setFixedHeight(_UI["input_height"])
         self._input.setAcceptDrops(False)
         self._input.viewport().setAcceptDrops(False)
         self._input.installEventFilter(self)
         self._input.textChanged.connect(self._sync_chips_with_document)
         input_row.addWidget(self._input, 1)
         self._btn_send = QPushButton("发送")
-        self._btn_send.setMinimumWidth(72)
+        self._btn_send.setFixedSize(*_UI["send_size"])
         self._btn_send.setToolTip("发送消息；生成中点它可停止回复")
         self._btn_send.clicked.connect(self.send)
         input_row.addWidget(self._btn_send)
         body_lay.addWidget(input_card)
 
         tools = QHBoxLayout()
-        tools.setSpacing(10)
+        tools.setSpacing(_UI["tools_spacing"])
         self._btn_brain = QPushButton("大脑设置")
+        self._btn_brain.setProperty("role", "ghost")
+        self._btn_brain.setIcon(_icons.icon("gear", PALETTE["icon"], 15))
+        self._btn_brain.setIconSize(QSize(15, 15))
+        self._btn_brain.setFixedHeight(28)
         self._btn_brain.setToolTip("调整这个奶龙的智能大脑：人设、随机度…")
         self._btn_brain.clicked.connect(self.open_brain)
         tools.addWidget(self._btn_brain)
         self._cmb_model_switcher = self._build_model_switcher()
+        self._cmb_model_switcher.setFixedHeight(28)
         tools.addWidget(self._cmb_model_switcher)
         self._lbl_reason_quick = QLabel("思考")
         self._lbl_reason_quick.setToolTip("当前对话的思考强度")
@@ -206,34 +213,43 @@ class ChatWindow(WindowChromeMixin, AttachmentsMixin, SendStreamMixin,
         tools.addWidget(self._lbl_reason_quick_val)
         tools.addStretch(1)
         self._lbl_status = QLabel("")
+        self._lbl_status.setProperty("role", "hint")
         self._lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         tools.addWidget(self._lbl_status)
         self._lbl_tokens = QLabel("")
+        self._lbl_tokens.setProperty("role", "hint")
         self._lbl_tokens.setToolTip("本会话所有回复累计消耗的令牌数")
         tools.addWidget(self._lbl_tokens)
         body_lay.addLayout(tools)
 
         self._session_init()
+        self._apply_chat_theme()
+
+    def _apply_chat_theme(self):
+        apply_chat_style(self)
+        self.ensurePolished()
+        self._fmt_muted.setForeground(QBrush(QColor(MUTED)))
+        if self._view_is_built():
+            try:
+                self._render_history()
+            except Exception:
+                pass
+        if getattr(self, "_input", None) is not None:
+            self._input.setPlaceholderText(_UI["placeholder"])
+            pal = self._input.palette()
+            pal.setColor(QPalette.PlaceholderText, QColor(HINT))
+            self._input.setPalette(pal)
 
     def _apply_initial_geometry(self):
         screen = QApplication.primaryScreen()
         if screen is None:
-            self.resize(1100, 780)
+            self.resize(*_UI["window"])
             return
         area = screen.availableGeometry()
-        width = min(1080, max(520, int(area.width() * 0.84)))
-        height = min(760, max(560, int(area.height() * 0.88)))
+        target_w, target_h = _UI["window"]
+        ratio_w, ratio_h = _UI["ratio"]
+        width = min(target_w, max(520, int(area.width() * ratio_w)))
+        height = min(target_h, max(560, int(area.height() * ratio_h)))
         width = min(width, max(self.minimumWidth(), area.width() - 48))
         height = min(height, max(self.minimumHeight(), area.height() - 72))
         self.resize(width, height)
-
-    def _input_placeholder(self):
-        if self.width() < 620:
-            return "输入消息… 回车发送，Shift+回车换行"
-        return "跟奶龙说点什么…（回车发送，Shift+回车换行；文件可直接拖进窗口）"
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if getattr(self, "_input", None) is not None:
-            self._input.setPlaceholderText(self._input_placeholder())
-

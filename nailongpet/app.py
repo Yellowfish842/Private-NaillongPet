@@ -139,6 +139,9 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     app.setApplicationName("NailongPet")
     app.setQuitOnLastWindowClosed(True)
+    from PyQt5.QtWidgets import QStyleFactory
+    from .dialogue.ui_kit import NailongTooltipStyle
+    app.setStyle(NailongTooltipStyle(QStyleFactory.create("Fusion")))
     try:
         from .dialogue.capslock_fallback import install_fallback
         install_fallback(app)

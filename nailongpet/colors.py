@@ -1,12 +1,23 @@
-"""聊天窗口和头像绘制共用的配色。"""
+"""全项目唯一的暖色色表。
+
+UI 皮肤、面板 QSS、气泡 HTML 都从这里取色；不要在别的文件里重抄十六进制。
+奶龙对话 UI 只有「奶龙黄」一套主题（简约版已删除），这里的颜色就是它。
+"""
 from __future__ import annotations
 
 PALETTE = {
+    "paper": "#fffef8",
+    "paper2": "#fff3cf",
+    "border": "#e8c96a",
     "ink": "#4a3b22",
     "title": "#8a5a12",
     "hint": "#b08d4f",
     "gold": "#f7c948",
+    "gold_hi": "#ffe08a",
+    "gold_deep": "#e0b53f",
+    "gold_fill": "#ffe9a8",
     "icon": "#c8860d",
+    "card": "#ffffff",
     "accent": "#e8862e",
     "link": "#a16207",
     "chip_bg": "#fdf6e3",
@@ -16,12 +27,22 @@ PALETTE = {
     "bubble_me_edge": "#f2d78f",
     "bubble_err_bg": "#fdecec",
     "soft_bg": "#fff7e0",
-    "muted": "#8a97b0",
+    "muted": "#a8946a",
 }
 
 # 常用别名：老代码按名字取色时用这些，值仍以 PALETTE 为准。
 TITLE = PALETTE["title"]
+HINT = PALETTE["hint"]
+GOLD = PALETTE["gold"]
+ACCENT = PALETTE["accent"]
 LINK = PALETTE["link"]
-WHITE = "#ffffff"
+WHITE = PALETTE["card"]
+CHIP_LINK = PALETTE["title"]
+CHIP_BG = PALETTE["chip_bg"]
+BUBBLE_AI_BG = PALETTE["bubble_ai_bg"]
 BUBBLE_AI_EDGE = PALETTE["bubble_ai_edge"]
+BUBBLE_ME_BG = PALETTE["bubble_me_bg"]
+BUBBLE_ME_EDGE = PALETTE["bubble_me_edge"]
+BUBBLE_ERR_BG = PALETTE["bubble_err_bg"]
+SOFT_BG = PALETTE["soft_bg"]
 MUTED = PALETTE["muted"]
