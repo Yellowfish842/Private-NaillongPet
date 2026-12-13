@@ -11,12 +11,13 @@ from .login_parts.accounts_flow_mixin import AccountsFlowMixin
 
 class SettingsDialog(AccountsFlowMixin, QDialog):
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, first_run=False):
         super().__init__(parent)
         self.setWindowTitle("设置 · API 接入")
         self.setModal(False)
         self.setMinimumWidth(520)
         self.config_changed = False
+        self._first_run = bool(first_run)
 
         self._cfg = ai_config.load_config()
 
