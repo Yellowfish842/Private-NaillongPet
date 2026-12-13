@@ -340,6 +340,12 @@ class PetWindow(QWidget):
             return
         chat = self._ensure_chat()
         chat.refresh_config()
+        # 全局人设换了就立刻换桌宠形象（apply_persona 对人设未变会自行跳过）
+        cfg = ai_config.load_config()
+        self.apply_persona(
+            ai_config.persona_id_for(cfg.get("persona_id"),
+                                     cfg.get("persona_prompt")),
+            announce=True)
         if ai_config.is_logged_in():
             chat.show_chat()
 
