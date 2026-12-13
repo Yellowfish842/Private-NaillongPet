@@ -7,6 +7,8 @@
 配置 `~/.nailongpet/config.json` 已经按这个目录走了（canvas/token_store.py），
 这里把日志、缓存、资料库收进同一个目录，避免两套约定。
 """
+from __future__ import annotations
+
 import os
 import shutil
 from pathlib import Path
