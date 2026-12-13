@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .db import init_db, open_db, revision
-from ...dialogue.file_extract import extract_full_text
+from .extract import extract_text, kind_for_suffix
 from .search import parse_query, score_document
 
 _log = logging.getLogger(__name__)
@@ -75,12 +75,7 @@ class MaterialsService:
         course = (course or "未分类").strip() or "未分类"
         material_id = self._material_id(str(source.resolve()))
         suffix = source.suffix.lower()
-        if suffix == ".pdf":
-            kind = "pdf"
-        elif suffix in {".ppt", ".pptx"}:
-            kind = "slides"
-        else:
-            kind = "note"
+        kind = kind_for_suffix(suffix)
 
         dest_dir = self.materials_dir / _safe_course(course)
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -88,7 +83,7 @@ class MaterialsService:
         if source.resolve() != dest.resolve():
             shutil.copy2(source, dest)
 
-        text, error = extract_full_text(dest)
+        text, error = extract_text(dest)
         text_path = self.text_dir / f"{material_id}.txt"
         error_path = self.text_dir / f"{material_id}.error"
         if text:

@@ -137,7 +137,8 @@ def _new_session_dict(messages=None, title="", brain=None):
     import time
     import uuid
     now = time.time()
-    base_brain = {"persona_id": ai_config.DEFAULT_PERSONA_ID,
+    base_brain = {"persona_enabled": True,
+                  "persona_id": ai_config.DEFAULT_PERSONA_ID,
                   "persona_prompt": ai_config.DEFAULT_PERSONA,
                   "reasoning_effort": ai_config.load_config().get(
                       "reasoning_effort", "none")}

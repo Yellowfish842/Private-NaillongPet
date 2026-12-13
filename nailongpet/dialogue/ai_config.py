@@ -1,6 +1,5 @@
 import json
 import os
-import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -165,8 +164,11 @@ DEFAULT_CONFIG = {
     "api_key": "",
     "api_base": "https://api.deepseek.com",
     "model": "deepseek-chat",
+    "remember_key": True,
+    "last_api_key": "",
     "accounts": [],
     "active_account_id": "",
+    "persona_enabled": True,
     "persona_id": "classic",
     "persona_prompt": DEFAULT_PERSONA,
     "web_search": True,
@@ -178,9 +180,12 @@ DEFAULT_CONFIG = {
     "max_tokens": 8192,
     "history_limit": 20,
     "remember": True,
+    "chat_theme": "classic",
     "max_tool_rounds": 16,
     "context_budget": 60000,
+    "self_check": True,
     "reasoning_effort": "none",
+    "plan_workflow": True,
     "connect_timeout_s": 15,
     "read_timeout_s": 180,
     "user_avatar": "",
@@ -225,9 +230,19 @@ def _config_dir():
     if os.name == "nt":
         base = os.environ.get("APPDATA") or str(Path.home())
         return Path(base) / APP_NAME
-    if sys.platform == "darwin":
+    if sys_platform() == "darwin":
         return Path.home() / "Library" / "Application Support" / APP_NAME
     return Path.home() / ".config" / APP_NAME
+
+
+def chat_theme():
+    """当前聊天窗口主题：classic（奶黄金）或 minimal（原生）。"""
+    return "classic" if load_config().get("chat_theme") == "classic" else "minimal"
+
+
+def sys_platform():
+    import sys
+    return sys.platform
 
 
 def _plain_path():
@@ -289,15 +304,6 @@ def _plain_load():
 SCHEMA_VERSION = 11
 
 
-def _raise_int(data: dict, key: str, floor: int):
-    try:
-        value = int(data.get(key, 0))
-    except (TypeError, ValueError):
-        value = 0
-    if value < floor:
-        data[key] = floor
-
-
 def _mig_v2(data):
     if "style_prompt" not in data and data.get("system_prompt"):
         data["style_prompt"] = data["system_prompt"]
@@ -315,7 +321,14 @@ def _mig_v4(data):
 
 
 def _mig_v5(data):
-    _raise_int(data, "max_tokens", 4096)
+    if "persona_enabled" not in data:
+        data["persona_enabled"] = bool(
+            (data.get("persona_prompt") or "").strip())
+    try:
+        if int(data.get("max_tokens", 0)) < 4096:
+            data["max_tokens"] = 4096
+    except (TypeError, ValueError):
+        data["max_tokens"] = 4096
     data["migrated_v5"] = True
 
 
@@ -327,27 +340,62 @@ def _mig_v6(data):
 
 def _mig_v7(data):
     data["max_tool_rounds"] = 10
+    data["serious_self_check"] = True
     data["migrated_v7"] = True
 
 
 def _mig_v8(data):
-    _raise_int(data, "max_tokens", 4096)
-    _raise_int(data, "serious_max_tokens", 8192)
-    _raise_int(data, "max_tool_rounds", 16)
-    _raise_int(data, "context_budget", 24000)
-    _raise_int(data, "read_timeout_s", 180)
+    try:
+        if int(data.get("max_tokens", 0)) < 4096:
+            data["max_tokens"] = 4096
+    except (TypeError, ValueError):
+        data["max_tokens"] = 4096
+    try:
+        if int(data.get("serious_max_tokens", 0)) < 8192:
+            data["serious_max_tokens"] = 8192
+    except (TypeError, ValueError):
+        data["serious_max_tokens"] = 8192
+    try:
+        if int(data.get("max_tool_rounds", 0)) < 16:
+            data["max_tool_rounds"] = 16
+    except (TypeError, ValueError):
+        data["max_tool_rounds"] = 16
+    try:
+        if int(data.get("context_budget", 0)) < 24000:
+            data["context_budget"] = 24000
+    except (TypeError, ValueError):
+        data["context_budget"] = 24000
+    try:
+        if int(data.get("read_timeout_s", 60)) <= 60:
+            data["read_timeout_s"] = 180
+    except (TypeError, ValueError):
+        data["read_timeout_s"] = 180
     data["migrated_v8"] = True
 
 
 def _mig_v10(data):
+    if "self_check" not in data:
+        data["self_check"] = bool(data.get("serious_self_check", True))
     data.pop("serious_self_check", None)
     data.pop("serious_temperature", None)
     data.pop("serious_mode", None)
+    if str(data.get("harness_mode") or "").strip().lower() == "serious":
+        data["harness_mode"] = "chat"
+    try:
+        chat_mt = int(data.get("max_tokens", 0))
+        serious_mt = int(data.get("serious_max_tokens", 8192))
+    except (TypeError, ValueError):
+        chat_mt, serious_mt = 8192, 8192
+    if max(chat_mt, serious_mt) >= 8192:
+        data["max_tokens"] = 8192
+    elif max(chat_mt, serious_mt) > chat_mt:
+        data["max_tokens"] = serious_mt
     data.pop("serious_max_tokens", None)
     data["migrated_v10"] = True
 
 
 def _mig_v11(data):
+    data["persona_enabled"] = True
     pid = persona_id_for(data.get("persona_id"), data.get("persona_prompt"))
     data["persona_id"] = pid
     data["persona_prompt"] = PERSONA_PROMPTS[pid]
@@ -355,8 +403,16 @@ def _mig_v11(data):
 
 
 def _mig_v9(data):
-    _raise_int(data, "max_tokens", 8192)
-    _raise_int(data, "context_budget", 60000)
+    try:
+        if int(data.get("max_tokens", 0)) < 8192:
+            data["max_tokens"] = 8192
+    except (TypeError, ValueError):
+        data["max_tokens"] = 8192
+    try:
+        if int(data.get("context_budget", 0)) < 60000:
+            data["context_budget"] = 60000
+    except (TypeError, ValueError):
+        data["context_budget"] = 60000
     data["migrated_v9"] = True
 
 
@@ -366,9 +422,20 @@ _MIGRATIONS = [(2, _mig_v2), (3, _mig_v3), (4, _mig_v4), (5, _mig_v5),
 
 
 def _infer_version(data):
-    for version in range(SCHEMA_VERSION, 4, -1):
-        if data.get("migrated_v%d" % version):
-            return version
+    if data.get("migrated_v11"):
+        return 11
+    if data.get("migrated_v10"):
+        return 10
+    if data.get("migrated_v9"):
+        return 9
+    if data.get("migrated_v8"):
+        return 8
+    if data.get("migrated_v7"):
+        return 7
+    if data.get("migrated_v6"):
+        return 6
+    if data.get("migrated_v5"):
+        return 5
     if data.get("remember_migrated_v4"):
         return 4
     return 1

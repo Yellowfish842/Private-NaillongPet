@@ -1,6 +1,5 @@
 
 import json
-import re
 import threading
 import time
 
@@ -11,13 +10,18 @@ from .ai_parts.http import (
     ChatError, _merge_usage, _stream_round, build_image_content,
 )
 from .ai_parts.tools import (
-    TOOLS, tool_definitions, _canonical_args, TOTAL_TOOL_CAP, WEB_TOOL_NAMES,
-    MAX_SEARCH_ROUNDS, _extract_sources, _renumber_results,
+    TOOLS, tool_definitions, _canonical_args, TOTAL_TOOL_CAP, WEB_TOOL_NAMES, _extract_sources, _renumber_results,
     filter_useful_sources, LAST_FETCHED_IMAGE, BROWSER_PERMISSION_MARKER,
 )
 from .ai_parts.canvas_tools import canvas_available
+from .ai_parts.verify import (
+    DECOMPOSE_PROMPT, build_review_prompt, collect_problems,
+    is_complex_question, parse_review_reply, strip_out_of_range_citations,
+    PLAN_PROMPT, parse_plan, build_plan_instruction,
+)
 from .ai_parts.local_tools import parse_generated_files, todo_prompt_hint
-from . import session_log as slog
+from .harness import modes as harness_modes
+from .harness import session_log as slog
 
 
 VISION_NOTE_PREFIX = "【工具取回的图片实况】"
@@ -32,6 +36,15 @@ def _is_vision_note(msg):
             and any(isinstance(p, dict)
                     and str(p.get("text") or "").startswith(
                         VISION_NOTE_PREFIX) for p in c))
+
+
+def _plain_text(user_text):
+    if isinstance(user_text, str):
+        return user_text
+    if isinstance(user_text, list):
+        return " ".join(p.get("text", "") for p in user_text
+                        if isinstance(p, dict))
+    return ""
 
 
 MAX_CONTINUATIONS = 6
@@ -55,6 +68,11 @@ BUDGET_WRAPUP_ALL = (
     "给出最终回答：已确认的内容正常给出，未确认的明确说明「未能核实」，"
     "禁止编造，不要再调用任何工具。"
 )
+
+VERIFY_TOOL_ROUNDS = 4
+VERIFY_WEB_ROUNDS = 3
+VERIFY_MAX_PASSES = 2
+
 
 _CONTEXT_OVERFLOW_WORDS = (
     "context length", "context_length", "context window", "maximum context",
@@ -93,25 +111,11 @@ def _trim_messages_for_overflow(messages):
             break
     return out if cut else None
 
-_CITE_MARK_RE = re.compile(r"[\[［](\d{1,2})[\]］](?!\s*\()")
-
-
-def _strip_out_of_range_citations(text, source_count):
-    if source_count <= 0 or not text:
-        return text
-
-    def _drop_bad(m):
-        return "" if int(m.group(1)) > source_count else m.group(0)
-
-    return _CITE_MARK_RE.sub(_drop_bad, text)
-
-
-def _max_tool_rounds(cfg):
-    try:
-        value = int(cfg.get("max_tool_rounds", MAX_SEARCH_ROUNDS))
-    except (TypeError, ValueError):
-        return MAX_SEARCH_ROUNDS
-    return max(1, value)
+VERIFY_WRAPUP = (
+    "【查证提示】查证可用的工具轮数已用完。请立即基于已查证到的结果"
+    "对之前的回答下结论：核对无误仅回复「自检通过」；有问题则第一行"
+    "写【修正稿】，从第二行起直接输出修正后的完整回答（保持原有格式"
+    "与 [n] 引用编号，不要解释修改过程）。")
 
 
 _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四",
@@ -168,6 +172,9 @@ class ChatClient(QThread):
         todo_hint = todo_prompt_hint(config)
         if todo_hint:
             sys_prompt += "\n\n" + todo_hint
+        if config.get("plan_workflow", True) and is_complex_question(
+                _plain_text(user_text)):
+            sys_prompt += "\n\n" + DECOMPOSE_PROMPT
         messages.append({"role": "system", "content": sys_prompt})
         messages.extend(history)
         messages.append({"role": "user", "content": user_text})
@@ -182,6 +189,11 @@ class ChatClient(QThread):
         self.reasoning_text = ""
         self.request_started_at = None
         self.first_content_at = None
+        self.tool_materials = []
+        self.web_material_text = ""
+        self.verification = None
+        self._complex_question = is_complex_question(_plain_text(user_text))
+        self.plan = []
 
     def thinking_seconds(self):
         if (self.first_content_at is not None
@@ -208,8 +220,8 @@ class ChatClient(QThread):
                 args = {}
         except ValueError:
             args = {}
-        if name in WEB_TOOL_NAMES and not self._payload["config"].get(
-                "web_search", True):
+        if name in WEB_TOOL_NAMES and not harness_modes.resolve(
+                self._payload.get("config") or {}).web_enabled:
             return "联网搜索已关闭，无法执行此联网工具；请告知用户未联网核实。"
         spec = TOOLS.get(name)
         if spec is None:
@@ -259,6 +271,10 @@ class ChatClient(QThread):
                 "invalid_msg",
                 "工具调用参数无效。请按工具说明修正参数重试；"
                 "仍不行再凭已有知识回答。")
+        if isinstance(result, str) and result:
+            self.tool_materials.append(result)
+            if name in WEB_TOOL_NAMES:
+                self.web_material_text += "\n\n" + result
         if spec.get("collect_files") and isinstance(result, str):
             for fp in parse_generated_files(result):
                 if fp not in self.output_files and \
@@ -289,14 +305,44 @@ class ChatClient(QThread):
             return
         messages.append({"role": "user", "content": content})
 
+    def _run_plan_round(self, cfg, messages):
+        if self._stop.is_set():
+            return []
+        payload = {"config": cfg,
+                   "messages": list(messages) +
+                   [{"role": "user", "content": PLAN_PROMPT}]}
+        parts = []
+        try:
+            for ev in _stream_round(payload, self._stop):
+                if self._stop.is_set():
+                    return []
+                if ev.get("text"):
+                    parts.append(ev["text"])
+                elif "reasoning" in ev:
+                    self.reasoning_text += ev["reasoning"]
+                    self.sig_reasoning.emit(ev["reasoning"])
+                elif ev.get("usage") is not None:
+                    self.usage = _merge_usage(self.usage, ev.get("usage"))
+        except Exception:
+            return []
+        return parse_plan("".join(parts))
+
     def run(self):
         cfg = self._payload["config"]
-        max_rounds = _max_tool_rounds(cfg)
-        web_enabled = bool(cfg.get("web_search", True))
-        use_tools = True
+        spec = harness_modes.resolve(cfg)
+        if spec.temperature is not None or spec.max_tokens is not None:
+            cfg = dict(cfg)
+            if spec.temperature is not None:
+                cfg["temperature"] = spec.temperature
+            if spec.max_tokens is not None:
+                cfg["max_tokens"] = spec.max_tokens
+            self._payload["config"] = cfg
+        max_rounds = spec.max_web_rounds
         messages = list(self._payload["messages"])
+        web_enabled = spec.web_enabled
+        use_tools = spec.use_tools
         self.request_started_at = time.time()
-        self._log(slog.KIND_REQUEST_START, mode="chat",
+        self._log(slog.KIND_REQUEST_START, mode=spec.name,
                   model=str(cfg.get("model") or ""),
                   web=web_enabled, tools=use_tools,
                   messages=len(messages))
@@ -312,6 +358,24 @@ class ChatClient(QThread):
         vision_stripped = False
         chunks = []
         usage_total = None
+        plan = []
+        if spec.plan and self._complex_question:
+            plan = self._run_plan_round(cfg, messages)
+        self.plan = plan
+        if plan:
+            self._log(slog.KIND_PLAN, steps=list(plan))
+            block = build_plan_instruction(plan)
+            last = dict(messages[-1])
+            c = last.get("content")
+            if isinstance(c, list):
+                last["content"] = list(c) + [{"type": "text", "text": block}]
+            else:
+                last["content"] = (c or "") + "\n\n" + block
+            messages[-1] = last
+            brief = "；".join(p if len(p) <= 24 else p[:24] + "…"
+                              for p in plan)
+            self.sig_status.emit("🗂 执行计划（%d 步）：%s"
+                                 % (len(plan), brief))
         try:
             abort = {}
             while True:
@@ -508,12 +572,14 @@ class ChatClient(QThread):
                 self.sig_failed.emit("网络异常：%s" % e)
             return
         self.usage = _merge_usage(usage_total, self.usage)
-        final_text = _strip_out_of_range_citations(
-            "".join(chunks), len(self.sources))
-        if final_text != "".join(chunks):
-            chunks = [final_text]
-            self.sig_replace.emit()
-            self.sig_delta.emit(final_text)
+        if spec.verify and "".join(chunks).strip() and not self._stop.is_set():
+            chunks = self._verify_and_fix(cfg, messages, chunks, plan=plan)
+            if self._stop.is_set():
+                self._log(slog.KIND_CANCELLED)
+                return
+            self._log(slog.KIND_VERIFY,
+                      problems=len((self.verification or {})
+                                   .get("problems") or []))
         self.used_sources = filter_useful_sources(
             self.sources, "".join(chunks), self.read_urls)
         if not self._stop.is_set():
@@ -525,6 +591,162 @@ class ChatClient(QThread):
             self._log(slog.KIND_DONE, chars=len(final_text),
                       rounds=total_rounds, usage=self.usage)
             self.sig_done.emit(final_text)
+
+    def _run_review_round(self, review_cfg, review_msgs, label="查证"):
+        messages = list(review_msgs)
+        tool_rounds = 0
+        web_rounds = 0
+        empty_retries = 0
+        wrapup_notified = False
+        think_sep = False
+        while True:
+            payload = {"config": review_cfg, "messages": messages,
+                       "stream_abort": {}}
+            if tool_rounds < VERIFY_TOOL_ROUNDS:
+                payload["tools"] = tool_definitions(
+                    include_web=(harness_modes.resolve(review_cfg).web_enabled
+                                 and web_rounds < VERIFY_WEB_ROUNDS))
+            round_text = []
+            tool_calls = []
+            reasoning_seen = False
+            finish = None
+            for ev in _stream_round(payload, self._stop):
+                if self._stop.is_set():
+                    return None, None, None
+                if ev.get("text"):
+                    round_text.append(ev["text"])
+                elif "reasoning" in ev:
+                    if ev.get("reasoning") and not think_sep:
+                        think_sep = True
+                        sep = ("\n\n——以下为%s轮的思考——\n" % label
+                               if self.reasoning_text.strip()
+                               else "以下为%s轮的思考：\n" % label)
+                        self.reasoning_text += sep
+                        self.sig_reasoning.emit(sep)
+                    reasoning_seen = True
+                    self.reasoning_text += ev["reasoning"]
+                    self.sig_reasoning.emit(ev["reasoning"])
+                elif "tool_calls" in ev:
+                    tool_calls = ev["tool_calls"]
+                    finish = ev.get("finish_reason")
+                    self.usage = _merge_usage(self.usage, ev.get("usage"))
+            if self._stop.is_set():
+                return None, None, None
+            if tool_calls and tool_rounds < VERIFY_TOOL_ROUNDS:
+                tool_rounds += 1
+                if any((tc.get("function") or {}).get("name")
+                       in WEB_TOOL_NAMES for tc in tool_calls):
+                    web_rounds += 1
+                messages.append({
+                    "role": "assistant",
+                    "content": "".join(round_text) or None,
+                    "tool_calls": tool_calls,
+                })
+                for tc in tool_calls:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id", ""),
+                        "content": self._exec_tool(tc),
+                    })
+                self._attach_fetched_images(messages)
+                continue
+            if tool_calls and not wrapup_notified:
+                wrapup_notified = True
+                messages.append({"role": "user",
+                                 "content": VERIFY_WRAPUP})
+                continue
+            if (not tool_calls and finish == "length" and reasoning_seen
+                    and not "".join(round_text).strip()
+                    and empty_retries < 1):
+                empty_retries += 1
+                try:
+                    mt = int(review_cfg.get("max_tokens", 8192))
+                except (TypeError, ValueError):
+                    mt = 8192
+                review_cfg = dict(review_cfg, max_tokens=min(mt * 2, 16384))
+                continue
+            return "".join(round_text), finish, messages
+
+    def _verify_and_fix(self, cfg, messages, chunks, plan=None):
+        draft = "".join(chunks)
+
+        def _materials():
+            return ("\n\n".join(self.tool_materials)
+                    if self.web_material_text.strip()
+                    else self.web_material_text)
+
+        materials = _materials()
+        problems = collect_problems(draft, len(self.sources), materials)
+        self.verification = {"problems": list(problems), "fixed": False}
+        if plan:
+            self.verification["plan"] = list(plan)
+        review_enabled = bool(cfg.get("self_check", True))
+        had_web = bool(self.sources or self.web_material_text.strip())
+        had_tools = bool(self.tool_materials)
+        if review_enabled and (problems or had_web or had_tools
+                               or self._complex_question or plan):
+            try:
+                mt = int(cfg.get("max_tokens", 8192))
+            except (TypeError, ValueError):
+                mt = 8192
+            review_cfg = dict(cfg, max_tokens=min(mt * 2, 16384))
+            passes = 0
+            review_base = list(messages)
+            while passes < VERIFY_MAX_PASSES:
+                passes += 1
+                try:
+                    self.sig_status.emit(
+                        "反思中：对照执行计划逐项核对回答…"
+                        if (plan and passes == 1)
+                        else "自检中：正在核对回答与检索资料…"
+                        if passes == 1
+                        else "复核中：修正稿仍有疑点，继续查证…")
+                    reviewed, review_finish, reviewed_msgs = \
+                        self._run_review_round(
+                            review_cfg,
+                            review_base + [
+                                {"role": "assistant", "content": draft},
+                                {"role": "user",
+                                 "content": build_review_prompt(
+                                     problems,
+                                     general=not (self.sources or
+                                                  self.web_material_text
+                                                  .strip()),
+                                     plan=plan if passes == 1 else None)},
+                            ],
+                            label="查证" if passes == 1 else "复核")
+                    if reviewed is None:
+                        return chunks
+                    if reviewed_msgs:
+                        review_base = reviewed_msgs
+                    kind, fixed = parse_review_reply(reviewed)
+                    if (kind == "fixed" and fixed
+                            and fixed.strip() != draft.strip()
+                            and review_finish != "length"):
+                        chunks = [fixed]
+                        draft = fixed
+                        self.verification["fixed"] = True
+                        self.sig_replace.emit()
+                        self.sig_delta.emit(fixed)
+                        problems = collect_problems(draft, len(self.sources),
+                                                    _materials())
+                        if not problems:
+                            break
+                        continue
+                except Exception:
+                    pass
+                break
+        if self.sources:
+            final = strip_out_of_range_citations(draft, len(self.sources))
+            if final != draft:
+                chunks = [final]
+                self.sig_replace.emit()
+                self.sig_delta.emit(final)
+            else:
+                chunks = [draft]
+        self.verification["problems"] = collect_problems(
+            "".join(chunks), len(self.sources), _materials())
+        return chunks
 
     def cancel(self):
         self._stop.set()

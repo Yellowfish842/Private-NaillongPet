@@ -45,7 +45,8 @@ class BrainSettingsMixin:
     def _open_brain_dialog(self, brain, persona_locked=False):
         from ..login_dialog import BrainDialog
         return BrainDialog(self, session_brain=brain,
-                           persona_locked=persona_locked)
+                           persona_locked=persona_locked,
+                           theme=getattr(self, "_theme", None))
 
     def open_brain(self):
         if self._session is None:
@@ -77,7 +78,7 @@ class BrainSettingsMixin:
 
     def open_settings(self):
         from ..settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self)
+        dlg = SettingsDialog(self, theme=getattr(self, "_theme", None))
         dlg.exec_()
         if dlg.config_changed:
             self.refresh_config()

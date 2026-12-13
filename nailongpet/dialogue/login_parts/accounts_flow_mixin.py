@@ -16,12 +16,16 @@ class AccountsFlowMixin:
         self._acc_list = box
 
         btn_add = QPushButton("添加")
+        btn_add.setProperty("role", "ghost")
         btn_add.clicked.connect(self._account_add)
         btn_edit = QPushButton("编辑")
+        btn_edit.setProperty("role", "ghost")
         btn_edit.clicked.connect(self._account_edit)
         btn_del = QPushButton("删除")
+        btn_del.setProperty("role", "ghost")
         btn_del.clicked.connect(self._account_delete)
         btn_default = QPushButton("设为当前")
+        btn_default.setProperty("role", "ghost")
         btn_default.setToolTip("把这个账号设为默认：新建对话与未单独选账号的"
                                "对话都用它连接")
         btn_default.clicked.connect(self._account_set_default)
@@ -99,19 +103,18 @@ class AccountsFlowMixin:
         if not account:
             return
         cfg = ai_config.load_config()
-        prev_active = str(cfg.get("active_account_id") or "").strip()
-        had_active = bool(prev_active
-                          and ai_config.get_account(cfg, prev_active))
+        was_active = (str(cfg.get("active_account_id") or "").strip()
+                      == account.get("id"))
         saved = ai_config.upsert_account(cfg, account)
-        if keep_active and not had_active:
-            ai_config.set_active_account(cfg, saved["id"])
-        if str(cfg.get("active_account_id") or "").strip() == saved["id"]:
+        if keep_active:
+            aid = str(cfg.get("active_account_id") or "").strip()
+            if not aid or ai_config.get_account(cfg, aid) is None:
+                ai_config.set_active_account(cfg, saved["id"])
+                was_active = True
+        if was_active:
             ai_config.apply_account(cfg, saved)
         ai_config.save_config(cfg)
         self.config_changed = True
-        # 首次使用的引导窗口：密钥一接上就自动收起，不必再找关闭按钮
-        if getattr(self, "_first_run", False) and ai_config.is_logged_in(cfg):
-            self.accept()
         self._refresh_account_list()
         if hasattr(self, "_load_values"):
             self._load_values()

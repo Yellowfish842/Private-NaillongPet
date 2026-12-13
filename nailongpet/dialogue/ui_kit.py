@@ -1,7 +1,8 @@
-"""奶龙窗口皮肤：奶龙黄主题令牌、QSS、可拖动标题栏、淡入与原生标题栏适配。
+"""奶龙窗口皮肤：主题令牌、QSS、可拖动标题栏、淡入与原生标题栏适配。
 
-对话 UI 只有这一套「奶龙黄」皮肤（奶油黄渐变 + 金描边 + 自定义标题栏）；
-曾经的 minimal 简约版已删除，apply_chat_style 无条件套皮。
+同一套控件树按主题上色：
+    classic  奶白→奶油黄渐变 + 金描边 + 自定义标题栏
+    minimal  Qt 原生外观，只保留 tooltip 延迟
 """
 from __future__ import annotations
 
@@ -13,15 +14,19 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import QPainter, QLinearGradient, QColor, QPen, QBrush
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel, QProxyStyle, QStyle
 
+CLASSIC = "classic"
+MINIMAL = "minimal"
+
 from ..colors import (ACCENT, BUBBLE_AI_BG, BUBBLE_AI_EDGE, BUBBLE_ERR_BG,
                       BUBBLE_ME_BG, BUBBLE_ME_EDGE, CHIP_BG, CHIP_LINK, GOLD,
-                      HINT, MUTED, PALETTE, SOFT_BG)
+                      HINT, MUTED_CLASSIC, MUTED_MINIMAL, PALETTE, SOFT_BG)
 
 # 皮肤层的公开出口：颜色名对外是 facade，别的模块从这里取。
 __all__ = [
     "PALETTE", "ACCENT", "BUBBLE_AI_BG", "BUBBLE_AI_EDGE", "BUBBLE_ERR_BG",
     "BUBBLE_ME_BG", "BUBBLE_ME_EDGE", "CHIP_BG", "CHIP_LINK", "GOLD", "HINT",
-    "MUTED", "SOFT_BG", "QSS_CHAT", "apply_chat_style", "classic_bubble_body",
+    "MUTED_CLASSIC", "MUTED_MINIMAL", "SOFT_BG", "QSS_CHAT", "CLASSIC",
+    "MINIMAL", "apply_chat_style", "classic_bubble_body", "resolve_theme",
     "TitleBar", "NailongTooltipStyle",
 ]
 
@@ -145,15 +150,6 @@ QToolButton[role="bare"] {
 }
 QToolButton[role="bare"]:hover { background: %(gold_fill)s; border-radius: 6px; }
 
-/* ---- 会话历史条目的操作按钮（改名/删除/导出等）：金描边胶囊 ---- */
-QListWidget QToolButton {
-    background: #fffdf5; color: %(title)s;
-    border: 1px solid #e0a92f; border-radius: 6px;
-    padding: 0 6px; font-size: 11px; font-weight: 600;
-}
-QListWidget QToolButton:hover { background: %(gold_fill)s; }
-QListWidget QToolButton:pressed { background: %(gold)s; }
-
 /* ---- 标题栏：底部金色发丝线 + 幽灵关闭按钮 ---- */
 QWidget#titlebar { border-bottom: 1px solid #e0b53f; }
 TitleBar QPushButton {
@@ -217,6 +213,16 @@ QMenu::separator { height: 1px; background: #f0e2b6; margin: 5px 10px; }
 
 QTextBrowser { background: transparent; border: none; }
 """ % dict(PALETTE, FONT_STACK=FONT_STACK)
+
+
+def resolve_theme(theme=None):
+    if theme in (CLASSIC, MINIMAL):
+        return theme
+    try:
+        from . import ai_config
+        return ai_config.chat_theme()
+    except Exception:
+        return CLASSIC
 
 
 def macos_native_gui():
@@ -456,8 +462,11 @@ def _install_press_monitor():
         return False
 
 
-def apply_chat_style(widget):
-    """给窗口套奶龙黄皮肤：自绘渐变背景 + 金描边 + 淡入。"""
+def apply_chat_style(widget, theme=None):
+    """给窗口套皮肤。classic 走自绘渐变 + 自定义标题栏，minimal 保持原生。"""
+    if resolve_theme(theme) != CLASSIC:
+        widget.setStyleSheet("")
+        return
     backdrop = None
     mac = macos_native_gui()
     if widget.isWindow():
@@ -500,11 +509,8 @@ class TitleBar(QWidget):
         icon = QLabel()
         pm = None
         try:
-            from PyQt5.QtGui import QPixmap
             from . import avatar as _avatar_mod
-            img = _avatar_mod.load_avatar(22)
-            if img is not None and not img.isNull():
-                pm = QPixmap.fromImage(img)
+            pm = _avatar_mod.rounded_pixmap(22)
         except Exception:
             pm = None
         if pm is not None and not pm.isNull():

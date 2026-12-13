@@ -7,7 +7,7 @@ from PyQt5.QtGui import QPainter, QPixmap
 from PyQt5.QtWidgets import QWidget, QMenu, QAction, QApplication
 
 from .bubble import BubbleWindow
-from ..dialogue import ai_config
+from ..dialogue import BrainDialog, ai_config
 
 PET_SIZE = 180
 FPS = 30
@@ -326,28 +326,26 @@ class PetWindow(QWidget):
 
         if not ai_config.is_logged_in(cfg):
             self._say("no_login")
-            self._open_api_settings()
+            self._open_brain(first_time=True)
             return
         self._ensure_chat().show_chat()
         self._say("chat")
 
-    def _open_api_settings(self):
-        from ..dialogue.settings_dialog import SettingsDialog
-
-        dlg = SettingsDialog(self, first_run=True)
+    def _open_brain(self, first_time):
+        dlg = BrainDialog(self)
+        if first_time:
+            dlg.setWindowTitle("奶龙的智能大脑 · 接口接入")
         dlg.exec_()
-        if not ai_config.is_logged_in():
-            self.show_bubble(
-                "还没填接口密钥哦～右键我点「对话」可以再打开设置", 3200)
+        if not dlg.config_changed:
             return
         chat = self._ensure_chat()
         chat.refresh_config()
-        chat.show_chat()
-        self._say("chat")
+        if ai_config.is_logged_in():
+            chat.show_chat()
 
     def _ensure_chat(self):
         if self._chat_window is None:
-            from ..dialogue.chat_window import ChatWindow
+            from ..dialogue import ChatWindow
             self._chat_window = ChatWindow()
             try:
                 self._chat_window.sig_persona_changed.connect(

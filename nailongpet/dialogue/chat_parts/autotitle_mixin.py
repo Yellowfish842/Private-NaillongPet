@@ -123,7 +123,8 @@ class AutoTitleMixin:
         g = ai_config.load_config()
         pid = ai_config.persona_id_for(
             g.get("persona_id"), g.get("persona_prompt"))
-        brain = {"persona_id": pid,
+        brain = {"persona_enabled": True,
+                 "persona_id": pid,
                  "persona_prompt": ai_config.persona_prompt(pid),
                  "reasoning_effort": g.get("reasoning_effort", "none"),
                  "temperature": g.get("temperature", 0.8),

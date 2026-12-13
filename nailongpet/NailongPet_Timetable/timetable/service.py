@@ -29,11 +29,7 @@ class TimetableService:
         package_dir: Path | str | None = None,
     ):
         self.package_dir = Path(package_dir) if package_dir else Path(__file__).resolve().parents[1]
-        if data_dir:
-            self.data_dir = Path(data_dir)
-        else:
-            from ... import appdirs
-            self.data_dir = appdirs.adopt_legacy(self.package_dir / "data", "timetable")
+        self.data_dir = Path(data_dir) if data_dir else self.package_dir / "data"
         _ensure_dir(self.data_dir)
         _ensure_dir(self.data_dir / "backup")
 

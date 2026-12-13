@@ -63,6 +63,10 @@ def discover_model(cfg, models=None):
     return found
 
 
+def reset_discover_cache():
+    _DISCOVER.clear()
+
+
 def _compressed_path(src, max_bytes):
     from ..media_extract import find_ffmpeg
     src = Path(src)

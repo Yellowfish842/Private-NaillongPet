@@ -1,7 +1,6 @@
 """全项目唯一的暖色色表。
 
 UI 皮肤、面板 QSS、气泡 HTML 都从这里取色；不要在别的文件里重抄十六进制。
-奶龙对话 UI 只有「奶龙黄」一套主题（简约版已删除），这里的颜色就是它。
 """
 from __future__ import annotations
 
@@ -28,6 +27,7 @@ PALETTE = {
     "bubble_err_bg": "#fdecec",
     "soft_bg": "#fff7e0",
     "muted": "#a8946a",
+    "muted_minimal": "#8a97b0",
 }
 
 # 常用别名：老代码按名字取色时用这些，值仍以 PALETTE 为准。
@@ -45,4 +45,5 @@ BUBBLE_ME_BG = PALETTE["bubble_me_bg"]
 BUBBLE_ME_EDGE = PALETTE["bubble_me_edge"]
 BUBBLE_ERR_BG = PALETTE["bubble_err_bg"]
 SOFT_BG = PALETTE["soft_bg"]
-MUTED = PALETTE["muted"]
+MUTED_CLASSIC = PALETTE["muted"]
+MUTED_MINIMAL = PALETTE["muted_minimal"]

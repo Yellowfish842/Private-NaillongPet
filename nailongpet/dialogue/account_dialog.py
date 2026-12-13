@@ -6,9 +6,8 @@ from PyQt5.QtWidgets import (
 
 from . import icons
 from .login_parts.model_workers import _ModelListWorker, _TestWorker
-
-
-_ICON_COLOR = "#606060"
+from ..colors import PALETTE
+from .ui_kit import apply_chat_style
 
 
 def _presets():
@@ -20,6 +19,7 @@ class AccountDialog(QDialog):
 
     def __init__(self, parent=None, account=None):
         super().__init__(parent)
+        apply_chat_style(self)
         self._account = dict(account) if isinstance(account, dict) else {}
         self.result_account = None
         self._models_worker = None
@@ -34,6 +34,7 @@ class AccountDialog(QDialog):
 
         hint = QLabel("保存一份接口账号，之后聊天时可在工具行随时切换模型"
                       "（按账号分组）。")
+        hint.setProperty("role", "hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
@@ -61,7 +62,7 @@ class AccountDialog(QDialog):
         self._ed_key.setEchoMode(QLineEdit.Password)
         self._ed_key.setPlaceholderText("sk-...（只存本机，不上传）")
         eye = QPushButton()
-        eye.setIcon(icons.icon("eye", _ICON_COLOR, 14))
+        eye.setIcon(icons.icon("eye", PALETTE["icon"], 14))
         eye.setIconSize(QSize(14, 14))
         eye.setFixedSize(34, 28)
         eye.setToolTip("显示 / 隐藏接口密钥")
@@ -76,6 +77,7 @@ class AccountDialog(QDialog):
         lay.addLayout(form)
 
         lab_models = QLabel("可用模型（一行一个，聊天时在这里挑的就能切）")
+        lab_models.setProperty("role", "hint")
         lay.addWidget(lab_models)
         existing_models = self._account.get("models") or []
         if not existing_models and self._account.get("model"):
@@ -99,6 +101,7 @@ class AccountDialog(QDialog):
         lay.addLayout(model_btns)
 
         self._lbl_test = QLabel("")
+        self._lbl_test.setProperty("role", "hint")
         self._lbl_test.setWordWrap(True)
         lay.addWidget(self._lbl_test)
 
@@ -144,7 +147,7 @@ class AccountDialog(QDialog):
         self._ed_key.setEchoMode(QLineEdit.Normal if hidden
                                  else QLineEdit.Password)
         self._eye_btn.setIcon(icons.icon(
-            "eye_off" if hidden else "eye", _ICON_COLOR, 14))
+            "eye_off" if hidden else "eye", PALETTE["icon"], 14))
 
     def _model_lines(self):
         return [ln.strip() for ln in

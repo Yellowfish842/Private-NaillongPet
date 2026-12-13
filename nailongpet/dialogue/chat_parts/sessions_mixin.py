@@ -40,7 +40,7 @@ class SessionsMixin:
 
     def _clear_session_log(self, sid):
         try:
-            from ..session_log import get_session_log
+            from ..harness import get_session_log
             get_session_log().clear(sid)
         except Exception:
             pass
@@ -84,6 +84,7 @@ class SessionsMixin:
             brain.get("persona_id"), brain.get("persona_prompt"))
         brain["persona_id"] = pid
         brain["persona_prompt"] = ai_config.persona_prompt(pid)
+        brain["persona_enabled"] = True
         if ("reasoning_effort" not in brain
                 or brain.get("reasoning_effort") is None):
             brain["reasoning_effort"] = ai_config.load_config().get(
@@ -95,7 +96,7 @@ class SessionsMixin:
     def _effective_cfg(self):
         cfg = ai_config.load_config()
         brain = (self._session or {}).get("brain") or {}
-        for k in ("persona_id", "persona_prompt",
+        for k in ("persona_enabled", "persona_id", "persona_prompt",
                   "reasoning_effort", "temperature", "max_tokens",
                   "history_limit", "web_search"):
             v = brain.get(k)
